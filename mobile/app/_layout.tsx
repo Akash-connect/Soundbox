@@ -1,0 +1,125 @@
+import {
+  PlusJakartaSans_400Regular,
+  PlusJakartaSans_500Medium,
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+  PlusJakartaSans_800ExtraBold,
+  useFonts,
+} from '@expo-google-fonts/plus-jakarta-sans';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
+import 'react-native-reanimated';
+import { SoundboxProvider, useSoundbox } from '@/src/context/SoundboxContext';
+import { OnboardingOverlay } from '@/src/components/OnboardingModal';
+import { ToastBanner } from '@/src/components/ToastBanner';
+import { PaymentSpotlight } from '@/src/components/PaymentSpotlight';
+import { View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+export { ErrorBoundary } from 'expo-router';
+
+export const unstable_settings = {
+  anchor: '(tabs)',
+};
+
+SplashScreen.preventAutoHideAsync();
+
+function AppShell() {
+  const {
+    theme,
+    isDark,
+    latestArrival,
+    dismissLatestArrival,
+    replayTransactionVoice,
+  } = useSoundbox();
+  const insets = useSafeAreaInsets();
+
+  const navTheme = isDark
+    ? {
+        ...DarkTheme,
+        colors: {
+          ...DarkTheme.colors,
+          primary: theme.primaryAccent,
+          background: theme.background,
+          card: theme.surface,
+          text: theme.text,
+          border: theme.hairline,
+        },
+      }
+    : {
+        ...DefaultTheme,
+        colors: {
+          ...DefaultTheme.colors,
+          primary: theme.primary,
+          background: theme.background,
+          card: theme.surface,
+          text: theme.text,
+          border: theme.hairline,
+        },
+      };
+
+  return (
+    <ThemeProvider value={navTheme}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <OnboardingOverlay />
+      <Stack>
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="modal"
+          options={{ presentation: 'modal', title: 'About Soundbox' }}
+        />
+      </Stack>
+      {latestArrival ? (
+        <View
+          pointerEvents="box-none"
+          style={{
+            position: 'absolute',
+            top: insets.top + 4,
+            left: 0,
+            right: 0,
+            zIndex: 998,
+          }}
+        >
+          <PaymentSpotlight
+            transaction={latestArrival}
+            onDismiss={dismissLatestArrival}
+            onReplay={replayTransactionVoice}
+          />
+        </View>
+      ) : null}
+      <ToastBanner />
+    </ThemeProvider>
+  );
+}
+
+export default function RootLayout() {
+  const [loaded, error] = useFonts({
+    PlusJakartaSans_400Regular,
+    PlusJakartaSans_500Medium,
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+    PlusJakartaSans_800ExtraBold,
+  });
+
+  useEffect(() => {
+    if (error) throw error;
+  }, [error]);
+
+  useEffect(() => {
+    if (loaded) {
+      SplashScreen.hideAsync();
+    }
+  }, [loaded]);
+
+  if (!loaded) {
+    return null;
+  }
+
+  return (
+    <SoundboxProvider>
+      <AppShell />
+    </SoundboxProvider>
+  );
+}

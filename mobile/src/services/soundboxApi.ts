@@ -1,0 +1,335 @@
+import { Platform } from 'react-native';
+import {
+  ConnectedDevice,
+  DailySummary,
+  MerchantProfile,
+  PaymentTransaction,
+  RegisteredDevice,
+} from '../types/soundbox';
+
+export function getDefaultBackendUrl(): string {
+  const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
+  if (envUrl) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  if (Platform.OS === 'android') {
+    return 'http://10.0.2.2:4000';
+  }
+  return 'http://localhost:4000';
+}
+
+export function normalizeBaseUrl(url: string): string {
+  return (url || getDefaultBackendUrl()).trim().replace(/\/+$/, '');
+}
+
+function authHeaders(token?: string | null): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export function toWsUrl(
+  baseUrl: string,
+  merchantId: string,
+  deviceName: string,
+  role: string,
+  token?: string | null
+): string {
+  const normalized = normalizeBaseUrl(baseUrl);
+  const wsProto = normalized.startsWith('https://')
+    ? normalized.replace(/^https:\/\//, 'wss://')
+    : normalized.replace(/^http:\/\//, 'ws://');
+
+  const qs = new URLSearchParams({
+    merchantId,
+    deviceName,
+    role,
+  });
+  if (token) {
+    qs.set('token', token);
+  }
+  return `${wsProto}/ws?${qs.toString()}`;
+}
+
+export async function requestOtpOnServer(
+  baseUrl: string,
+  payload: { phone: string; merchantId: string }
+): Promise<{ phone: string; expiresInSeconds: number; devOtpPreview?: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/auth/otp/request`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not send OTP');
+  }
+  return data;
+}
+
+export async function verifyOtpOnServer(
+  baseUrl: string,
+  payload: {
+    phone: string;
+    otp: string;
+    merchantId: string;
+    ownerPin?: string;
+    deviceName: string;
+    deviceId?: string;
+  }
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/auth/otp/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'OTP verification failed');
+  }
+  return data;
+}
+
+export async function createOwnerSession(
+  baseUrl: string,
+  payload: {
+    merchantId: string;
+    ownerPin?: string;
+    deviceName: string;
+    deviceId?: string;
+  }
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/auth/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Authentication failed');
+  }
+  return data;
+}
+
+export async function fetchMerchantAndTransactions(
+  baseUrl: string,
+  merchantId: string,
+  token?: string | null
+): Promise<{
+  merchant: MerchantProfile;
+  transactions: PaymentTransaction[];
+  nextCursor: string | null;
+  summary: DailySummary;
+  connectedDevices: ConnectedDevice[];
+  registeredDevices: RegisteredDevice[];
+}> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const headers = authHeaders(token);
+  const [merchantRes, txRes] = await Promise.all([
+    fetch(`${cleanUrl}/api/merchants/${encodeURIComponent(merchantId)}`, { headers }),
+    fetch(
+      `${cleanUrl}/api/transactions?merchantId=${encodeURIComponent(merchantId)}&limit=50`,
+      { headers }
+    ),
+  ]);
+
+  if (!merchantRes.ok || !txRes.ok) {
+    throw new Error('Could not reach Soundbox backend');
+  }
+
+  const merchantData = await merchantRes.json();
+  const txData = await txRes.json();
+
+  return {
+    merchant: merchantData.merchant,
+    transactions: txData.transactions || [],
+    nextCursor: txData.nextCursor || null,
+    summary: txData.summary,
+    connectedDevices: txData.connectedDevices || [],
+    registeredDevices: txData.registeredDevices || merchantData.registeredDevices || [],
+  };
+}
+
+export async function fetchTransactionsPage(
+  baseUrl: string,
+  merchantId: string,
+  params: {
+    limit?: number;
+    cursor?: string | null;
+    appName?: string;
+    from?: string;
+    to?: string;
+    search?: string;
+  },
+  token?: string | null
+): Promise<{ transactions: PaymentTransaction[]; nextCursor: string | null }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const qs = new URLSearchParams({
+    merchantId,
+    limit: String(params.limit || 50),
+  });
+  if (params.cursor) qs.set('cursor', params.cursor);
+  if (params.appName && params.appName !== 'ALL') qs.set('appName', params.appName);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.search) qs.set('search', params.search);
+
+  const res = await fetch(`${cleanUrl}/api/transactions?${qs.toString()}`, {
+    headers: authHeaders(token),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not fetch transactions');
+  }
+  return {
+    transactions: data.transactions || [],
+    nextCursor: data.nextCursor || null,
+  };
+}
+
+export async function exportTransactionsCsvFromServer(
+  baseUrl: string,
+  merchantId: string,
+  params: { appName?: string; from?: string; to?: string; search?: string },
+  token?: string | null
+): Promise<string> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const qs = new URLSearchParams({ merchantId });
+  if (params.appName && params.appName !== 'ALL') qs.set('appName', params.appName);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.search) qs.set('search', params.search);
+
+  const res = await fetch(`${cleanUrl}/api/transactions/export?${qs.toString()}`, {
+    headers: authHeaders(token),
+  });
+  if (!res.ok) {
+    throw new Error('Could not export CSV from backend');
+  }
+  return res.text();
+}
+
+export async function ingestAndroidTransaction(
+  baseUrl: string,
+  payload: {
+    merchantId: string;
+    amount: number;
+    payerName: string;
+    payerVpa?: string;
+    appName: string;
+    utr: string;
+    rawText?: string;
+    createdAt?: string;
+  },
+  token?: string | null
+): Promise<{ transaction: PaymentTransaction; isDuplicate: boolean; deliveredDevices: number }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/transactions/ingest`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to ingest transaction');
+  }
+  return data;
+}
+
+export async function updateMerchantOnServer(
+  baseUrl: string,
+  payload: Partial<MerchantProfile> & { regeneratePairingCode?: boolean; ownerPin?: string },
+  token?: string | null
+): Promise<MerchantProfile> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/merchants/register`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to save merchant settings');
+  }
+  return data.merchant;
+}
+
+export async function pairByCodeOnServer(
+  baseUrl: string,
+  pairingCode: string,
+  deviceName = 'Cashier Phone',
+  deviceId?: string
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/merchants/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pairingCode, deviceName, deviceId }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Invalid or expired pairing code');
+  }
+  return data;
+}
+
+export async function revokeDeviceOnServer(
+  baseUrl: string,
+  merchantId: string,
+  deviceId: string,
+  token?: string | null
+): Promise<void> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/devices/${encodeURIComponent(deviceId)}/revoke`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ merchantId }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Could not revoke device');
+  }
+}
+
+export async function triggerSimulatedPayment(
+  baseUrl: string,
+  payload: {
+    merchantId: string;
+    amount: number;
+    payerName?: string;
+    appName?: string;
+  },
+  token?: string | null
+): Promise<{ transaction: PaymentTransaction; deliveredDevices: number }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/payments/simulate`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Simulation failed');
+  }
+  return data;
+}
+
+export async function registerExpoPushToken(
+  baseUrl: string,
+  merchantId: string,
+  token: string,
+  deviceName: string,
+  authToken?: string | null
+): Promise<void> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  await fetch(`${cleanUrl}/api/devices/push-token`, {
+    method: 'POST',
+    headers: authHeaders(authToken),
+    body: JSON.stringify({ merchantId, token, deviceName }),
+  });
+}

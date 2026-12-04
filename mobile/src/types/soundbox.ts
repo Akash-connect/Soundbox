@@ -1,0 +1,120 @@
+export type ThemePreference = 'light' | 'dark' | 'system';
+
+export type VoiceLanguageCode =
+  | 'en-IN'
+  | 'hi-IN'
+  | 'mr-IN'
+  | 'ta-IN'
+  | 'te-IN'
+  | 'kn-IN'
+  | 'bn-IN'
+  | 'gu-IN';
+
+export type PaymentAppName =
+  | 'PhonePe'
+  | 'Google Pay'
+  | 'Paytm'
+  | 'BHIM'
+  | 'Amazon Pay'
+  | 'CRED'
+  | 'WhatsApp Pay'
+  | 'Navi'
+  | 'super.money'
+  | 'Bank SMS'
+  | 'UPI'
+  | string;
+
+export type TransactionSource =
+  | 'simulator'
+  | 'razorpay-webhook'
+  | 'phonepe-webhook'
+  | 'generic-webhook'
+  | 'android-listener'
+  | 'fcm-push'
+  | string;
+
+export interface PaymentTransaction {
+  id: string;
+  merchantId: string;
+  amount: number;
+  currency: string;
+  payerName: string;
+  payerVpa?: string;
+  appName: PaymentAppName;
+  source: TransactionSource;
+  utr: string;
+  externalId?: string | null;
+  status: 'SUCCESS';
+  rawText?: string;
+  createdAt: string;
+}
+
+export interface MerchantProfile {
+  merchantId: string;
+  businessName: string;
+  vpa: string;
+  merchantCode: string;
+  language: VoiceLanguageCode;
+  pairingCode: string;
+  pairingCodeExpiresAt?: string | null;
+  ownerPhone?: string | null;
+  hasOwnerPin?: boolean;
+}
+
+export interface ConnectedDevice {
+  id: string;
+  deviceId?: string | null;
+  deviceName: string;
+  role: string;
+  connectedAt: string;
+}
+
+export interface RegisteredDevice {
+  deviceId: string;
+  merchantId: string;
+  deviceName: string;
+  role: string;
+  revoked: boolean;
+  lastSeenAt: string;
+}
+
+export interface DailySummary {
+  todayTotal: number;
+  todayCount: number;
+  allTimeTotal: number;
+  allTimeCount: number;
+  byApp: Record<string, number>;
+  latestTransaction: PaymentTransaction | null;
+}
+
+export interface SoundboxSettings {
+  isSoundboxActive: boolean;
+  playChime: boolean;
+  announcePayerName: boolean;
+  announceAppName: boolean;
+  language: VoiceLanguageCode;
+  speechRate: number;
+  speechPitch: number;
+  keepScreenAwake: boolean;
+  backendUrl: string;
+  deviceName: string;
+  deviceRole: 'owner' | 'cashier';
+  androidListenerEnabled: boolean;
+  universalListenAllApps: boolean;
+  foregroundServiceEnabled: boolean;
+  hasCompletedOnboarding: boolean;
+  themePreference: ThemePreference;
+  watchedPackages: string[];
+}
+
+export type SocketConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'error';
+
+export type AndroidListenerPermissionStatus =
+  | 'authorized'
+  | 'denied'
+  | 'unsupported_expo_go'
+  | 'unsupported_ios';

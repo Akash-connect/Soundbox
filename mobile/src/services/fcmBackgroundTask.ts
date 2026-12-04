@@ -1,0 +1,102 @@
+import * as TaskManager from 'expo-task-manager';
+import * as Notifications from 'expo-notifications';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
+import { PaymentTransaction, SoundboxSettings } from '../types/soundbox';
+import { soundboxAudio } from './soundboxAudio';
+
+export const BACKGROUND_NOTIFICATION_TASK = 'SOUNDBOX_FCM_BACKGROUND_TASK';
+
+const STORAGE_SETTINGS_KEY = 'soundbox.settings.v1';
+const STORAGE_TRANSACTIONS_KEY = 'soundbox.transactions.v1';
+
+export function extractPaymentFromRemoteData(
+  rawData: Record<string, unknown> | null | undefined
+): PaymentTransaction | null {
+  if (!rawData || rawData.type !== 'PAYMENT_RECEIVED') return null;
+
+  const nested = rawData.transaction as Record<string, unknown> | undefined;
+  const sourceObj = nested && typeof nested === 'object' ? nested : rawData;
+
+  const amount = Number(sourceObj.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+
+  const utr = String(sourceObj.utr || `FCM${Date.now().toString().slice(-9)}`);
+  return {
+    id: String(sourceObj.id || `fcm_${utr}`),
+    merchantId: String(sourceObj.merchantId || 'demo-merchant'),
+    amount,
+    currency: String(sourceObj.currency || 'INR'),
+    payerName: String(sourceObj.payerName || 'Customer'),
+    payerVpa: String(sourceObj.payerVpa || ''),
+    appName: String(sourceObj.appName || 'UPI'),
+    source: String(sourceObj.source || 'fcm-push'),
+    utr,
+    status: 'SUCCESS',
+    createdAt: String(sourceObj.createdAt || new Date().toISOString()),
+  };
+}
+
+if (Platform.OS !== 'web') {
+  TaskManager.defineTask<Notifications.NotificationTaskPayload>(
+    BACKGROUND_NOTIFICATION_TASK,
+    async ({ data, error }) => {
+      if (error || !data || 'actionIdentifier' in data) {
+        return Notifications.BackgroundNotificationTaskResult.NoData;
+      }
+
+      const payloadData = (data as { data?: Record<string, unknown> }).data;
+      const tx = extractPaymentFromRemoteData(payloadData);
+      if (!tx) {
+        return Notifications.BackgroundNotificationTaskResult.NoData;
+      }
+
+      try {
+        const [sRaw, tRaw] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_SETTINGS_KEY),
+          AsyncStorage.getItem(STORAGE_TRANSACTIONS_KEY),
+        ]);
+
+        const existingTx: PaymentTransaction[] = tRaw ? JSON.parse(tRaw) : [];
+        const isDuplicate = existingTx.some(
+          (item) => item.id === tx.id || (tx.utr && item.utr === tx.utr)
+        );
+        if (isDuplicate) {
+          return Notifications.BackgroundNotificationTaskResult.NoData;
+        }
+
+        const updatedTx = [tx, ...existingTx].slice(0, 300);
+        await AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(updatedTx));
+
+        const settings: Partial<SoundboxSettings> = sRaw ? JSON.parse(sRaw) : {};
+        if (settings.isSoundboxActive !== false) {
+          soundboxAudio.announceTransaction(tx, {
+            isSoundboxActive: true,
+            playChime: settings.playChime ?? true,
+            language: settings.language ?? 'hi-IN',
+            speechRate: settings.speechRate ?? 0.95,
+            speechPitch: settings.speechPitch ?? 1.0,
+            announceAppName: settings.announceAppName ?? true,
+            announcePayerName: settings.announcePayerName ?? false,
+          });
+        }
+
+        return Notifications.BackgroundNotificationTaskResult.NewData;
+      } catch {
+        return Notifications.BackgroundNotificationTaskResult.Failed;
+      }
+    }
+  );
+}
+
+let taskRegistered = false;
+
+export async function registerFcmBackgroundTask(): Promise<void> {
+  if (Platform.OS === 'web' || taskRegistered) return;
+  try {
+    await Notifications.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);
+    taskRegistered = true;
+  } catch {
+    // Task registration is skipped on unsupported Expo Go environments
+  }
+}

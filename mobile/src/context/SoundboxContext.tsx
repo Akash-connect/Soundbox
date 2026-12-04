@@ -1,0 +1,1072 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Notifications from 'expo-notifications';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { AppState, Platform, useColorScheme } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import {
+  AndroidListenerPermissionStatus,
+  ConnectedDevice,
+  DailySummary,
+  MerchantProfile,
+  PaymentTransaction,
+  RegisteredDevice,
+  SocketConnectionState,
+  SoundboxSettings,
+} from '../types/soundbox';
+import { ThemePalette, getThemePalette } from '../constants/theme';
+import { WATCHED_UPI_APPS, parseUpiNotification } from '../utils/upiParser';
+import { soundboxAudio } from '../services/soundboxAudio';
+import {
+  extractPaymentFromRemoteData,
+  registerFcmBackgroundTask,
+} from '../services/fcmBackgroundTask';
+import {
+  checkTtsLanguageAvailable,
+  drainPendingNativeTransactions,
+  getAndroidListenerStatus,
+  getMediaVolumePercent,
+  isBatteryOptimizationIgnored,
+  isNativeAndroidListenerAvailable,
+  openTtsVoiceInstallSettings,
+  requestAndroidNotificationAccess,
+  requestIgnoreBatteryOptimization,
+  startAndroidForegroundService,
+  stopAndroidForegroundService,
+  subscribeToAndroidUpiNotifications,
+  subscribeToForegroundStopped,
+  syncBackendConfigToNative,
+  syncVoiceLanguageToNative,
+  syncWatchedPackagesToNative,
+} from '../services/androidNotificationListener';
+import {
+  createOwnerSession,
+  exportTransactionsCsvFromServer,
+  fetchMerchantAndTransactions,
+  fetchTransactionsPage,
+  getDefaultBackendUrl,
+  ingestAndroidTransaction,
+  normalizeBaseUrl,
+  pairByCodeOnServer,
+  registerExpoPushToken,
+  requestOtpOnServer,
+  revokeDeviceOnServer,
+  toWsUrl,
+  triggerSimulatedPayment,
+  updateMerchantOnServer,
+  verifyOtpOnServer,
+} from '../services/soundboxApi';
+
+const STORAGE_MERCHANT_KEY = 'soundbox.merchant.v1';
+const STORAGE_SETTINGS_KEY = 'soundbox.settings.v1';
+const STORAGE_TRANSACTIONS_KEY = 'soundbox.transactions.v1';
+const STORAGE_AUTH_KEY = 'soundbox.auth.v1';
+const STORAGE_PENDING_INGEST_KEY = 'soundbox.pendingIngest.v1';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: false,
+    shouldSetBadge: false,
+  }),
+});
+
+const DEFAULT_MERCHANT: MerchantProfile = {
+  merchantId: 'demo-merchant',
+  businessName: 'Sri Lakshmi General Store',
+  vpa: 'lakshmistore@ybl',
+  merchantCode: '5411',
+  language: 'hi-IN',
+  pairingCode: '482910',
+};
+
+const DEFAULT_SETTINGS: SoundboxSettings = {
+  isSoundboxActive: true,
+  playChime: true,
+  announcePayerName: false,
+  announceAppName: true,
+  language: 'hi-IN',
+  speechRate: 0.95,
+  speechPitch: 1.0,
+  keepScreenAwake: true,
+  backendUrl: getDefaultBackendUrl(),
+  deviceName: Platform.OS === 'ios' ? 'Counter iPhone' : 'Counter Android',
+  deviceRole: 'owner',
+  androidListenerEnabled: true,
+  universalListenAllApps: true,
+  foregroundServiceEnabled: true,
+  hasCompletedOnboarding: false,
+  themePreference: 'system',
+  watchedPackages: WATCHED_UPI_APPS.filter((a) => a.defaultEnabled).map(
+    (a) => a.packageName
+  ),
+};
+
+interface AuthSessionState {
+  token: string | null;
+  deviceId: string | null;
+}
+
+export interface ToastState {
+  id: number;
+  message: string;
+  tone: 'success' | 'info' | 'error';
+}
+
+function computeSummary(transactions: PaymentTransaction[]): DailySummary {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const startIso = start.toISOString();
+
+  const todayTx = transactions.filter((t) => t.createdAt >= startIso);
+  const byApp: Record<string, number> = {};
+  let todayTotal = 0;
+
+  for (const tx of todayTx) {
+    todayTotal += tx.amount;
+    const key = tx.appName || 'UPI';
+    byApp[key] = Math.round(((byApp[key] || 0) + tx.amount) * 100) / 100;
+  }
+
+  const allTimeTotal = transactions.reduce((sum, t) => sum + t.amount, 0);
+
+  return {
+    todayTotal: Math.round(todayTotal * 100) / 100,
+    todayCount: todayTx.length,
+    allTimeTotal: Math.round(allTimeTotal * 100) / 100,
+    allTimeCount: transactions.length,
+    byApp,
+    latestTransaction: transactions[0] || null,
+  };
+}
+
+function buildLocalCsv(list: PaymentTransaction[]): string {
+  const esc = (v: unknown) => {
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  const header = 'id,created_at,amount,currency,app_name,payer_name,payer_vpa,utr,source,status';
+  const rows = list.map((t) =>
+    [
+      t.id,
+      t.createdAt,
+      t.amount,
+      t.currency,
+      t.appName,
+      t.payerName,
+      t.payerVpa || '',
+      t.utr,
+      t.source,
+      t.status,
+    ]
+      .map(esc)
+      .join(',')
+  );
+  return [header, ...rows].join('\n');
+}
+
+interface SoundboxContextValue {
+  hydrated: boolean;
+  isSyncingInitial: boolean;
+  theme: ThemePalette;
+  isDark: boolean;
+  merchant: MerchantProfile;
+  settings: SoundboxSettings;
+  authSession: AuthSessionState;
+  transactions: PaymentTransaction[];
+  nextCursor: string | null;
+  summary: DailySummary;
+  connectedDevices: ConnectedDevice[];
+  registeredDevices: RegisteredDevice[];
+  socketState: SocketConnectionState;
+  androidListenerStatus: AndroidListenerPermissionStatus;
+  ttsLanguageAvailable: boolean;
+  batteryOptimizedOff: boolean;
+  mediaVolumePercent: number;
+  pendingSyncCount: number;
+  isSpeaking: boolean;
+  speakingQueueCount: number;
+  latestArrival: PaymentTransaction | null;
+  dismissLatestArrival: () => void;
+  toast: ToastState | null;
+  showToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
+  lastSpokenText: string;
+  syncError: string | null;
+  updateSettings: (partial: Partial<SoundboxSettings>) => Promise<void>;
+  saveMerchantProfile: (
+    updates: Partial<MerchantProfile> & { regeneratePairingCode?: boolean; ownerPin?: string }
+  ) => Promise<void>;
+  authenticateOwner: (ownerPin?: string) => Promise<void>;
+  requestOwnerOtp: (phone: string) => Promise<{ devOtpPreview?: string }>;
+  verifyOwnerOtp: (phone: string, otp: string, newPin?: string) => Promise<void>;
+  pairWithMerchantCode: (code: string) => Promise<MerchantProfile>;
+  revokeRegisteredDevice: (deviceId: string) => Promise<void>;
+  refreshFromServer: () => Promise<void>;
+  loadMoreTransactions: () => Promise<void>;
+  exportCsvReport: (opts?: { appName?: string; from?: string; to?: string; search?: string }) => Promise<string>;
+  simulatePayment: (amount: number, appName?: string, payerName?: string) => Promise<void>;
+  replayTransactionVoice: (tx: PaymentTransaction) => void;
+  stopVoiceAlerts: () => void;
+  playChimeTest: () => Promise<void>;
+  testSampleAnnouncement: () => void;
+  ingestLocalNotificationTest: (input: {
+    packageName?: string;
+    title?: string;
+    body?: string;
+  }) => { accepted: boolean; reason?: string; transaction?: PaymentTransaction };
+  refreshAndroidDiagnostics: () => Promise<void>;
+  openAndroidNotificationSettings: () => Promise<void>;
+  requestBatteryWhitelist: () => Promise<void>;
+  openTtsVoiceInstall: () => Promise<void>;
+}
+
+const SoundboxContext = createContext<SoundboxContextValue | null>(null);
+
+export function SoundboxProvider({ children }: { children: React.ReactNode }) {
+  const systemScheme = useColorScheme();
+  const [hydrated, setHydrated] = useState(false);
+  const [isSyncingInitial, setIsSyncingInitial] = useState(true);
+  const [merchant, setMerchant] = useState<MerchantProfile>(DEFAULT_MERCHANT);
+  const [settings, setSettings] = useState<SoundboxSettings>(DEFAULT_SETTINGS);
+  const [authSession, setAuthSession] = useState<AuthSessionState>({
+    token: null,
+    deviceId: null,
+  });
+  const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [connectedDevices, setConnectedDevices] = useState<ConnectedDevice[]>([]);
+  const [registeredDevices, setRegisteredDevices] = useState<RegisteredDevice[]>([]);
+  const [socketState, setSocketState] = useState<SocketConnectionState>('disconnected');
+  const [androidListenerStatus, setAndroidListenerStatus] =
+    useState<AndroidListenerPermissionStatus>('unsupported_expo_go');
+  const [ttsLanguageAvailable, setTtsLanguageAvailable] = useState(true);
+  const [batteryOptimizedOff, setBatteryOptimizedOff] = useState(true);
+  const [mediaVolumePercent, setMediaVolumePercent] = useState(100);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speakingQueueCount, setSpeakingQueueCount] = useState(0);
+  const [latestArrival, setLatestArrival] = useState<PaymentTransaction | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [lastSpokenText, setLastSpokenText] = useState('');
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const merchantRef = useRef(merchant);
+  merchantRef.current = merchant;
+  const authRef = useRef(authSession);
+  authRef.current = authSession;
+
+  const seenKeysRef = useRef<Set<string>>(new Set());
+  const pendingIngestRef = useRef<PaymentTransaction[]>([]);
+  const arrivalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isDark =
+    settings.themePreference === 'dark' ||
+    (settings.themePreference === 'system' && systemScheme === 'dark');
+  const theme = useMemo(() => getThemePalette(isDark), [isDark]);
+
+  const showToast = useCallback(
+    (message: string, tone: 'success' | 'info' | 'error' = 'info') => {
+      const id = Date.now();
+      setToast({ id, message, tone });
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
+        setToast((prev) => (prev?.id === id ? null : prev));
+      }, 2600);
+    },
+    []
+  );
+
+  // Subscribe to audio speaking state
+  useEffect(() => {
+    return soundboxAudio.subscribe((state) => {
+      setIsSpeaking(state.isSpeaking);
+      setSpeakingQueueCount(state.queuedCount);
+    });
+  }, []);
+
+  // Hydrate persisted state on launch
+  useEffect(() => {
+    (async () => {
+      try {
+        const [mRaw, sRaw, tRaw, aRaw, pRaw] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_MERCHANT_KEY),
+          AsyncStorage.getItem(STORAGE_SETTINGS_KEY),
+          AsyncStorage.getItem(STORAGE_TRANSACTIONS_KEY),
+          AsyncStorage.getItem(STORAGE_AUTH_KEY),
+          AsyncStorage.getItem(STORAGE_PENDING_INGEST_KEY),
+        ]);
+        if (mRaw) setMerchant({ ...DEFAULT_MERCHANT, ...JSON.parse(mRaw) });
+        if (sRaw) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(sRaw) });
+        if (aRaw) setAuthSession(JSON.parse(aRaw));
+        if (pRaw) {
+          const queued = JSON.parse(pRaw) as PaymentTransaction[];
+          pendingIngestRef.current = queued;
+          setPendingSyncCount(queued.length);
+        }
+        if (tRaw) {
+          const parsedTx = JSON.parse(tRaw) as PaymentTransaction[];
+          setTransactions(parsedTx);
+          for (const tx of parsedTx) {
+            seenKeysRef.current.add(tx.id);
+            if (tx.utr) seenKeysRef.current.add(tx.utr);
+          }
+        }
+      } catch {
+        // Use defaults
+      } finally {
+        setHydrated(true);
+        setTimeout(() => setIsSyncingInitial(false), 1200);
+      }
+    })();
+  }, []);
+
+  // Keep Screen Awake toggle
+  useEffect(() => {
+    if (!hydrated) return;
+    if (settings.keepScreenAwake && settings.isSoundboxActive) {
+      activateKeepAwakeAsync('soundbox-counter').catch(() => {});
+    } else {
+      deactivateKeepAwake('soundbox-counter').catch(() => {});
+    }
+  }, [hydrated, settings.keepScreenAwake, settings.isSoundboxActive]);
+
+  const flushPendingIngest = useCallback(async () => {
+    if (pendingIngestRef.current.length === 0) return;
+    if (settingsRef.current.deviceRole !== 'owner') return;
+
+    const remaining: PaymentTransaction[] = [];
+    for (const tx of pendingIngestRef.current) {
+      try {
+        await ingestAndroidTransaction(
+          settingsRef.current.backendUrl,
+          {
+            merchantId: tx.merchantId,
+            amount: tx.amount,
+            payerName: tx.payerName,
+            payerVpa: tx.payerVpa,
+            appName: tx.appName,
+            utr: tx.utr,
+            rawText: tx.rawText,
+            createdAt: tx.createdAt,
+          },
+          authRef.current.token
+        );
+      } catch {
+        remaining.push(tx);
+      }
+    }
+    pendingIngestRef.current = remaining;
+    setPendingSyncCount(remaining.length);
+    AsyncStorage.setItem(STORAGE_PENDING_INGEST_KEY, JSON.stringify(remaining)).catch(() => {});
+  }, []);
+
+  const queueAndroidIngest = useCallback(
+    async (tx: PaymentTransaction) => {
+      if (settingsRef.current.deviceRole !== 'owner') return;
+      pendingIngestRef.current = [...pendingIngestRef.current, tx];
+      setPendingSyncCount(pendingIngestRef.current.length);
+      await AsyncStorage.setItem(
+        STORAGE_PENDING_INGEST_KEY,
+        JSON.stringify(pendingIngestRef.current)
+      ).catch(() => {});
+      await flushPendingIngest();
+    },
+    [flushPendingIngest]
+  );
+
+  const handleIncomingTransaction = useCallback(
+    async (tx: PaymentTransaction, announce = true) => {
+      if (seenKeysRef.current.has(tx.id) || (tx.utr && seenKeysRef.current.has(tx.utr))) {
+        return;
+      }
+      seenKeysRef.current.add(tx.id);
+      if (tx.utr) seenKeysRef.current.add(tx.utr);
+
+      setTransactions((prev) => {
+        const next = [tx, ...prev].slice(0, 300);
+        AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+
+      if (announce) {
+        setLatestArrival(tx);
+        if (arrivalTimerRef.current) clearTimeout(arrivalTimerRef.current);
+        arrivalTimerRef.current = setTimeout(() => setLatestArrival(null), 7000);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+          () => {}
+        );
+
+        const spoken = soundboxAudio.announceTransaction(tx, settingsRef.current);
+        if (spoken) setLastSpokenText(spoken);
+
+        if (AppState.currentState !== 'active' && Platform.OS !== 'web') {
+          Notifications.scheduleNotificationAsync({
+            content: {
+              title: `Received ₹${tx.amount} via ${tx.appName}`,
+              body: `From ${tx.payerName} • UTR ${tx.utr}`,
+            },
+            trigger: null,
+          }).catch(() => {});
+        }
+      }
+    },
+    []
+  );
+
+  const persistAuth = useCallback(async (next: AuthSessionState) => {
+    setAuthSession(next);
+    authRef.current = next;
+    await AsyncStorage.setItem(STORAGE_AUTH_KEY, JSON.stringify(next));
+  }, []);
+
+  const updateSettings = useCallback(async (partial: Partial<SoundboxSettings>) => {
+    setSettings((prev) => {
+      const next = {
+        ...prev,
+        ...partial,
+        backendUrl: partial.backendUrl
+          ? normalizeBaseUrl(partial.backendUrl)
+          : prev.backendUrl,
+      };
+      AsyncStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const authenticateOwner = useCallback(
+    async (ownerPin?: string) => {
+      const session = await createOwnerSession(settingsRef.current.backendUrl, {
+        merchantId: merchantRef.current.merchantId,
+        ownerPin,
+        deviceName: settingsRef.current.deviceName,
+        deviceId: authRef.current.deviceId || undefined,
+      });
+      await persistAuth({ token: session.token, deviceId: session.device.deviceId });
+      setMerchant(session.merchant);
+      await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
+      await updateSettings({ deviceRole: 'owner' });
+    },
+    [persistAuth, updateSettings]
+  );
+
+  const requestOwnerOtp = useCallback(async (phone: string) => {
+    return requestOtpOnServer(settingsRef.current.backendUrl, {
+      phone,
+      merchantId: merchantRef.current.merchantId,
+    });
+  }, []);
+
+  const verifyOwnerOtp = useCallback(
+    async (phone: string, otp: string, newPin?: string) => {
+      const session = await verifyOtpOnServer(settingsRef.current.backendUrl, {
+        phone,
+        otp,
+        merchantId: merchantRef.current.merchantId,
+        ownerPin: newPin,
+        deviceName: settingsRef.current.deviceName,
+        deviceId: authRef.current.deviceId || undefined,
+      });
+      await persistAuth({ token: session.token, deviceId: session.device.deviceId });
+      setMerchant(session.merchant);
+      await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
+      await updateSettings({ deviceRole: 'owner' });
+    },
+    [persistAuth, updateSettings]
+  );
+
+  const refreshFromServer = useCallback(async () => {
+    const currentSettings = settingsRef.current;
+    const currentMerchant = merchantRef.current;
+    try {
+      let token = authRef.current.token;
+      if (!token && currentSettings.deviceRole === 'owner') {
+        try {
+          const session = await createOwnerSession(currentSettings.backendUrl, {
+            merchantId: currentMerchant.merchantId,
+            deviceName: currentSettings.deviceName,
+            deviceId: authRef.current.deviceId || undefined,
+          });
+          token = session.token;
+          await persistAuth({ token: session.token, deviceId: session.device.deviceId });
+        } catch {
+          // Owner PIN or OTP may be required
+        }
+      }
+
+      await flushPendingIngest();
+
+      const data = await fetchMerchantAndTransactions(
+        currentSettings.backendUrl,
+        currentMerchant.merchantId,
+        token
+      );
+      setSyncError(null);
+      setNextCursor(data.nextCursor);
+      if (data.merchant) {
+        setMerchant(data.merchant);
+        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(data.merchant)).catch(() => {});
+      }
+      setConnectedDevices(data.connectedDevices);
+      setRegisteredDevices(data.registeredDevices);
+      if (Array.isArray(data.transactions) && data.transactions.length > 0) {
+        setTransactions((prev) => {
+          const map = new Map<string, PaymentTransaction>();
+          for (const item of [...data.transactions, ...prev]) {
+            map.set(item.utr || item.id, item);
+            seenKeysRef.current.add(item.id);
+            if (item.utr) seenKeysRef.current.add(item.utr);
+          }
+          const merged = Array.from(map.values())
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            .slice(0, 300);
+          AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(merged)).catch(() => {});
+          return merged;
+        });
+      }
+    } catch (err: any) {
+      setSyncError(err?.message || 'Offline mode (server unreachable)');
+    } finally {
+      setIsSyncingInitial(false);
+    }
+  }, [persistAuth, flushPendingIngest]);
+
+  const loadMoreTransactions = useCallback(async () => {
+    if (!nextCursor) return;
+    try {
+      const page = await fetchTransactionsPage(
+        settingsRef.current.backendUrl,
+        merchantRef.current.merchantId,
+        { limit: 50, cursor: nextCursor },
+        authRef.current.token
+      );
+      setNextCursor(page.nextCursor);
+      if (page.transactions.length > 0) {
+        setTransactions((prev) => {
+          const map = new Map<string, PaymentTransaction>();
+          for (const item of [...prev, ...page.transactions]) {
+            map.set(item.utr || item.id, item);
+            seenKeysRef.current.add(item.id);
+            if (item.utr) seenKeysRef.current.add(item.utr);
+          }
+          return Array.from(map.values()).sort((a, b) =>
+            b.createdAt.localeCompare(a.createdAt)
+          );
+        });
+      }
+    } catch {
+      // Ignore pagination errors offline
+    }
+  }, [nextCursor]);
+
+  const exportCsvReport = useCallback(
+    async (opts: { appName?: string; from?: string; to?: string; search?: string } = {}) => {
+      try {
+        return await exportTransactionsCsvFromServer(
+          settingsRef.current.backendUrl,
+          merchantRef.current.merchantId,
+          opts,
+          authRef.current.token
+        );
+      } catch {
+        return buildLocalCsv(transactions);
+      }
+    },
+    [transactions]
+  );
+
+  // Connect & maintain live WebSocket to Soundbox backend
+  useEffect(() => {
+    if (!hydrated) return;
+
+    let cancelled = false;
+    let attempt = 0;
+
+    const connect = () => {
+      if (cancelled) return;
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // Ignore
+        }
+      }
+
+      setSocketState('connecting');
+      const wsUrl = toWsUrl(
+        settings.backendUrl,
+        merchant.merchantId,
+        settings.deviceName,
+        settings.deviceRole,
+        authSession.token
+      );
+
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) return;
+        attempt = 0;
+        setSocketState('connected');
+        setSyncError(null);
+        void refreshFromServer();
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data));
+          if (msg.type === 'PAYMENT_RECEIVED' && msg.transaction) {
+            void handleIncomingTransaction(msg.transaction, true);
+          } else if (msg.type === 'DEVICE_PRESENCE' && Array.isArray(msg.devices)) {
+            setConnectedDevices(msg.devices);
+          } else if (msg.type === 'DEVICE_REVOKED') {
+            void persistAuth({ token: null, deviceId: authRef.current.deviceId });
+            setSyncError('This device access was revoked by the shop owner.');
+          }
+        } catch {
+          // Ignore invalid JSON frames
+        }
+      };
+
+      ws.onerror = () => {
+        if (!cancelled) setSocketState('error');
+      };
+
+      ws.onclose = () => {
+        if (cancelled) return;
+        setSocketState('disconnected');
+        attempt += 1;
+        const delayMs = Math.min(15000, 1500 * Math.pow(1.5, attempt));
+        reconnectTimerRef.current = setTimeout(connect, delayMs);
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [
+    hydrated,
+    settings.backendUrl,
+    settings.deviceName,
+    settings.deviceRole,
+    merchant.merchantId,
+    authSession.token,
+    handleIncomingTransaction,
+    refreshFromServer,
+    persistAuth,
+  ]);
+
+  // Register notification permission, background FCM task & native FCM + Expo push tokens
+  useEffect(() => {
+    if (!hydrated || Platform.OS === 'web') return;
+
+    void registerFcmBackgroundTask();
+
+    const receivedSub = Notifications.addNotificationReceivedListener((notification) => {
+      const data = notification.request.content.data as Record<string, unknown> | undefined;
+      const tx = extractPaymentFromRemoteData(data);
+      if (tx) {
+        void handleIncomingTransaction(tx, true);
+      }
+    });
+
+    (async () => {
+      try {
+        const perm = await Notifications.getPermissionsAsync();
+        if (perm.status !== 'granted') {
+          await Notifications.requestPermissionsAsync();
+        }
+        if (Platform.OS === 'android') {
+          await Notifications.setNotificationChannelAsync('soundbox-payments', {
+            name: 'Payment Alerts',
+            importance: Notifications.AndroidImportance.MAX,
+            vibrationPattern: [0, 200, 100, 200],
+          });
+        }
+
+        const deviceTokenResp = await Notifications.getDevicePushTokenAsync().catch(() => null);
+        if (deviceTokenResp?.data && typeof deviceTokenResp.data === 'string') {
+          await registerExpoPushToken(
+            settingsRef.current.backendUrl,
+            merchantRef.current.merchantId,
+            deviceTokenResp.data,
+            `${settingsRef.current.deviceName} (FCM)`,
+            authRef.current.token
+          ).catch(() => {});
+        }
+
+        const expoTokenResp = await Notifications.getExpoPushTokenAsync().catch(() => null);
+        if (expoTokenResp?.data) {
+          await registerExpoPushToken(
+            settingsRef.current.backendUrl,
+            merchantRef.current.merchantId,
+            expoTokenResp.data,
+            settingsRef.current.deviceName,
+            authRef.current.token
+          ).catch(() => {});
+        }
+      } catch {
+        // Ignore when running without projectId in Expo Go
+      }
+    })();
+
+    return () => {
+      receivedSub.remove();
+    };
+  }, [hydrated, merchant.merchantId, handleIncomingTransaction]);
+
+  const refreshAndroidDiagnostics = useCallback(async () => {
+    const [status, batteryOff, vol, langAvail] = await Promise.all([
+      getAndroidListenerStatus(),
+      isBatteryOptimizationIgnored(),
+      getMediaVolumePercent(),
+      checkTtsLanguageAvailable(settingsRef.current.language),
+    ]);
+    setAndroidListenerStatus(status);
+    setBatteryOptimizedOff(batteryOff);
+    setMediaVolumePercent(vol);
+    setTtsLanguageAvailable(langAvail);
+
+    const pending = await drainPendingNativeTransactions();
+    for (const item of pending) {
+      const tx: PaymentTransaction = {
+        id: `native_${item.utr}_${item.createdAt}`,
+        merchantId: merchantRef.current.merchantId,
+        amount: item.amount,
+        currency: 'INR',
+        payerName: item.payerName || 'Customer',
+        payerVpa: item.payerVpa || '',
+        appName: item.appName || 'UPI',
+        source: 'android-listener',
+        utr: item.utr,
+        status: 'SUCCESS',
+        rawText: item.rawText,
+        createdAt: new Date(item.createdAt || Date.now()).toISOString(),
+      };
+      await handleIncomingTransaction(tx, false);
+      await queueAndroidIngest(tx);
+    }
+  }, [handleIncomingTransaction, queueAndroidIngest]);
+
+  // Android Native Notification Listener + Foreground Service lifecycle
+  useEffect(() => {
+    if (!hydrated) return;
+    void refreshAndroidDiagnostics();
+    const effectivePackages = settings.universalListenAllApps
+      ? []
+      : settings.watchedPackages;
+    void syncWatchedPackagesToNative(effectivePackages);
+    void syncVoiceLanguageToNative(settings.language);
+    void syncBackendConfigToNative({
+      backendUrl: settings.backendUrl,
+      merchantId: merchant.merchantId,
+      authToken: authSession.token,
+      deviceRole: settings.deviceRole,
+    });
+
+    if (isNativeAndroidListenerAvailable()) {
+      if (settings.isSoundboxActive && settings.foregroundServiceEnabled) {
+        void startAndroidForegroundService(merchant.businessName);
+      } else {
+        void stopAndroidForegroundService();
+      }
+    }
+
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void refreshAndroidDiagnostics();
+      }
+    });
+
+    const stopSub = subscribeToForegroundStopped(() => {
+      void updateSettings({ isSoundboxActive: false });
+    });
+
+    if (!settings.androidListenerEnabled) {
+      return () => {
+        appSub.remove();
+        stopSub();
+      };
+    }
+
+    const unsub = subscribeToAndroidUpiNotifications(effectivePackages, (parsed) => {
+      const tx: PaymentTransaction = {
+        id: `ntf_${Date.now()}`,
+        merchantId: merchantRef.current.merchantId,
+        amount: parsed.amount,
+        currency: 'INR',
+        payerName: parsed.payerName,
+        payerVpa: parsed.payerVpa,
+        appName: parsed.appName,
+        source: 'android-listener',
+        utr: parsed.utr,
+        status: 'SUCCESS',
+        rawText: parsed.rawText,
+        createdAt: new Date().toISOString(),
+      };
+      void handleIncomingTransaction(tx, true);
+      void queueAndroidIngest(tx);
+    });
+
+    return () => {
+      appSub.remove();
+      stopSub();
+      unsub();
+    };
+  }, [
+    hydrated,
+    settings.androidListenerEnabled,
+    settings.universalListenAllApps,
+    settings.foregroundServiceEnabled,
+    settings.isSoundboxActive,
+    settings.watchedPackages,
+    settings.language,
+    settings.backendUrl,
+    settings.deviceRole,
+    merchant.merchantId,
+    merchant.businessName,
+    authSession.token,
+    refreshAndroidDiagnostics,
+    handleIncomingTransaction,
+    queueAndroidIngest,
+    updateSettings,
+  ]);
+
+  const saveMerchantProfile = useCallback(
+    async (
+      updates: Partial<MerchantProfile> & { regeneratePairingCode?: boolean; ownerPin?: string }
+    ) => {
+      const localNext = { ...merchantRef.current, ...updates };
+      setMerchant(localNext);
+      AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => {});
+      try {
+        const serverMerchant = await updateMerchantOnServer(
+          settingsRef.current.backendUrl,
+          {
+            merchantId: localNext.merchantId,
+            businessName: localNext.businessName,
+            vpa: localNext.vpa,
+            merchantCode: localNext.merchantCode,
+            language: localNext.language,
+            regeneratePairingCode: updates.regeneratePairingCode,
+            ownerPin: updates.ownerPin,
+          },
+          authRef.current.token
+        );
+        setMerchant(serverMerchant);
+        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(serverMerchant)).catch(() => {});
+      } catch {
+        // Keep local updates even when offline
+      }
+    },
+    []
+  );
+
+  const pairWithMerchantCode = useCallback(
+    async (code: string) => {
+      const session = await pairByCodeOnServer(
+        settingsRef.current.backendUrl,
+        code,
+        settingsRef.current.deviceName,
+        authRef.current.deviceId || undefined
+      );
+      await persistAuth({ token: session.token, deviceId: session.device.deviceId });
+      setMerchant(session.merchant);
+      await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
+      await updateSettings({ deviceRole: 'cashier' });
+      return session.merchant;
+    },
+    [persistAuth, updateSettings]
+  );
+
+  const revokeRegisteredDevice = useCallback(
+    async (deviceId: string) => {
+      await revokeDeviceOnServer(
+        settingsRef.current.backendUrl,
+        merchantRef.current.merchantId,
+        deviceId,
+        authRef.current.token
+      );
+      await refreshFromServer();
+    },
+    [refreshFromServer]
+  );
+
+  const simulatePayment = useCallback(
+    async (amount: number, appName = 'PhonePe', payerName = 'Rahul Sharma') => {
+      try {
+        await triggerSimulatedPayment(
+          settingsRef.current.backendUrl,
+          {
+            merchantId: merchantRef.current.merchantId,
+            amount,
+            appName,
+            payerName,
+          },
+          authRef.current.token
+        );
+      } catch {
+        const localTx: PaymentTransaction = {
+          id: `local_${Date.now()}`,
+          merchantId: merchantRef.current.merchantId,
+          amount,
+          currency: 'INR',
+          payerName,
+          appName,
+          source: 'simulator',
+          utr: `LOC${Date.now().toString().slice(-9)}`,
+          status: 'SUCCESS',
+          createdAt: new Date().toISOString(),
+        };
+        await handleIncomingTransaction(localTx, true);
+      }
+    },
+    [handleIncomingTransaction]
+  );
+
+  const replayTransactionVoice = useCallback((tx: PaymentTransaction) => {
+    const spoken = soundboxAudio.announceTransaction(tx, settingsRef.current, true);
+    if (spoken) setLastSpokenText(spoken);
+  }, []);
+
+  const stopVoiceAlerts = useCallback(() => {
+    soundboxAudio.stopAll();
+    showToast('Voice playback stopped', 'info');
+  }, [showToast]);
+
+  const playChimeTest = useCallback(async () => {
+    await soundboxAudio.playChimeOnly();
+  }, []);
+
+  const testSampleAnnouncement = useCallback(() => {
+    const spoken = soundboxAudio.announceTransaction(
+      { amount: 500, appName: 'PhonePe', payerName: 'Customer' },
+      settingsRef.current,
+      true
+    );
+    if (spoken) setLastSpokenText(spoken);
+  }, []);
+
+  const ingestLocalNotificationTest = useCallback(
+    (input: { packageName?: string; title?: string; body?: string }) => {
+      const parsed = parseUpiNotification(input);
+      if (!parsed.isPaymentCredit) {
+        return { accepted: false, reason: parsed.reason };
+      }
+      const tx: PaymentTransaction = {
+        id: `test_ntf_${Date.now()}`,
+        merchantId: merchantRef.current.merchantId,
+        amount: parsed.amount,
+        currency: 'INR',
+        payerName: parsed.payerName,
+        payerVpa: parsed.payerVpa,
+        appName: parsed.appName,
+        source: 'android-listener',
+        utr: parsed.utr,
+        status: 'SUCCESS',
+        rawText: parsed.rawText,
+        createdAt: new Date().toISOString(),
+      };
+      void handleIncomingTransaction(tx, true);
+      void queueAndroidIngest(tx);
+      return { accepted: true, transaction: tx };
+    },
+    [handleIncomingTransaction, queueAndroidIngest]
+  );
+
+  const openAndroidNotificationSettings = useCallback(async () => {
+    await requestAndroidNotificationAccess();
+  }, []);
+
+  const requestBatteryWhitelist = useCallback(async () => {
+    await requestIgnoreBatteryOptimization();
+  }, []);
+
+  const openTtsVoiceInstall = useCallback(async () => {
+    await openTtsVoiceInstallSettings();
+  }, []);
+
+  const summary = useMemo(() => computeSummary(transactions), [transactions]);
+
+  const value: SoundboxContextValue = {
+    hydrated,
+    isSyncingInitial,
+    theme,
+    isDark,
+    merchant,
+    settings,
+    authSession,
+    transactions,
+    nextCursor,
+    summary,
+    connectedDevices,
+    registeredDevices,
+    socketState,
+    androidListenerStatus,
+    ttsLanguageAvailable,
+    batteryOptimizedOff,
+    mediaVolumePercent,
+    pendingSyncCount,
+    isSpeaking,
+    speakingQueueCount,
+    latestArrival,
+    dismissLatestArrival: () => setLatestArrival(null),
+    toast,
+    showToast,
+    lastSpokenText,
+    syncError,
+    updateSettings,
+    saveMerchantProfile,
+    authenticateOwner,
+    requestOwnerOtp,
+    verifyOwnerOtp,
+    pairWithMerchantCode,
+    revokeRegisteredDevice,
+    refreshFromServer,
+    loadMoreTransactions,
+    exportCsvReport,
+    simulatePayment,
+    replayTransactionVoice,
+    stopVoiceAlerts,
+    playChimeTest,
+    testSampleAnnouncement,
+    ingestLocalNotificationTest,
+    refreshAndroidDiagnostics,
+    openAndroidNotificationSettings,
+    requestBatteryWhitelist,
+    openTtsVoiceInstall,
+  };
+
+  return <SoundboxContext.Provider value={value}>{children}</SoundboxContext.Provider>;
+}
+
+export function useSoundbox() {
+  const ctx = useContext(SoundboxContext);
+  if (!ctx) {
+    throw new Error('useSoundbox must be used inside SoundboxProvider');
+  }
+  return ctx;
+}

@@ -1,0 +1,255 @@
+import { WebSocketServer, WebSocket } from 'ws';
+import crypto from 'node:crypto';
+import Redis from 'ioredis';
+import { logger } from './logger.js';
+
+const REDIS_CHANNEL = 'soundbox:ws:events';
+
+export class SoundboxWsHub {
+  constructor({ redisUrl = '' } = {}) {
+    this.wss = null;
+    this.clients = new Map();
+    this.heartbeatTimer = null;
+    this.authValidator = null;
+    this.redisUrl = redisUrl;
+    this.pub = null;
+    this.sub = null;
+  }
+
+  async initPubSub() {
+    if (!this.redisUrl) return;
+    this.pub = new Redis(this.redisUrl, { maxRetriesPerRequest: 3 });
+    this.sub = new Redis(this.redisUrl, { maxRetriesPerRequest: 3 });
+
+    await this.sub.subscribe(REDIS_CHANNEL);
+    this.sub.on('message', (_channel, raw) => {
+      try {
+        const event = JSON.parse(raw);
+        if (event.type === 'PAYMENT_RECEIVED') {
+          this._deliverLocalPayment(event.merchantId, event.transaction);
+        } else if (event.type === 'DEVICE_REVOKED') {
+          this._disconnectLocalDevice(event.deviceId);
+        }
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Malformed Redis Pub/Sub payload');
+      }
+    });
+  }
+
+  attach(server, { authValidator } = {}) {
+    this.authValidator = authValidator || null;
+    this.wss = new WebSocketServer({ server, path: '/ws' });
+
+    this.wss.on('connection', async (ws, req) => {
+      const url = new URL(req.url || '/ws', 'http://localhost');
+      const requestedMerchantId = (url.searchParams.get('merchantId') || 'demo-merchant').trim();
+      const deviceName = (url.searchParams.get('deviceName') || 'Merchant Phone').trim();
+      const role = (url.searchParams.get('role') || 'owner').trim();
+      const deviceId = (url.searchParams.get('deviceId') || '').trim();
+      const token = (url.searchParams.get('token') || '').trim();
+
+      let merchantId = requestedMerchantId;
+      let resolvedRole = role;
+      let resolvedDeviceId = deviceId;
+
+      if (this.authValidator) {
+        const auth = await this.authValidator({
+          token,
+          merchantId: requestedMerchantId,
+        });
+        if (!auth.allowed) {
+          this._send(ws, { type: 'ERROR', error: auth.reason || 'Unauthorized' });
+          ws.close(4401, auth.reason || 'Unauthorized');
+          return;
+        }
+        if (auth.merchantId) merchantId = auth.merchantId;
+        if (auth.role) resolvedRole = auth.role;
+        if (auth.deviceId) resolvedDeviceId = auth.deviceId;
+      }
+
+      const clientInfo = {
+        id: crypto.randomUUID(),
+        deviceId: resolvedDeviceId || null,
+        ws,
+        merchantId,
+        deviceName,
+        role: resolvedRole,
+        isAlive: true,
+        connectedAt: new Date().toISOString(),
+      };
+
+      this.clients.set(ws, clientInfo);
+      this._send(ws, {
+        type: 'CONNECTED',
+        clientId: clientInfo.id,
+        merchantId,
+        role: resolvedRole,
+        serverTime: new Date().toISOString(),
+      });
+      this.broadcastPresence(merchantId);
+
+      ws.on('pong', () => {
+        clientInfo.isAlive = true;
+      });
+
+      ws.on('message', async (raw) => {
+        try {
+          const msg = JSON.parse(raw.toString());
+          if (msg?.type === 'SUBSCRIBE' && msg.merchantId) {
+            const nextMerchantId = String(msg.merchantId).trim();
+            if (this.authValidator) {
+              const auth = await this.authValidator({
+                token: msg.token || token,
+                merchantId: nextMerchantId,
+              });
+              if (!auth.allowed) {
+                this._send(ws, { type: 'ERROR', error: auth.reason || 'Unauthorized' });
+                return;
+              }
+            }
+            const prevMerchant = clientInfo.merchantId;
+            clientInfo.merchantId = nextMerchantId;
+            if (msg.deviceName) clientInfo.deviceName = String(msg.deviceName).trim();
+            if (msg.role) clientInfo.role = String(msg.role).trim();
+            if (prevMerchant !== clientInfo.merchantId) {
+              this.broadcastPresence(prevMerchant);
+            }
+            this.broadcastPresence(clientInfo.merchantId);
+          } else if (msg?.type === 'PING') {
+            this._send(ws, { type: 'PONG', serverTime: new Date().toISOString() });
+          }
+        } catch {
+          // Ignore malformed frames
+        }
+      });
+
+      ws.on('close', () => {
+        const closed = this.clients.get(ws);
+        this.clients.delete(ws);
+        if (closed) {
+          this.broadcastPresence(closed.merchantId);
+        }
+      });
+    });
+
+    this.heartbeatTimer = setInterval(() => {
+      for (const [ws, info] of this.clients.entries()) {
+        if (!info.isAlive) {
+          ws.terminate();
+          this.clients.delete(ws);
+          this.broadcastPresence(info.merchantId);
+          continue;
+        }
+        info.isAlive = false;
+        ws.ping();
+      }
+    }, 25000);
+  }
+
+  _disconnectLocalDevice(deviceId) {
+    if (!deviceId) return;
+    for (const [ws, info] of this.clients.entries()) {
+      if (info.deviceId === deviceId) {
+        this._send(ws, { type: 'DEVICE_REVOKED' });
+        ws.close(4403, 'Device access revoked');
+        this.clients.delete(ws);
+        this.broadcastPresence(info.merchantId);
+      }
+    }
+  }
+
+  disconnectDevice(deviceId) {
+    if (!deviceId) return;
+    if (this.pub) {
+      void this.pub.publish(
+        REDIS_CHANNEL,
+        JSON.stringify({ type: 'DEVICE_REVOKED', deviceId })
+      );
+    } else {
+      this._disconnectLocalDevice(deviceId);
+    }
+  }
+
+  async close() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.wss) {
+      this.wss.close();
+      this.wss = null;
+    }
+    this.clients.clear();
+    if (this.sub) {
+      await this.sub.quit().catch(() => {});
+      this.sub = null;
+    }
+    if (this.pub) {
+      await this.pub.quit().catch(() => {});
+      this.pub = null;
+    }
+  }
+
+  _send(ws, payload) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }
+
+  getConnectedDevices(merchantId) {
+    const list = [];
+    for (const info of this.clients.values()) {
+      if (info.merchantId === merchantId && info.ws.readyState === WebSocket.OPEN) {
+        list.push({
+          id: info.id,
+          deviceId: info.deviceId,
+          deviceName: info.deviceName,
+          role: info.role,
+          connectedAt: info.connectedAt,
+        });
+      }
+    }
+    return list;
+  }
+
+  broadcastPresence(merchantId) {
+    const devices = this.getConnectedDevices(merchantId);
+    for (const info of this.clients.values()) {
+      if (info.merchantId === merchantId) {
+        this._send(info.ws, {
+          type: 'DEVICE_PRESENCE',
+          merchantId,
+          devices,
+        });
+      }
+    }
+  }
+
+  _deliverLocalPayment(merchantId, transaction) {
+    let delivered = 0;
+    const payload = {
+      type: 'PAYMENT_RECEIVED',
+      merchantId,
+      transaction,
+      serverTime: new Date().toISOString(),
+    };
+    for (const info of this.clients.values()) {
+      if (info.merchantId === merchantId && info.ws.readyState === WebSocket.OPEN) {
+        this._send(info.ws, payload);
+        delivered += 1;
+      }
+    }
+    return delivered;
+  }
+
+  broadcastPayment(merchantId, transaction) {
+    if (this.pub) {
+      void this.pub.publish(
+        REDIS_CHANNEL,
+        JSON.stringify({ type: 'PAYMENT_RECEIVED', merchantId, transaction })
+      );
+      return this.getConnectedDevices(merchantId).length;
+    }
+    return this._deliverLocalPayment(merchantId, transaction);
+  }
+}

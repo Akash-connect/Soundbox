@@ -1,0 +1,871 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { useSoundbox } from '@/src/context/SoundboxContext';
+import {
+  FontFamily,
+  cardShadowStyle,
+  formatINR,
+  getAppBrand,
+  tabularNumsStyle,
+} from '@/src/constants/theme';
+import { TransactionRow } from '@/src/components/TransactionRow';
+import { ReceiptModal } from '@/src/components/ReceiptModal';
+import { SkeletonList } from '@/src/components/SkeletonList';
+import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
+import { PaymentTransaction } from '@/src/types/soundbox';
+
+const TEST_APPS = ['PhonePe', 'Google Pay', 'Paytm', 'BHIM', 'Amazon Pay', 'CRED'];
+
+export default function SoundboxHomeScreen() {
+  const router = useRouter();
+  const {
+    theme,
+    isSyncingInitial,
+    merchant,
+    settings,
+    transactions,
+    summary,
+    connectedDevices,
+    socketState,
+    androidListenerStatus,
+    mediaVolumePercent,
+    isSpeaking,
+    speakingQueueCount,
+    lastSpokenText,
+    updateSettings,
+    refreshFromServer,
+    simulatePayment,
+    replayTransactionVoice,
+    stopVoiceAlerts,
+    playChimeTest,
+    testSampleAnnouncement,
+  } = useSoundbox();
+
+  const [refreshing, setRefreshing] = useState(false);
+  const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
+  const [showSimModal, setShowSimModal] = useState(false);
+  const [simAmount, setSimAmount] = useState('250');
+  const [simApp, setSimApp] = useState('PhonePe');
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refreshFromServer();
+    setRefreshing(false);
+  };
+
+  const currentLang =
+    VOICE_LANGUAGES.find((l) => l.code === settings.language)?.nativeLabel ||
+    settings.language;
+
+  const isListening =
+    settings.isSoundboxActive &&
+    (socketState === 'connected' || androidListenerStatus === 'authorized');
+
+  const appBreakdownEntries = useMemo(() => {
+    const entries = Object.entries(summary.byApp).sort((a, b) => b[1] - a[1]);
+    const total = entries.reduce((sum, [, val]) => sum + val, 0) || 1;
+    return entries.map(([app, amt]) => ({
+      app,
+      amt,
+      pct: Math.max(6, Math.round((amt / total) * 100)),
+      color: getAppBrand(app).color,
+    }));
+  }, [summary.byApp]);
+
+  return (
+    <SafeAreaView
+      style={[styles.safeArea, { backgroundColor: theme.primary }]}
+      edges={['top']}
+    >
+      <ScrollView
+        style={[styles.container, { backgroundColor: theme.background }]}
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={theme.primaryAccent}
+          />
+        }
+      >
+        {/* Deep Teal Header */}
+        <View style={[styles.header, { backgroundColor: theme.primary }]}>
+          <View style={styles.headerRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.shopName} numberOfLines={1}>
+                {merchant.businessName}
+              </Text>
+              <View style={styles.statusLine}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    {
+                      backgroundColor: !settings.isSoundboxActive
+                        ? '#9CA3AF'
+                        : isListening
+                          ? '#34D399'
+                          : '#FBBF24',
+                    },
+                  ]}
+                />
+                <Text style={styles.statusText}>
+                  {!settings.isSoundboxActive
+                    ? 'Soundbox Muted'
+                    : isListening
+                      ? `Listening • ${Math.max(1, connectedDevices.length)} device${
+                          connectedDevices.length > 1 ? 's' : ''
+                        }`
+                      : 'Local Soundbox Ready'}
+                </Text>
+              </View>
+            </View>
+
+            <Pressable
+              onPress={() => router.push('/qr')}
+              accessibilityRole="button"
+              accessibilityLabel="Open shop UPI QR code"
+              style={({ pressed }) => [styles.qrIconBtn, pressed && { opacity: 0.75 }]}
+            >
+              <MaterialCommunityIcons name="qrcode" size={20} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Hero Collection + Soundbox Card */}
+        <View
+          style={[
+            styles.heroCard,
+            cardShadowStyle,
+            { backgroundColor: theme.surface },
+          ]}
+        >
+          <View style={styles.heroTopRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.kicker, { color: theme.textMuted }]}>
+                TODAY&apos;S COLLECTION
+              </Text>
+              <Text style={[styles.todayAmount, tabularNumsStyle, { color: theme.text }]}>
+                {formatINR(summary.todayTotal)}
+              </Text>
+              <Text style={[styles.todaySub, { color: theme.textSecondary }]}>
+                {summary.todayCount} payment{summary.todayCount === 1 ? '' : 's'} •{' '}
+                {currentLang} voice
+              </Text>
+            </View>
+
+            <View style={styles.toggleWrap}>
+              <Switch
+                value={settings.isSoundboxActive}
+                accessibilityLabel="Toggle Soundbox voice alerts"
+                onValueChange={(val) => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+                    () => {}
+                  );
+                  void updateSettings({ isSoundboxActive: val });
+                }}
+                trackColor={{ false: theme.border, true: theme.primaryMuted }}
+                thumbColor={
+                  settings.isSoundboxActive ? theme.primaryAccent : '#FFFFFF'
+                }
+              />
+              <Text style={[styles.toggleCaption, { color: theme.textMuted }]}>
+                {settings.isSoundboxActive ? 'Active' : 'Muted'}
+              </Text>
+            </View>
+          </View>
+
+          {/* Proportional App Breakdown Bar */}
+          {appBreakdownEntries.length > 0 ? (
+            <View style={styles.breakdownWrap}>
+              <View style={styles.segmentedBar}>
+                {appBreakdownEntries.map((item) => (
+                  <View
+                    key={item.app}
+                    style={[
+                      styles.segment,
+                      { flex: item.pct, backgroundColor: item.color },
+                    ]}
+                  />
+                ))}
+              </View>
+              <View style={styles.legendRow}>
+                {appBreakdownEntries.slice(0, 4).map((item) => (
+                  <View key={item.app} style={styles.legendItem}>
+                    <View
+                      style={[styles.legendDot, { backgroundColor: item.color }]}
+                    />
+                    <Text style={[styles.legendText, { color: theme.textSecondary }]}>
+                      {item.app} {formatINR(item.amt)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {/* Active Speaking Status & Stop Pill */}
+          {isSpeaking ? (
+            <View
+              style={[
+                styles.speakingRow,
+                { backgroundColor: theme.primaryLight },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="equalizer"
+                size={16}
+                color={theme.primaryAccent}
+              />
+              <Text
+                style={[styles.speakingText, { color: theme.primaryAccent }]}
+                numberOfLines={1}
+              >
+                Speaking now
+                {speakingQueueCount > 0 ? ` (+${speakingQueueCount} queued)` : ''}...
+              </Text>
+              <Pressable
+                onPress={stopVoiceAlerts}
+                accessibilityRole="button"
+                accessibilityLabel="Stop voice playback"
+                style={[styles.stopPill, { backgroundColor: theme.danger }]}
+              >
+                <Text style={styles.stopPillText}>Stop</Text>
+              </Pressable>
+            </View>
+          ) : lastSpokenText ? (
+            <View
+              style={[
+                styles.lastSpokenRow,
+                { backgroundColor: theme.primaryLight },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="waveform"
+                size={15}
+                color={theme.primaryAccent}
+              />
+              <Text
+                style={[styles.lastSpokenText, { color: theme.primaryAccent }]}
+                numberOfLines={1}
+              >
+                “{lastSpokenText}”
+              </Text>
+            </View>
+          ) : null}
+
+          <View style={styles.actionsRow}>
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                testSampleAnnouncement();
+              }}
+              style={({ pressed }) => [
+                styles.primaryPill,
+                { backgroundColor: theme.primary },
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <MaterialCommunityIcons name="volume-high" size={16} color="#FFFFFF" />
+              <Text style={styles.primaryPillText}>Test Voice</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setShowSimModal(true)}
+              style={({ pressed }) => [
+                styles.secondaryPill,
+                { backgroundColor: theme.primaryLight },
+                pressed && { opacity: 0.75 },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="flash-outline"
+                size={16}
+                color={theme.primaryAccent}
+              />
+              <Text
+                style={[styles.secondaryPillText, { color: theme.primaryAccent }]}
+              >
+                Simulate Pay
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push('/qr')}
+              style={({ pressed }) => [
+                styles.secondaryPill,
+                { backgroundColor: theme.primaryLight },
+                pressed && { opacity: 0.75 },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="qrcode-scan"
+                size={16}
+                color={theme.primaryAccent}
+              />
+              <Text
+                style={[styles.secondaryPillText, { color: theme.primaryAccent }]}
+              >
+                Show QR
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Low Media Volume Guard with Interactive Test Chime */}
+        {mediaVolumePercent < 25 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.dangerLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="volume-low"
+              size={18}
+              color={theme.danger}
+            />
+            <Text style={[styles.alertText, { color: theme.danger }]}>
+              Media volume is {mediaVolumePercent}%. Raise volume for alerts.
+            </Text>
+            <Pressable
+              onPress={() => void playChimeTest()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.danger }]}
+            >
+              <Text style={styles.chimeCheckText}>Chime</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Recent Payments Grouped Card */}
+        <View style={styles.sectionHeader}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            Recent Payments
+          </Text>
+          <Pressable onPress={() => router.push('/history')}>
+            <Text style={[styles.sectionLink, { color: theme.primaryAccent }]}>
+              See all
+            </Text>
+          </Pressable>
+        </View>
+
+        {isSyncingInitial && transactions.length === 0 ? (
+          <SkeletonList count={4} />
+        ) : transactions.length === 0 ? (
+          <View
+            style={[
+              styles.emptyCard,
+              cardShadowStyle,
+              { backgroundColor: theme.surface },
+            ]}
+          >
+            <View
+              style={[
+                styles.emptyIconWrap,
+                { backgroundColor: theme.primaryLight },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="qrcode-scan"
+                size={28}
+                color={theme.primaryAccent}
+              />
+            </View>
+            <Text style={[styles.emptyTitle, { color: theme.text }]}>
+              Ready for payments
+            </Text>
+            <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
+              Display your universal UPI QR or tap Simulate Pay to test voice alerts across any UPI app.
+            </Text>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.listCard,
+              cardShadowStyle,
+              { backgroundColor: theme.surface },
+            ]}
+          >
+            {transactions.slice(0, 8).map((tx, idx, arr) => (
+              <TransactionRow
+                key={tx.id}
+                transaction={tx}
+                onReplay={replayTransactionVoice}
+                onPress={setSelectedTx}
+                showDivider={idx < arr.length - 1}
+              />
+            ))}
+          </View>
+        )}
+      </ScrollView>
+
+      {/* Receipt Detail Sheet */}
+      <ReceiptModal
+        transaction={selectedTx}
+        onClose={() => setSelectedTx(null)}
+        onReplay={replayTransactionVoice}
+      />
+
+      {/* Custom Payment Simulator Modal */}
+      <Modal
+        visible={showSimModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSimModal(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setShowSimModal(false)}
+        >
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: theme.surface }]}
+            onPress={() => {}}
+          >
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              Simulate Universal UPI Payment
+            </Text>
+            <Text style={[styles.modalSub, { color: theme.textSecondary }]}>
+              Test voice announcement and multi-device cashier sync
+            </Text>
+
+            <View
+              style={[styles.simInputWrap, { backgroundColor: theme.background }]}
+            >
+              <Text style={[styles.rupee, { color: theme.primaryAccent }]}>₹</Text>
+              <TextInput
+                value={simAmount}
+                onChangeText={setSimAmount}
+                keyboardType="numeric"
+                style={[styles.simInput, tabularNumsStyle, { color: theme.text }]}
+                placeholder="100"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+
+            <View style={styles.simChips}>
+              {['50', '100', '250', '500', '1250'].map((amt) => (
+                <Pressable
+                  key={amt}
+                  onPress={() => setSimAmount(amt)}
+                  style={[
+                    styles.simChip,
+                    { backgroundColor: theme.surfaceAlt },
+                    simAmount === amt && { backgroundColor: theme.primaryLight },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.simChipText,
+                      { color: theme.textSecondary },
+                      simAmount === amt && { color: theme.primaryAccent },
+                    ]}
+                  >
+                    ₹{amt}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={[styles.appPickLabel, { color: theme.textMuted }]}>
+              UPI APP
+            </Text>
+            <View style={styles.simApps}>
+              {TEST_APPS.map((app) => (
+                <Pressable
+                  key={app}
+                  onPress={() => setSimApp(app)}
+                  style={[
+                    styles.simAppBtn,
+                    { backgroundColor: theme.surfaceAlt },
+                    simApp === app && { backgroundColor: theme.primary },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.simAppText,
+                      { color: theme.textSecondary },
+                      simApp === app && { color: '#FFFFFF' },
+                    ]}
+                  >
+                    {app}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Pressable
+              onPress={() => {
+                const amt = Number(simAmount) || 100;
+                setShowSimModal(false);
+                void simulatePayment(amt, simApp, 'Rahul Sharma');
+              }}
+              style={[styles.simSubmitBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.simSubmitText}>Trigger Payment Alert</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+  },
+  container: {
+    flex: 1,
+  },
+  content: {
+    paddingBottom: 28,
+  },
+  header: {
+    paddingHorizontal: 18,
+    paddingTop: 8,
+    paddingBottom: 28,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  shopName: {
+    fontSize: 19,
+    fontFamily: FontFamily.bold,
+    color: '#FFFFFF',
+  },
+  statusLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+    gap: 6,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 99,
+  },
+  statusText: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+    color: 'rgba(255,255,255,0.88)',
+  },
+  qrIconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 12,
+  },
+  heroCard: {
+    marginHorizontal: 16,
+    marginTop: -16,
+    borderRadius: 22,
+    padding: 18,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+  },
+  kicker: {
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+    letterSpacing: 0.8,
+  },
+  todayAmount: {
+    fontSize: 32,
+    fontFamily: FontFamily.extraBold,
+    marginTop: 4,
+  },
+  todaySub: {
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    marginTop: 2,
+  },
+  toggleWrap: {
+    alignItems: 'center',
+    marginLeft: 8,
+  },
+  toggleCaption: {
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+    marginTop: 2,
+  },
+  breakdownWrap: {
+    marginTop: 14,
+  },
+  segmentedBar: {
+    flexDirection: 'row',
+    height: 6,
+    borderRadius: 99,
+    overflow: 'hidden',
+    gap: 2,
+  },
+  segment: {
+    height: '100%',
+    borderRadius: 99,
+  },
+  legendRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 8,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  legendDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 99,
+  },
+  legendText: {
+    fontSize: 11,
+    fontFamily: FontFamily.semiBold,
+  },
+  speakingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginTop: 14,
+    gap: 7,
+  },
+  speakingText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  stopPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  stopPillText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+  },
+  lastSpokenRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 14,
+    gap: 7,
+  },
+  lastSpokenText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 16,
+  },
+  primaryPill: {
+    flex: 1.1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 11,
+    borderRadius: 12,
+    gap: 6,
+  },
+  primaryPillText: {
+    color: '#FFFFFF',
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+  },
+  secondaryPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 11,
+    borderRadius: 12,
+    gap: 5,
+  },
+  secondaryPillText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+  },
+  alertStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginTop: 12,
+    borderRadius: 14,
+    padding: 12,
+    gap: 8,
+  },
+  alertText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+  },
+  chimeCheckBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  chimeCheckText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: 18,
+    marginTop: 20,
+    marginBottom: 10,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
+  sectionLink: {
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
+  },
+  listCard: {
+    marginHorizontal: 16,
+    borderRadius: 20,
+    overflow: 'hidden',
+  },
+  emptyCard: {
+    marginHorizontal: 16,
+    borderRadius: 20,
+    padding: 28,
+    alignItems: 'center',
+  },
+  emptyIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
+  emptySub: {
+    fontSize: 13,
+    fontFamily: FontFamily.regular,
+    textAlign: 'center',
+    marginTop: 6,
+    lineHeight: 19,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(10, 15, 24, 0.52)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 24,
+    padding: 20,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontFamily: FontFamily.extraBold,
+  },
+  modalSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  simInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  rupee: {
+    fontSize: 24,
+    fontFamily: FontFamily.extraBold,
+    marginRight: 8,
+  },
+  simInput: {
+    flex: 1,
+    fontSize: 24,
+    fontFamily: FontFamily.extraBold,
+  },
+  simChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  simChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  simChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  appPickLabel: {
+    fontSize: 10,
+    fontFamily: FontFamily.extraBold,
+    marginTop: 14,
+    marginBottom: 8,
+    letterSpacing: 0.6,
+  },
+  simApps: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 18,
+  },
+  simAppBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  simAppText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  simSubmitBtn: {
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+  simSubmitText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
+});
