@@ -14,12 +14,21 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 object VoiceTemplates {
-    fun buildAnnouncement(amount: Double, appName: String, langTag: String): String {
+    fun buildAnnouncement(
+        amount: Double,
+        appName: String,
+        langTag: String,
+        payerName: String = "",
+        announceAppName: Boolean = true,
+        announcePayerName: Boolean = false
+    ): String {
         val rounded = (amount * 100.0).roundToInt() / 100.0
         val rupees = floor(rounded).toInt()
         val paise = ((rounded - rupees) * 100.0).roundToInt()
         val hasPaise = paise > 0
-        val app = appName.ifBlank { "UPI" }
+        val app = if (announceAppName && appName.isNotBlank()) appName else "UPI"
+        val cleanPayer = payerName.trim()
+        val includePayer = announcePayerName && cleanPayer.isNotBlank() && !cleanPayer.equals("Customer", ignoreCase = true)
 
         val numText = if (!hasPaise) {
             rupees.toString()
@@ -30,16 +39,40 @@ object VoiceTemplates {
         }
 
         return when (langTag) {
-            "hi-IN" -> "$app पर $numText रुपये प्राप्त हुए"
-            "mr-IN" -> "$app वर $numText रुपये प्राप्त झाले"
-            "ta-IN" -> "$app மூலம் $numText ரூபாய் பெறப்பட்டது"
-            "te-IN" -> "$app ద్వారా $numText రూపాయలు వచ్చాయి"
-            "kn-IN" -> "$app ಮೂಲಕ $numText ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ"
-            "bn-IN" -> "$app-তে $numText টাকা পাওয়া গেছে"
-            "gu-IN" -> "$app પર $numText રૂપિયા મળ્યા છે"
+            "hi-IN" -> {
+                val appPart = if (announceAppName) "$app पर " else ""
+                val payerPart = if (includePayer) ", $cleanPayer से" else ""
+                "\${appPart}$numText रुपये प्राप्त हुए$payerPart"
+            }
+            "mr-IN" -> {
+                val appPart = if (announceAppName) "$app वर " else ""
+                "\${appPart}$numText रुपये प्राप्त झाले"
+            }
+            "ta-IN" -> {
+                val appPart = if (announceAppName) "$app மூலம் " else ""
+                "\${appPart}$numText ரூபாய் பெறப்பட்டது"
+            }
+            "te-IN" -> {
+                val appPart = if (announceAppName) "$app ద్వారా " else ""
+                "\${appPart}$numText రూపాయలు వచ్చాయి"
+            }
+            "kn-IN" -> {
+                val appPart = if (announceAppName) "$app ಮೂಲಕ " else ""
+                "\${appPart}$numText ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ"
+            }
+            "bn-IN" -> {
+                val appPart = if (announceAppName) "$app-তে " else ""
+                "\${appPart}$numText টাকা পাওয়া গেছে"
+            }
+            "gu-IN" -> {
+                val appPart = if (announceAppName) "$app પર " else ""
+                "\${appPart}$numText રૂપિયા મળ્યા છે"
+            }
             else -> {
                 val unit = if (hasPaise) numText else "$numText rupees"
-                "Received $unit on $app"
+                val appPart = if (announceAppName) " on $app" else ""
+                val payerPart = if (includePayer) " from $cleanPayer" else ""
+                "Received $unit$appPart$payerPart"
             }
         }
     }
@@ -59,20 +92,49 @@ data class ParsedNativeUpiPayment(
     val payerVpa: String,
     val appName: String,
     val utr: String,
+    val hasExplicitUtr: Boolean,
     val rawText: String
 )
 
+data class NativeParseOutcome(
+    val payment: ParsedNativeUpiPayment? = null,
+    val rejectionReason: String? = null
+)
+
 object UpiTextParser {
+    private val KNOWN_UPI_PACKAGES = setOf(
+        "com.phonepe.app.business",
+        "com.phonepe.app",
+        "com.google.android.apps.nbu.paisa.user",
+        "com.google.android.apps.nbu.paisa.merchant",
+        "net.one97.paytm",
+        "com.paytm.business",
+        "in.org.npci.upiapp",
+        "in.amazon.mShop.android.shopping",
+        "com.amazon.mShop.android.shopping",
+        "com.dreamplug.androidapp",
+        "com.bharatpe.app",
+        "com.bharatpe.merchant",
+        "com.postpe.app",
+        "com.naviapp",
+        "money.super.payments",
+        "com.fampay.in",
+        "com.mobikwik_new",
+        "com.myairtelapp",
+        "com.jio.myjio",
+        "com.freecharge.android"
+    )
+
     private val creditRegex = Regex(
-        """\\b(received|recieved|credited|credit|paid you|sent you|money received|payment received|settled|prapt|upi/cr)\\b""",
+        """\\b(received|recieved|credited|deposited|paid you|sent you|paid by|money received|payment received|settled|prapt|upi/cr|cr\\s+alert)\\b|(?!\\s*card)\\bcredit\\s+alert\\b|\\b(?:sent|paid)\\s+(?:₹|rs\\.?|inr)?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+to\\s+you\\b|\\bpayment\\s+of\\s+(?:₹|rs\\.?|inr)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+(?:from|by)\\b""",
         RegexOption.IGNORE_CASE
     )
     private val signalRegex = Regex(
-        """(₹|rs\\.?|inr|\\bupi\\b|\\ba/c\\b|\\butr\\b|\\bvpa\\b)""",
+        """(₹|rs\\.?|inr|\\bupi\\b|\\ba/?c\\b|\\bacct?\\b|\\baccount\\b|\\butr\\b|\\bvpa\\b|\\bimps\\b|\\bneft\\b)""",
         RegexOption.IGNORE_CASE
     )
     private val debitRegex = Regex(
-        """\\b(debited|paid to|sent to|you paid|you sent|failed|declined|pending|requested|requesting|collect request|mandate|autopay reminder|otp|one time password)\\b""",
+        """\\b(debited|paid to|sent to|you paid|you sent|transfer to|failed|declined|unsuccessful|pending|requested|requesting|collect request|mandate|autopay reminder|otp|one time password|verification code)\\b""",
         RegexOption.IGNORE_CASE
     )
     private val amountRegexPrimary = Regex(
@@ -80,7 +142,7 @@ object UpiTextParser {
         RegexOption.IGNORE_CASE
     )
     private val amountRegexFallback = Regex(
-        """(?:received|recieved|credited|credited with|credited by|paid you|sent you)\\s*(?:₹|rs\\.?|inr)?\\s*([\\d,]+(?:\\.\\d{1,2})?)""",
+        """(?:received|recieved|credited with|credited by|credited for|credited|paid you|sent you|paid by|deposited)\\s*(?:₹|rs\\.?|inr)?\\s*([\\d,]+(?:\\.\\d{1,2})?)""",
         RegexOption.IGNORE_CASE
     )
     private val vpaRegex = Regex("""\\b([a-zA-Z0-9._-]+@[a-zA-Z]{2,})\\b""")
@@ -88,19 +150,25 @@ object UpiTextParser {
         """\\b(?:from|by)\\s+([A-Za-z][A-Za-z\\s.]{1,35}?)(?=\\s+(?:via|on|using|utr|ref|upi|for|to|at)\\b|[.,!]|$)""",
         RegexOption.IGNORE_CASE
     )
+    private val paidYouRegex = Regex(
+        """^([A-Za-z][A-Za-z\\s.]{1,35}?)\\s+(?:has\\s+)?(?:paid|sent)\\s+you\\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val utrRegex = Regex(
-        """\\b(?:utr|ref(?:\\s*no)?|txn(?:\\s*id)?|upi\\s*ref|upi/cr)[:.\\s#/-]*([A-Za-z0-9]{8,24})\\b""",
+        """\\b(?:utr|ref(?:\\s*no)?|refno|txn(?:\\s*id)?|upi\\s*ref|upi/cr)[:.\\s#/-]*([A-Za-z0-9]{8,24})\\b""",
         RegexOption.IGNORE_CASE
     )
 
     fun inferAppName(packageName: String, text: String): String {
         return when (packageName) {
             "com.phonepe.app.business", "com.phonepe.app" -> "PhonePe"
-            "com.google.android.apps.nbu.paisa.user" -> "Google Pay"
+            "com.google.android.apps.nbu.paisa.user",
+            "com.google.android.apps.nbu.paisa.merchant" -> "Google Pay"
             "net.one97.paytm", "com.paytm.business" -> "Paytm"
             "in.org.npci.upiapp" -> "BHIM"
             "in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping" -> "Amazon Pay"
             "com.dreamplug.androidapp" -> "CRED"
+            "com.bharatpe.app", "com.bharatpe.merchant", "com.postpe.app" -> "BharatPe"
             "com.whatsapp" -> "WhatsApp Pay"
             "com.naviapp" -> "Navi"
             "money.super.payments" -> "super.money"
@@ -108,57 +176,473 @@ object UpiTextParser {
             "com.mobikwik_new" -> "MobiKwik"
             "com.myairtelapp" -> "Airtel Pay"
             "com.jio.myjio" -> "JioPay"
+            "com.freecharge.android" -> "Freecharge"
             "com.csam.icici.bank.imobile" -> "ICICI UPI"
-            "com.snapwork.hdfc" -> "HDFC UPI"
-            "com.sbi.lotusintouch" -> "SBI UPI"
+            "com.snapwork.hdfc", "com.hdfcbank.payzapp" -> "HDFC UPI"
+            "com.sbi.lotusintouch", "com.sbi.upi" -> "SBI UPI"
             "com.axis.mobile" -> "Axis UPI"
             "com.msf.kbank.mobile" -> "Kotak UPI"
-            "com.google.android.apps.messaging", "com.samsung.android.messaging" -> "Bank SMS"
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.android.mms",
+            "com.oplus.mms",
+            "com.coloros.mms",
+            "com.oneplus.mms",
+            "com.miui.mms",
+            "com.vivo.mms" -> "Bank SMS"
             else -> {
                 val lower = (packageName + " " + text).lowercase(Locale.ROOT)
                 when {
                     lower.contains("phonepe") -> "PhonePe"
                     lower.contains("gpay") || lower.contains("google pay") -> "Google Pay"
                     lower.contains("paytm") -> "Paytm"
+                    lower.contains("bharatpe") -> "BharatPe"
                     lower.contains("bhim") -> "BHIM"
                     lower.contains("amazon") -> "Amazon Pay"
                     lower.contains("cred") -> "CRED"
                     lower.contains("whatsapp") -> "WhatsApp Pay"
                     lower.contains("navi") -> "Navi"
-                    lower.contains("a/c") || lower.contains("acct") -> "Bank SMS"
+                    lower.contains("a/c") || lower.contains("acct") || lower.contains("account") -> "Bank SMS"
                     else -> "UPI"
                 }
             }
         }
     }
 
-    fun parseCredit(packageName: String, title: String, body: String): ParsedNativeUpiPayment? {
-        val rawText = listOf(title.trim(), body.trim()).filter { it.isNotEmpty() }.joinToString(" - ")
-        if (rawText.isBlank()) return null
-        if (debitRegex.containsMatchIn(rawText) && !creditRegex.containsMatchIn(rawText)) return null
-        if (!creditRegex.containsMatchIn(rawText)) return null
-        if (!signalRegex.containsMatchIn(rawText)) return null
+    fun inspectCredit(packageName: String, title: String, body: String): NativeParseOutcome {
+        val rawText = listOf(title.trim(), body.trim())
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(" - ")
+        if (rawText.isBlank()) {
+            return NativeParseOutcome(rejectionReason = "Empty text")
+        }
 
-        val match = amountRegexPrimary.find(rawText) ?: amountRegexFallback.find(rawText) ?: return null
-        val cleaned = match.groupValues.getOrNull(1)?.replace(",", "") ?: return null
-        val parsed = cleaned.toDoubleOrNull() ?: return null
-        if (!parsed.isFinite() || parsed <= 0.0) return null
+        val hasDebit = debitRegex.containsMatchIn(rawText)
+        val hasCredit = creditRegex.containsMatchIn(rawText)
+
+        if (hasDebit && !hasCredit) {
+            return NativeParseOutcome(rejectionReason = "Debit, OTP, or failed alert ignored")
+        }
+
+        val knownUpiShortFormat =
+            KNOWN_UPI_PACKAGES.contains(packageName) &&
+            !hasDebit &&
+            amountRegexPrimary.containsMatchIn(rawText) &&
+            Regex("""\\bfrom\\s+[A-Za-z0-9]""", RegexOption.IGNORE_CASE).containsMatchIn(rawText)
+
+        if (!hasCredit && !knownUpiShortFormat) {
+            return NativeParseOutcome(rejectionReason = "No incoming payment credit keyword")
+        }
+
+        if (!signalRegex.containsMatchIn(rawText)) {
+            return NativeParseOutcome(rejectionReason = "Missing currency or UPI/account signal")
+        }
+
+        val match = amountRegexPrimary.find(rawText) ?: amountRegexFallback.find(rawText)
+            ?: return NativeParseOutcome(rejectionReason = "No positive INR amount found")
+
+        val cleaned = match.groupValues.getOrNull(1)?.replace(",", "")
+            ?: return NativeParseOutcome(rejectionReason = "Invalid amount match")
+        val parsed = cleaned.toDoubleOrNull()
+            ?: return NativeParseOutcome(rejectionReason = "Amount not numeric")
+        if (!parsed.isFinite() || parsed <= 0.0) {
+            return NativeParseOutcome(rejectionReason = "Amount <= 0")
+        }
 
         val amount = (parsed * 100.0).roundToInt() / 100.0
         val vpa = vpaRegex.find(rawText)?.groupValues?.getOrNull(1) ?: ""
         val payerName = fromRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
+            ?: paidYouRegex.find(title.trim())?.groupValues?.getOrNull(1)?.trim()
+            ?: paidYouRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
             ?: if (vpa.isNotEmpty()) vpa.substringBefore("@") else "Customer"
-        val utr = utrRegex.find(rawText)?.groupValues?.getOrNull(1)
-            ?: ("NTF" + System.currentTimeMillis().toString().takeLast(10))
+        val extractedUtr = utrRegex.find(rawText)?.groupValues?.getOrNull(1)
+        val hasExplicitUtr = !extractedUtr.isNullOrBlank()
+        val utr = extractedUtr ?: ("NTF" + System.currentTimeMillis().toString().takeLast(10))
 
-        return ParsedNativeUpiPayment(
-            amount = amount,
-            payerName = payerName,
-            payerVpa = vpa,
-            appName = inferAppName(packageName, rawText),
-            utr = utr,
-            rawText = rawText
+        return NativeParseOutcome(
+            payment = ParsedNativeUpiPayment(
+                amount = amount,
+                payerName = payerName,
+                payerVpa = vpa,
+                appName = inferAppName(packageName, rawText),
+                utr = utr,
+                hasExplicitUtr = hasExplicitUtr,
+                rawText = rawText
+            )
         )
+    }
+
+    fun parseCredit(packageName: String, title: String, body: String): ParsedNativeUpiPayment? {
+        return inspectCredit(packageName, title, body).payment
+    }
+}
+`;
+}
+
+function buildSoundboxAudioPlayerKt(packageName) {
+  return `package ${packageName}.soundbox
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+
+object SoundboxAudioPlayer {
+    data class SpeechTask(
+        val text: String,
+        val fallbackEnglishText: String,
+        val langTag: String,
+        val rate: Float,
+        val pitch: Float,
+        val playChime: Boolean
+    )
+
+    private val queue = ConcurrentLinkedQueue<SpeechTask>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
+
+    private var appContext: Context? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsInitializing = false
+    private var isBusy = false
+    private var pendingTaskAwaitingInit: SpeechTask? = null
+    private var activeWakeLock: PowerManager.WakeLock? = null
+    private var activeFocusRequest: AudioFocusRequest? = null
+    private var watchdogRunnable: Runnable? = null
+    private var initWaitRunnable: Runnable? = null
+
+    fun speak(
+        context: Context,
+        text: String,
+        fallbackEnglishText: String,
+        langTag: String,
+        rate: Float = 0.95f,
+        pitch: Float = 1.0f,
+        playChime: Boolean = true
+    ) {
+        val ctx = context.applicationContext
+        synchronized(lock) {
+            appContext = ctx
+            queue.add(
+                SpeechTask(
+                    text = text,
+                    fallbackEnglishText = fallbackEnglishText.ifBlank { text },
+                    langTag = langTag.ifBlank { "en-IN" },
+                    rate = rate.coerceIn(0.5f, 1.8f),
+                    pitch = pitch.coerceIn(0.6f, 1.6f),
+                    playChime = playChime
+                )
+            )
+            ensureTtsInitialized(ctx)
+        }
+        processNext()
+    }
+
+    fun playChimeOnly(context: Context) {
+        val ctx = context.applicationContext
+        playChimeInternal(ctx) {}
+    }
+
+    fun stopAll() {
+        synchronized(lock) {
+            queue.clear()
+            pendingTaskAwaitingInit = null
+            isBusy = false
+            cancelWatchdog()
+            cancelInitWait()
+            try {
+                tts?.stop()
+            } catch (_: Exception) {}
+            releaseAudioFocusAndWakeLock()
+        }
+    }
+
+    private fun ensureTtsInitialized(ctx: Context) {
+        if (ttsReady || ttsInitializing) return
+        ttsInitializing = true
+        try {
+            val engine = TextToSpeech(ctx) { status ->
+                var waitingTask: SpeechTask? = null
+                synchronized(lock) {
+                    ttsInitializing = false
+                    ttsReady = (status == TextToSpeech.SUCCESS)
+                    if (ttsReady) {
+                        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {}
+                            override fun onDone(utteranceId: String?) {
+                                finishCurrentTask()
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                finishCurrentTask()
+                            }
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                finishCurrentTask()
+                            }
+                            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                finishCurrentTask()
+                            }
+                        })
+                        waitingTask = pendingTaskAwaitingInit
+                        pendingTaskAwaitingInit = null
+                        cancelInitWait()
+                    } else {
+                        pendingTaskAwaitingInit = null
+                        cancelInitWait()
+                        queue.clear()
+                        isBusy = false
+                        releaseAudioFocusAndWakeLock()
+                    }
+                }
+                if (ttsReady) {
+                    if (waitingTask != null) {
+                        dispatchTts(waitingTask!!)
+                    } else {
+                        processNext()
+                    }
+                }
+            }
+            tts = engine
+        } catch (_: Exception) {
+            ttsInitializing = false
+            ttsReady = false
+        }
+    }
+
+    private fun processNext() {
+        val ctx: Context
+        val task: SpeechTask
+        synchronized(lock) {
+            if (isBusy) return
+            val next = queue.poll() ?: run {
+                releaseAudioFocusAndWakeLock()
+                return
+            }
+            ctx = appContext ?: return
+            task = next
+            isBusy = true
+            acquireWakeLock(ctx)
+            requestFocus(ctx)
+        }
+
+        mainHandler.post {
+            if (task.playChime) {
+                playChimeInternal(ctx) {
+                    speakTaskText(ctx, task)
+                }
+            } else {
+                speakTaskText(ctx, task)
+            }
+        }
+    }
+
+    private fun playChimeInternal(ctx: Context, onFinished: () -> Unit) {
+        var finished = false
+        val completeOnce: () -> Unit = {
+            if (!finished) {
+                finished = true
+                onFinished()
+            }
+        }
+
+        val fallbackTimer = Runnable { completeOnce() }
+        mainHandler.postDelayed(fallbackTimer, 1100L)
+
+        try {
+            val resId = ctx.resources.getIdentifier("soundbox_chime", "raw", ctx.packageName)
+            if (resId == 0) {
+                mainHandler.removeCallbacks(fallbackTimer)
+                completeOnce()
+                return
+            }
+
+            val player = MediaPlayer()
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            ctx.resources.openRawResourceFd(resId).use { afd ->
+                player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            }
+            player.setOnCompletionListener { mp ->
+                mainHandler.removeCallbacks(fallbackTimer)
+                try { mp.release() } catch (_: Exception) {}
+                completeOnce()
+            }
+            player.setOnErrorListener { mp, _, _ ->
+                mainHandler.removeCallbacks(fallbackTimer)
+                try { mp.release() } catch (_: Exception) {}
+                completeOnce()
+                true
+            }
+            player.prepare()
+            player.start()
+        } catch (_: Exception) {
+            mainHandler.removeCallbacks(fallbackTimer)
+            completeOnce()
+        }
+    }
+
+    private fun speakTaskText(ctx: Context, task: SpeechTask) {
+        synchronized(lock) {
+            if (!ttsReady || tts == null) {
+                pendingTaskAwaitingInit = task
+                cancelInitWait()
+                val timeout = Runnable {
+                    var failed = false
+                    synchronized(lock) {
+                        if (pendingTaskAwaitingInit != null) {
+                            pendingTaskAwaitingInit = null
+                            failed = true
+                        }
+                    }
+                    if (failed) finishCurrentTask()
+                }
+                initWaitRunnable = timeout
+                mainHandler.postDelayed(timeout, 5000L)
+                ensureTtsInitialized(ctx)
+                return
+            }
+            dispatchTts(task)
+        }
+    }
+
+    private fun cancelInitWait() {
+        initWaitRunnable?.let { mainHandler.removeCallbacks(it) }
+        initWaitRunnable = null
+    }
+
+    private fun dispatchTts(task: SpeechTask) {
+        val engine = tts
+        if (engine == null) {
+            finishCurrentTask()
+            return
+        }
+
+        val requestedLocale = Locale.forLanguageTag(task.langTag)
+        val avail = try {
+            engine.isLanguageAvailable(requestedLocale)
+        } catch (_: Exception) {
+            TextToSpeech.LANG_MISSING_DATA
+        }
+
+        var spokenText = task.text
+        var targetLocale = requestedLocale
+
+        if (avail < TextToSpeech.LANG_AVAILABLE && !task.langTag.startsWith("en", ignoreCase = true)) {
+            val enIn = Locale.forLanguageTag("en-IN")
+            val enAvail = try {
+                engine.isLanguageAvailable(enIn)
+            } catch (_: Exception) {
+                TextToSpeech.LANG_MISSING_DATA
+            }
+            targetLocale = if (enAvail >= TextToSpeech.LANG_AVAILABLE) enIn else Locale.US
+            spokenText = task.fallbackEnglishText
+        }
+
+        try {
+            engine.language = targetLocale
+            engine.setSpeechRate(task.rate)
+            engine.setPitch(task.pitch)
+        } catch (_: Exception) {}
+
+        val utteranceId = "sb_\${System.currentTimeMillis()}"
+        scheduleWatchdog(utteranceId)
+
+        val params = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        }
+        val res = engine.speak(spokenText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        if (res != TextToSpeech.SUCCESS) {
+            finishCurrentTask()
+        }
+    }
+
+    private fun scheduleWatchdog(utteranceId: String) {
+        cancelWatchdog()
+        val runnable = Runnable {
+            synchronized(lock) {
+                if (isBusy) {
+                    isBusy = false
+                }
+            }
+            processNext()
+        }
+        watchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, 10000L)
+    }
+
+    private fun cancelWatchdog() {
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
+    }
+
+    private fun finishCurrentTask() {
+        synchronized(lock) {
+            cancelWatchdog()
+            isBusy = false
+        }
+        processNext()
+    }
+
+    private fun acquireWakeLock(ctx: Context) {
+        try {
+            if (activeWakeLock?.isHeld == true) return
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "\${ctx.packageName}:SoundboxVoiceLock")
+            wl.setReferenceCounted(false)
+            wl.acquire(15000L)
+            activeWakeLock = wl
+        } catch (_: Exception) {}
+    }
+
+    private fun requestFocus(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (activeFocusRequest == null) {
+                    activeFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .build()
+                }
+                activeFocusRequest?.let { am.requestAudioFocus(it) }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseAudioFocusAndWakeLock() {
+        try {
+            val ctx = appContext
+            if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                activeFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            }
+        } catch (_: Exception) {}
+        try {
+            if (activeWakeLock?.isHeld == true) {
+                activeWakeLock?.release()
+            }
+        } catch (_: Exception) {}
     }
 }
 `;
@@ -176,17 +660,23 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         val prefs = context.getSharedPreferences(UpiNotificationModule.PREFS_NAME, Context.MODE_PRIVATE)
-        val wasActive = prefs.getBoolean(UpiNotificationModule.KEY_SOUNDBOX_ACTIVE, false)
+        val wasActive = prefs.getBoolean(UpiNotificationModule.KEY_SOUNDBOX_ACTIVE, true)
         if (!wasActive) return
+
+        UpiNotificationListenerService.requestRebindIfAllowed(context)
 
         val businessName = prefs.getString(UpiNotificationModule.KEY_BUSINESS_NAME, "Soundbox Pay") ?: "Soundbox Pay"
         val serviceIntent = Intent(context, SoundboxForegroundService::class.java).apply {
             putExtra(SoundboxForegroundService.EXTRA_BUSINESS_NAME, businessName)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent)
-        } else {
-            context.startService(serviceIntent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent)
+            } else {
+                context.startService(serviceIntent)
+            }
+        } catch (_: Exception) {
+            // Ignore OS background foreground restrictions on certain ROMs at boot
         }
     }
 }
@@ -230,16 +720,22 @@ class SoundboxForegroundService : Service() {
         createChannel()
         val notification = buildNotification(businessName)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
         }
 
+        UpiNotificationListenerService.requestRebindIfAllowed(applicationContext)
         return START_STICKY
     }
 
@@ -277,16 +773,20 @@ class SoundboxForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val smallIconRes = resources.getIdentifier("ic_soundbox_notification", "drawable", packageName)
+            .takeIf { it != 0 } ?: android.R.drawable.ic_lock_silent_mode_off
+
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
+            @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
 
         return builder
             .setContentTitle("$businessName • Soundbox Active")
             .setContentText("Listening for incoming UPI QR payments")
-            .setSmallIcon(applicationInfo.icon)
+            .setSmallIcon(smallIconRes)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .addAction(
@@ -309,52 +809,38 @@ function buildListenerServiceKt(packageName) {
   return `package ${packageName}.soundbox
 
 import android.app.Notification
+import android.content.ComponentName
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.media.MediaPlayer
 import android.os.Build
+import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.speech.tts.TextToSpeech
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
-class UpiNotificationListenerService : NotificationListenerService(), TextToSpeech.OnInitListener {
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
-    private val pendingSpeech = mutableListOf<Pair<String, String>>()
+class UpiNotificationListenerService : NotificationListenerService() {
     private val networkExecutor = Executors.newSingleThreadExecutor()
 
-    override fun onCreate() {
-        super.onCreate()
-        tts = TextToSpeech(applicationContext, this)
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        listenerConnected = true
+    }
+
+    override fun onListenerDisconnected() {
+        listenerConnected = false
+        super.onListenerDisconnected()
+        requestRebindIfAllowed(applicationContext)
     }
 
     override fun onDestroy() {
+        listenerConnected = false
         networkExecutor.shutdown()
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
         super.onDestroy()
-    }
-
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            ttsReady = true
-            synchronized(pendingSpeech) {
-                for ((msg, lang) in pendingSpeech) {
-                    speakNow(msg, lang)
-                }
-                pendingSpeech.clear()
-            }
-        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -362,31 +848,112 @@ class UpiNotificationListenerService : NotificationListenerService(), TextToSpee
         val pkg = sbn.packageName ?: return
         if (pkg == applicationContext.packageName) return
 
-        val watched = UpiNotificationModule.getWatchedPackages(applicationContext)
-        if (watched.isNotEmpty() && !watched.contains(pkg)) return
+        val universalListen = UpiNotificationModule.isUniversalListenAllApps(applicationContext)
+        if (!universalListen) {
+            val watched = UpiNotificationModule.getWatchedPackages(applicationContext)
+            if (watched.isNotEmpty() && !watched.contains(pkg)) return
+        }
 
         val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
-        val body = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-            ?: ""
+        val titleBig = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim().orEmpty()
+        val titleBasic = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val title = titleBig.ifEmpty { titleBasic }
 
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val plainText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.joinToString(" | ")
+            .orEmpty()
+        val ticker = sbn.notification?.tickerText?.toString()?.trim().orEmpty()
+
+        val bodyParts = linkedSetOf<String>()
+        if (bigText.isNotEmpty()) bodyParts.add(bigText)
+        if (plainText.isNotEmpty()) bodyParts.add(plainText)
+        if (lines.isNotEmpty()) bodyParts.add(lines)
+        if (subText.isNotEmpty()) bodyParts.add(subText)
+        if (summaryText.isNotEmpty()) bodyParts.add(summaryText)
+        if (ticker.isNotEmpty() && ticker != title) bodyParts.add(ticker)
+
+        val body = bodyParts.joinToString(" ").trim()
         if (title.isBlank() && body.isBlank()) return
 
-        if (UpiNotificationModule.hasActiveBridge()) {
-            UpiNotificationModule.emitNotification(pkg, title, body)
+        val outcome = UpiTextParser.inspectCredit(pkg, title, body)
+        val parsed = outcome.payment
+        if (parsed == null) {
+            appendDiagnosticLog(
+                pkg = pkg,
+                preview = listOf(title, body).filter { it.isNotBlank() }.joinToString(" - ").take(140),
+                outcome = "Ignored: \${outcome.rejectionReason ?: "Not a credit alert"}"
+            )
             return
         }
 
-        // Headless fallback when React Native JS bridge is killed
-        val parsed = UpiTextParser.parseCredit(pkg, title, body) ?: return
-        if (!markUtrIfNew(parsed.utr)) return
+        val sigKey = if (parsed.hasExplicitUtr) {
+            "utr:\${parsed.utr}"
+        } else {
+            "txt:\$pkg|\${parsed.amount}|\${parsed.rawText.take(120)}"
+        }
 
-        persistPendingTransaction(parsed)
-        ingestToBackendAsync(parsed)
-        val langTag = UpiNotificationModule.getSavedLanguage(applicationContext)
-        val speech = VoiceTemplates.buildAnnouncement(parsed.amount, parsed.appName, langTag)
-        playChimeThenSpeak(speech, langTag)
+        if (!markSignatureIfNew(sigKey)) {
+            appendDiagnosticLog(
+                pkg = pkg,
+                preview = parsed.rawText.take(140),
+                outcome = "Duplicate skipped (\${parsed.utr})"
+            )
+            return
+        }
+
+        val soundboxActive = UpiNotificationModule.isSoundboxActive(applicationContext)
+        val audioPrefs = UpiNotificationModule.getAudioPrefs(applicationContext)
+
+        if (soundboxActive) {
+            val localizedSpeech = VoiceTemplates.buildAnnouncement(
+                amount = parsed.amount,
+                appName = parsed.appName,
+                langTag = audioPrefs.langTag,
+                payerName = parsed.payerName,
+                announceAppName = audioPrefs.announceAppName,
+                announcePayerName = audioPrefs.announcePayerName
+            )
+            val englishFallback = VoiceTemplates.buildAnnouncement(
+                amount = parsed.amount,
+                appName = parsed.appName,
+                langTag = "en-IN",
+                payerName = parsed.payerName,
+                announceAppName = audioPrefs.announceAppName,
+                announcePayerName = audioPrefs.announcePayerName
+            )
+            SoundboxAudioPlayer.speak(
+                context = applicationContext,
+                text = localizedSpeech,
+                fallbackEnglishText = englishFallback,
+                langTag = audioPrefs.langTag,
+                rate = audioPrefs.rate,
+                pitch = audioPrefs.pitch,
+                playChime = audioPrefs.playChime
+            )
+        }
+
+        appendDiagnosticLog(
+            pkg = pkg,
+            preview = parsed.rawText.take(140),
+            outcome = if (soundboxActive) "Spoken ₹\${parsed.amount} (\${parsed.appName})" else "Logged muted ₹\${parsed.amount}"
+        )
+
+        if (UpiNotificationModule.hasActiveBridge()) {
+            UpiNotificationModule.emitNotification(
+                packageName = pkg,
+                title = title,
+                body = body,
+                alreadyAnnounced = soundboxActive
+            )
+        } else {
+            persistPendingTransaction(parsed)
+            ingestToBackendAsync(parsed)
+        }
     }
 
     private fun ingestToBackendAsync(tx: ParsedNativeUpiPayment) {
@@ -430,16 +997,30 @@ class UpiNotificationListenerService : NotificationListenerService(), TextToSpee
         }
     }
 
-    private fun markUtrIfNew(utr: String): Boolean {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val seen = prefs.getStringSet(KEY_SEEN_UTRS, emptySet())?.toMutableSet() ?: mutableSetOf()
-        if (seen.contains(utr)) return false
-        seen.add(utr)
-        if (seen.size > 100) {
-            seen.clear()
-            seen.add(utr)
+    private fun markSignatureIfNew(sigKey: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (sigKey.startsWith("utr:")) {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val seen = prefs.getStringSet(KEY_SEEN_UTRS, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (seen.contains(sigKey)) return false
+            seen.add(sigKey)
+            if (seen.size > 150) {
+                seen.clear()
+                seen.add(sigKey)
+            }
+            prefs.edit().putStringSet(KEY_SEEN_UTRS, seen).apply()
+            return true
         }
-        prefs.edit().putStringSet(KEY_SEEN_UTRS, seen).apply()
+
+        val prev = recentSignatureTimes[sigKey]
+        if (prev != null && (now - prev) < 20000L) {
+            return false
+        }
+        recentSignatureTimes[sigKey] = now
+        if (recentSignatureTimes.size > 100) {
+            val cutoff = now - 60000L
+            recentSignatureTimes.entries.removeIf { it.value < cutoff }
+        }
         return true
     }
 
@@ -460,64 +1041,63 @@ class UpiNotificationListenerService : NotificationListenerService(), TextToSpee
         prefs.edit().putString(KEY_PENDING_TX, arr.toString()).apply()
     }
 
-    private fun playChimeThenSpeak(text: String, langTag: String) {
+    private fun appendDiagnosticLog(pkg: String, preview: String, outcome: String) {
         try {
-            val resId = resources.getIdentifier("soundbox_chime", "raw", packageName)
-            if (resId != 0) {
-                val mp = MediaPlayer.create(applicationContext, resId)
-                if (mp != null) {
-                    mp.setOnCompletionListener { player ->
-                        player.release()
-                        speakOrQueue(text, langTag)
-                    }
-                    mp.setOnErrorListener { player, _, _ ->
-                        player.release()
-                        speakOrQueue(text, langTag)
-                        true
-                    }
-                    mp.start()
-                    return
-                }
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existingRaw = prefs.getString(KEY_DIAGNOSTIC_LOG, "[]") ?: "[]"
+            val prevArr = try { JSONArray(existingRaw) } catch (_: Exception) { JSONArray() }
+            val nextArr = JSONArray()
+            val entry = JSONObject().apply {
+                put("ts", System.currentTimeMillis())
+                put("pkg", pkg)
+                put("preview", preview)
+                put("outcome", outcome)
             }
-        } catch (_: Exception) {
-            // Fall through to immediate speech
-        }
-        speakOrQueue(text, langTag)
-    }
-
-    private fun speakOrQueue(text: String, langTag: String) {
-        if (!ttsReady) {
-            synchronized(pendingSpeech) {
-                pendingSpeech.add(text to langTag)
+            nextArr.put(entry)
+            val keep = minOf(prevArr.length(), 14)
+            for (i in 0 until keep) {
+                nextArr.put(prevArr.get(i))
             }
-            return
-        }
-        speakNow(text, langTag)
-    }
-
-    private fun speakNow(text: String, langTag: String) {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .build()
-            audioManager.requestAudioFocus(req)
-        }
-        val locale = Locale.forLanguageTag(langTag)
-        val avail = tts?.isLanguageAvailable(locale) ?: TextToSpeech.LANG_MISSING_DATA
-        tts?.language = if (avail >= TextToSpeech.LANG_AVAILABLE) locale else Locale.forLanguageTag("en-IN")
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "tx_" + System.currentTimeMillis())
+            prefs.edit().putString(KEY_DIAGNOSTIC_LOG, nextArr.toString()).apply()
+        } catch (_: Exception) {}
     }
 
     companion object {
         const val PREFS_NAME = "soundbox_native_prefs"
         const val KEY_PENDING_TX = "pending_tx_json"
         const val KEY_SEEN_UTRS = "seen_utrs"
+        const val KEY_DIAGNOSTIC_LOG = "diagnostic_log_json"
+
+        @Volatile
+        var listenerConnected: Boolean = false
+
+        private val recentSignatureTimes = ConcurrentHashMap<String, Long>()
+
+        fun isNotificationAccessEnabled(context: Context): Boolean {
+            return try {
+                val flat = Settings.Secure.getString(
+                    context.contentResolver,
+                    "enabled_notification_listeners"
+                ) ?: ""
+                val expected = ComponentName(
+                    context,
+                    UpiNotificationListenerService::class.java
+                ).flattenToString()
+                flat.contains(expected) || flat.contains(context.packageName)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun requestRebindIfAllowed(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isNotificationAccessEnabled(context)) {
+                try {
+                    requestRebind(
+                        ComponentName(context, UpiNotificationListenerService::class.java)
+                    )
+                } catch (_: Exception) {}
+            }
+        }
     }
 }
 `;
@@ -526,7 +1106,6 @@ class UpiNotificationListenerService : NotificationListenerService(), TextToSpee
 function buildModuleKt(packageName) {
   return `package ${packageName}.soundbox
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
@@ -555,19 +1134,22 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun isPermissionGranted(promise: Promise) {
-        try {
-            val flat = Settings.Secure.getString(
-                reactContext.contentResolver,
-                "enabled_notification_listeners"
-            ) ?: ""
-            val expected = ComponentName(
-                reactContext,
-                UpiNotificationListenerService::class.java
-            ).flattenToString()
-            promise.resolve(flat.contains(expected) || flat.contains(reactContext.packageName))
-        } catch (_: Exception) {
-            promise.resolve(false)
+        val granted = UpiNotificationListenerService.isNotificationAccessEnabled(reactContext)
+        if (granted && !UpiNotificationListenerService.listenerConnected) {
+            UpiNotificationListenerService.requestRebindIfAllowed(reactContext)
         }
+        promise.resolve(granted)
+    }
+
+    @ReactMethod
+    fun isListenerBound(promise: Promise) {
+        promise.resolve(UpiNotificationListenerService.listenerConnected)
+    }
+
+    @ReactMethod
+    fun requestListenerRebind(promise: Promise) {
+        UpiNotificationListenerService.requestRebindIfAllowed(reactContext)
+        promise.resolve(true)
     }
 
     @ReactMethod
@@ -584,6 +1166,20 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun openAppInfoSettings(promise: Promise) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:" + reactContext.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("OPEN_APP_INFO_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun setWatchedPackages(packages: ReadableArray, promise: Promise) {
         val next = mutableSetOf<String>()
         for (i in 0 until packages.size()) {
@@ -595,10 +1191,86 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setUniversalListen(enabled: Boolean, promise: Promise) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_UNIVERSAL_LISTEN, enabled).apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun setSoundboxActive(active: Boolean, promise: Promise) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_SOUNDBOX_ACTIVE, active).apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
     fun setVoiceLanguage(languageTag: String, promise: Promise) {
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_VOICE_LANG, languageTag).apply()
         promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun setAudioPrefs(
+        rate: Double,
+        pitch: Double,
+        playChime: Boolean,
+        announceAppName: Boolean,
+        announcePayerName: Boolean,
+        promise: Promise
+    ) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putFloat(KEY_SPEECH_RATE, rate.toFloat())
+            .putFloat(KEY_SPEECH_PITCH, pitch.toFloat())
+            .putBoolean(KEY_PLAY_CHIME, playChime)
+            .putBoolean(KEY_ANNOUNCE_APP_NAME, announceAppName)
+            .putBoolean(KEY_ANNOUNCE_PAYER_NAME, announcePayerName)
+            .apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun speakAnnouncement(
+        text: String,
+        fallbackEnglishText: String,
+        languageTag: String,
+        rate: Double,
+        pitch: Double,
+        playChime: Boolean,
+        promise: Promise
+    ) {
+        try {
+            SoundboxAudioPlayer.speak(
+                context = reactContext,
+                text = text,
+                fallbackEnglishText = fallbackEnglishText,
+                langTag = languageTag,
+                rate = rate.toFloat(),
+                pitch = pitch.toFloat(),
+                playChime = playChime
+            )
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("SPEAK_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun playChimeOnly(promise: Promise) {
+        try {
+            SoundboxAudioPlayer.playChimeOnly(reactContext)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("CHIME_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun stopSpeaking(promise: Promise) {
+        SoundboxAudioPlayer.stopAll()
+        promise.resolve(true)
     }
 
     @ReactMethod
@@ -634,7 +1306,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             } catch (_: Exception) {
                 promise.resolve(false)
             } finally {
-                checkTts?.shutdown()
+                try { checkTts?.shutdown() } catch (_: Exception) {}
             }
         }
     }
@@ -672,8 +1344,6 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun stopForegroundService(promise: Promise) {
         try {
-            val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_SOUNDBOX_ACTIVE, false).apply()
             val intent = Intent(reactContext, SoundboxForegroundService::class.java)
             reactContext.stopService(intent)
             promise.resolve(true)
@@ -695,13 +1365,10 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun requestIgnoreBatteryOptimization(promise: Promise) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:" + reactContext.packageName)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                reactContext.startActivity(intent)
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            reactContext.startActivity(intent)
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("BATTERY_OPT_ERROR", e.message, e)
@@ -732,6 +1399,16 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun getRecentNotificationsDiagnostic(promise: Promise) {
+        val prefs = reactContext.getSharedPreferences(
+            UpiNotificationListenerService.PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
+        val raw = prefs.getString(UpiNotificationListenerService.KEY_DIAGNOSTIC_LOG, "[]") ?: "[]"
+        promise.resolve(raw)
+    }
+
+    @ReactMethod
     fun addListener(eventName: String) {
         // Required for RN NativeEventEmitter
     }
@@ -744,6 +1421,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     companion object {
         const val PREFS_NAME = "soundbox_module_prefs"
         const val KEY_WATCHED_PACKAGES = "watched_packages"
+        const val KEY_UNIVERSAL_LISTEN = "universal_listen"
         const val KEY_VOICE_LANG = "voice_language"
         const val KEY_SOUNDBOX_ACTIVE = "soundbox_active"
         const val KEY_BUSINESS_NAME = "business_name"
@@ -751,12 +1429,26 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_MERCHANT_ID = "merchant_id"
         const val KEY_AUTH_TOKEN = "auth_token"
         const val KEY_DEVICE_ROLE = "device_role"
+        const val KEY_SPEECH_RATE = "speech_rate"
+        const val KEY_SPEECH_PITCH = "speech_pitch"
+        const val KEY_PLAY_CHIME = "play_chime"
+        const val KEY_ANNOUNCE_APP_NAME = "announce_app_name"
+        const val KEY_ANNOUNCE_PAYER_NAME = "announce_payer_name"
 
         data class NativeBackendConfig(
             val backendUrl: String,
             val merchantId: String,
             val authToken: String,
             val role: String
+        )
+
+        data class NativeAudioPrefs(
+            val langTag: String,
+            val rate: Float,
+            val pitch: Float,
+            val playChime: Boolean,
+            val announceAppName: Boolean,
+            val announcePayerName: Boolean
         )
 
         fun getBackendConfig(context: Context): NativeBackendConfig {
@@ -767,6 +1459,28 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                 authToken = prefs.getString(KEY_AUTH_TOKEN, "") ?: "",
                 role = prefs.getString(KEY_DEVICE_ROLE, "owner") ?: "owner"
             )
+        }
+
+        fun getAudioPrefs(context: Context): NativeAudioPrefs {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return NativeAudioPrefs(
+                langTag = prefs.getString(KEY_VOICE_LANG, "hi-IN") ?: "hi-IN",
+                rate = prefs.getFloat(KEY_SPEECH_RATE, 0.95f),
+                pitch = prefs.getFloat(KEY_SPEECH_PITCH, 1.0f),
+                playChime = prefs.getBoolean(KEY_PLAY_CHIME, true),
+                announceAppName = prefs.getBoolean(KEY_ANNOUNCE_APP_NAME, true),
+                announcePayerName = prefs.getBoolean(KEY_ANNOUNCE_PAYER_NAME, false)
+            )
+        }
+
+        fun isSoundboxActive(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_SOUNDBOX_ACTIVE, true)
+        }
+
+        fun isUniversalListenAllApps(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_UNIVERSAL_LISTEN, true)
         }
 
         @Volatile
@@ -784,10 +1498,15 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
 
         fun getSavedLanguage(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getString(KEY_VOICE_LANG, "en-IN") ?: "en-IN"
+            return prefs.getString(KEY_VOICE_LANG, "hi-IN") ?: "hi-IN"
         }
 
-        fun emitNotification(packageName: String, title: String, body: String) {
+        fun emitNotification(
+            packageName: String,
+            title: String,
+            body: String,
+            alreadyAnnounced: Boolean = false
+        ) {
             val ctx = activeContext ?: return
             if (!ctx.hasActiveReactInstance()) return
 
@@ -795,6 +1514,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                 putString("packageName", packageName)
                 putString("title", title)
                 putString("body", body)
+                putBoolean("alreadyAnnounced", alreadyAnnounced)
             }
 
             ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
@@ -832,10 +1552,22 @@ class UpiNotificationPackage : ReactPackage {
 `;
 }
 
+const NOTIFICATION_ICON_XML = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z" />
+</vector>
+`;
+
 module.exports = function withUpiNotificationListener(config) {
   const androidPackage = config.android?.package || 'com.soundboxpay.app';
 
-  // 1. Add Services, BootReceiver & permissions to AndroidManifest.xml
+  // 1. Add Services, BootReceiver, TTS query & permissions to AndroidManifest.xml
   config = withAndroidManifest(config, (mod) => {
     const manifest = mod.modResults.manifest;
     manifest['uses-permission'] = manifest['uses-permission'] || [];
@@ -850,6 +1582,22 @@ module.exports = function withUpiNotificationListener(config) {
       if (!manifest['uses-permission'].some((p) => p.$?.['android:name'] === perm)) {
         manifest['uses-permission'].push({ $: { 'android:name': perm } });
       }
+    }
+
+    manifest.queries = manifest.queries || [];
+    const hasTtsQuery = manifest.queries.some((q) =>
+      (q.intent || []).some((i) =>
+        (i.action || []).some((a) => a.$?.['android:name'] === 'android.intent.action.TTS_SERVICE')
+      )
+    );
+    if (!hasTtsQuery) {
+      manifest.queries.push({
+        intent: [
+          {
+            action: [{ $: { 'android:name': 'android.intent.action.TTS_SERVICE' } }],
+          },
+        ],
+      });
     }
 
     const app = manifest.application?.[0];
@@ -917,7 +1665,7 @@ module.exports = function withUpiNotificationListener(config) {
     return mod;
   });
 
-  // 2. Write Kotlin native files + copy res/raw/soundbox_chime.wav
+  // 2. Write Kotlin native files, notification icon drawable, and copy res/raw/soundbox_chime.wav
   config = withDangerousMod(config, [
     'android',
     async (mod) => {
@@ -943,6 +1691,11 @@ module.exports = function withUpiNotificationListener(config) {
         'utf8'
       );
       fs.writeFileSync(
+        path.join(targetDir, 'SoundboxAudioPlayer.kt'),
+        buildSoundboxAudioPlayerKt(androidPackage),
+        'utf8'
+      );
+      fs.writeFileSync(
         path.join(targetDir, 'BootReceiver.kt'),
         buildBootReceiverKt(androidPackage),
         'utf8'
@@ -965,6 +1718,21 @@ module.exports = function withUpiNotificationListener(config) {
       fs.writeFileSync(
         path.join(targetDir, 'UpiNotificationPackage.kt'),
         buildPackageKt(androidPackage),
+        'utf8'
+      );
+
+      const drawableDir = path.join(
+        mod.modRequest.platformProjectRoot,
+        'app',
+        'src',
+        'main',
+        'res',
+        'drawable'
+      );
+      fs.mkdirSync(drawableDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(drawableDir, 'ic_soundbox_notification.xml'),
+        NOTIFICATION_ICON_XML,
         'utf8'
       );
 

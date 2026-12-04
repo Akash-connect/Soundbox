@@ -33,6 +33,8 @@ export default function SettingsScreen() {
     registeredDevices,
     socketState,
     androidListenerStatus,
+    isListenerBound,
+    recentNotificationsLog,
     ttsLanguageAvailable,
     batteryOptimizedOff,
     mediaVolumePercent,
@@ -48,7 +50,10 @@ export default function SettingsScreen() {
     testSampleAnnouncement,
     ingestLocalNotificationTest,
     openAndroidNotificationSettings,
+    openAppInfoSettings,
+    rebindAndroidListener,
     refreshAndroidDiagnostics,
+    refreshDiagnosticLog,
     requestBatteryWhitelist,
     openTtsVoiceInstall,
     showToast,
@@ -152,7 +157,8 @@ export default function SettingsScreen() {
   const reliabilityHealthy =
     mediaVolumePercent >= 25 &&
     batteryOptimizedOff &&
-    androidListenerStatus !== 'denied';
+    androidListenerStatus !== 'denied' &&
+    (androidListenerStatus !== 'authorized' || isListenerBound);
 
   return (
     <ScrollView
@@ -653,9 +659,7 @@ export default function SettingsScreen() {
                 style={[styles.healthCard, { backgroundColor: theme.background }]}
               >
                 <Text style={[styles.healthText, { color: theme.text }]}>
-                  Media Volume: {mediaVolumePercent}% • Battery Unrestricted:{' '}
-                  {batteryOptimizedOff ? 'Yes' : 'No'} • Pending Sync:{' '}
-                  {pendingSyncCount}
+                  Access: {androidListenerStatus === 'authorized' ? 'Granted' : 'Denied'} • Bound: {isListenerBound ? 'Yes' : 'No'} • Vol: {mediaVolumePercent}% • Battery: {batteryOptimizedOff ? 'OK' : 'Restricted'} • Pending: {pendingSyncCount}
                 </Text>
                 <Pressable onPress={() => void refreshAndroidDiagnostics()}>
                   <MaterialCommunityIcons
@@ -693,18 +697,48 @@ export default function SettingsScreen() {
               />
 
               {androidListenerStatus === 'denied' ? (
+                <>
+                  <Pressable
+                    onPress={() => void openAppInfoSettings()}
+                    style={[
+                      styles.secondaryBtn,
+                      { marginTop: 12, backgroundColor: theme.background },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.secondaryBtnText,
+                        { color: theme.text },
+                      ]}
+                    >
+                      1. Allow Restricted Settings (App Info)
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setActiveSheet(null);
+                      setShowDisclosureModal(true);
+                    }}
+                    style={[
+                      styles.fullPrimaryBtn,
+                      { marginTop: 8, backgroundColor: theme.primary },
+                    ]}
+                  >
+                    <Text style={styles.fullPrimaryBtnText}>
+                      2. Grant Android Notification Access
+                    </Text>
+                  </Pressable>
+                </>
+              ) : !isListenerBound ? (
                 <Pressable
-                  onPress={() => {
-                    setActiveSheet(null);
-                    setShowDisclosureModal(true);
-                  }}
+                  onPress={() => void rebindAndroidListener()}
                   style={[
                     styles.fullPrimaryBtn,
                     { marginTop: 12, backgroundColor: theme.primary },
                   ]}
                 >
                   <Text style={styles.fullPrimaryBtnText}>
-                    Grant Android Notification Access
+                    Reconnect UPI Notification Service
                   </Text>
                 </Pressable>
               ) : null}
@@ -870,6 +904,54 @@ export default function SettingsScreen() {
                   <Text style={styles.smallPrimaryBtnText}>Parse & Speak</Text>
                 </Pressable>
               </View>
+
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginTop: 16,
+                  marginBottom: 6,
+                }}
+              >
+                <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
+                  Captured Android Notifications ({recentNotificationsLog.length})
+                </Text>
+                <Pressable onPress={() => void refreshDiagnosticLog()}>
+                  <MaterialCommunityIcons
+                    name="refresh"
+                    size={16}
+                    color={theme.primaryAccent}
+                  />
+                </Pressable>
+              </View>
+              {recentNotificationsLog.length === 0 ? (
+                <Text style={[styles.toggleSub, { color: theme.textMuted }]}>
+                  No notifications captured yet. Ensure Notification Access is enabled above and receive a payment or test alert.
+                </Text>
+              ) : (
+                recentNotificationsLog.map((item, idx) => (
+                  <View
+                    key={`${item.ts}_${idx}`}
+                    style={[
+                      styles.healthCard,
+                      {
+                        backgroundColor: theme.background,
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        marginBottom: 6,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.toggleSub, { color: theme.primaryAccent, fontFamily: FontFamily.bold }]}>
+                      {item.pkg} • {item.outcome}
+                    </Text>
+                    <Text style={[styles.toggleSub, { color: theme.textSecondary }]} numberOfLines={2}>
+                      {item.preview}
+                    </Text>
+                  </View>
+                ))
+              )}
             </ScrollView>
           </View>
         </View>

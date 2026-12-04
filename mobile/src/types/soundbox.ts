@@ -59,6 +59,14 @@ export interface MerchantProfile {
   pairingCodeExpiresAt?: string | null;
   ownerPhone?: string | null;
   hasOwnerPin?: boolean;
+  rawQrUri?: string;
+}
+
+export interface NotificationDiagnosticEntry {
+  ts: number;
+  pkg: string;
+  preview: string;
+  outcome: string;
 }
 
 export interface ConnectedDevice {

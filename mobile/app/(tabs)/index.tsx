@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -42,6 +43,8 @@ export default function SoundboxHomeScreen() {
     connectedDevices,
     socketState,
     androidListenerStatus,
+    isListenerBound,
+    ttsLanguageAvailable,
     mediaVolumePercent,
     isSpeaking,
     speakingQueueCount,
@@ -53,6 +56,10 @@ export default function SoundboxHomeScreen() {
     stopVoiceAlerts,
     playChimeTest,
     testSampleAnnouncement,
+    openAndroidNotificationSettings,
+    openAppInfoSettings,
+    rebindAndroidListener,
+    openTtsVoiceInstall,
   } = useSoundbox();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -71,9 +78,17 @@ export default function SoundboxHomeScreen() {
     VOICE_LANGUAGES.find((l) => l.code === settings.language)?.nativeLabel ||
     settings.language;
 
+  const needsAndroidPermission =
+    Platform.OS === 'android' && androidListenerStatus === 'denied';
+  const needsListenerRebind =
+    Platform.OS === 'android' &&
+    androidListenerStatus === 'authorized' &&
+    !isListenerBound;
+
   const isListening =
     settings.isSoundboxActive &&
-    (socketState === 'connected' || androidListenerStatus === 'authorized');
+    !needsAndroidPermission &&
+    (androidListenerStatus === 'authorized' || socketState === 'connected');
 
   const appBreakdownEntries = useMemo(() => {
     const entries = Object.entries(summary.byApp).sort((a, b) => b[1] - a[1]);
@@ -116,20 +131,26 @@ export default function SoundboxHomeScreen() {
                     {
                       backgroundColor: !settings.isSoundboxActive
                         ? '#9CA3AF'
-                        : isListening
-                          ? '#34D399'
-                          : '#FBBF24',
+                        : needsAndroidPermission
+                          ? '#F87171'
+                          : isListening
+                            ? '#34D399'
+                            : '#FBBF24',
                     },
                   ]}
                 />
                 <Text style={styles.statusText}>
                   {!settings.isSoundboxActive
                     ? 'Soundbox Muted'
-                    : isListening
-                      ? `Listening • ${Math.max(1, connectedDevices.length)} device${
-                          connectedDevices.length > 1 ? 's' : ''
-                        }`
-                      : 'Local Soundbox Ready'}
+                    : needsAndroidPermission
+                      ? 'Notification Access Needed'
+                      : androidListenerStatus === 'authorized'
+                        ? `Listening • Real UPI Ready`
+                        : isListening
+                          ? `Listening • ${Math.max(1, connectedDevices.length)} device${
+                              connectedDevices.length > 1 ? 's' : ''
+                            }`
+                          : 'Cloud Sync Ready'}
                 </Text>
               </View>
             </View>
@@ -324,6 +345,91 @@ export default function SoundboxHomeScreen() {
             </Pressable>
           </View>
         </View>
+
+        {/* Android Notification Access & APK Restricted Settings Guard */}
+        {needsAndroidPermission ? (
+          <View
+            style={[
+              styles.permGuardCard,
+              cardShadowStyle,
+              { backgroundColor: theme.warningLight },
+            ]}
+          >
+            <View style={styles.permGuardTop}>
+              <MaterialCommunityIcons
+                name="bell-alert-outline"
+                size={20}
+                color={theme.warning}
+              />
+              <Text style={[styles.permGuardTitle, { color: theme.warning }]}>
+                Enable Notification Access for Real UPI Alerts
+              </Text>
+            </View>
+            <Text style={[styles.permGuardSub, { color: theme.textSecondary }]}>
+              Required to speak real payments on your QR. For APK installs (Android 13+), first tap App Info → ⋮ (top right) → Allow restricted settings, then enable Notification Access.
+            </Text>
+            <View style={styles.permGuardBtns}>
+              <Pressable
+                onPress={() => void openAppInfoSettings()}
+                style={[styles.permGuardSecondaryBtn, { backgroundColor: theme.surface }]}
+              >
+                <Text style={[styles.permGuardSecondaryText, { color: theme.text }]}>
+                  1. App Info
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void openAndroidNotificationSettings()}
+                style={[styles.permGuardPrimaryBtn, { backgroundColor: theme.primary }]}
+              >
+                <Text style={styles.permGuardPrimaryText}>
+                  2. Notification Access
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : needsListenerRebind ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="sync-alert"
+              size={18}
+              color={theme.warning}
+            />
+            <Text style={[styles.alertText, { color: theme.warning }]}>
+              Android paused the background UPI listener service.
+            </Text>
+            <Pressable
+              onPress={() => void rebindAndroidListener()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Reconnect</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Voice Pack Notice (with auto English fallback) */}
+        {!ttsLanguageAvailable ? (
+          <Pressable
+            onPress={() => void openTtsVoiceInstall()}
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="translate"
+              size={18}
+              color={theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.primaryAccent }]}>
+              {currentLang} offline voice missing (speaking English fallback). Tap to install.
+            </Text>
+          </Pressable>
+        ) : null}
 
         {/* Low Media Volume Guard with Interactive Test Chime */}
         {mediaVolumePercent < 25 ? (
@@ -866,6 +972,54 @@ const styles = StyleSheet.create({
   simSubmitText: {
     color: '#FFFFFF',
     fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
+  permGuardCard: {
+    marginHorizontal: 16,
+    marginTop: 12,
+    borderRadius: 16,
+    padding: 14,
+  },
+  permGuardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  permGuardTitle: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: FontFamily.extraBold,
+  },
+  permGuardSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    lineHeight: 17,
+    marginTop: 6,
+  },
+  permGuardBtns: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  permGuardSecondaryBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  permGuardSecondaryText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  permGuardPrimaryBtn: {
+    flex: 1.3,
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  permGuardPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 12,
     fontFamily: FontFamily.bold,
   },
 });

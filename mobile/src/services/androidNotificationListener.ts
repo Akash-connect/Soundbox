@@ -1,12 +1,37 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
-import { AndroidListenerPermissionStatus } from '../types/soundbox';
+import {
+  AndroidListenerPermissionStatus,
+  NotificationDiagnosticEntry,
+} from '../types/soundbox';
 import { parseUpiNotification, ParsedUpiNotification } from '../utils/upiParser';
 
 interface NativeUpiListenerModule {
   isPermissionGranted: () => Promise<boolean>;
+  isListenerBound?: () => Promise<boolean>;
+  requestListenerRebind?: () => Promise<boolean>;
   openNotificationSettings: () => Promise<void>;
+  openAppInfoSettings?: () => Promise<boolean>;
   setWatchedPackages: (packages: string[]) => Promise<void>;
+  setUniversalListen?: (enabled: boolean) => Promise<void>;
+  setSoundboxActive?: (active: boolean) => Promise<void>;
   setVoiceLanguage?: (languageTag: string) => Promise<void>;
+  setAudioPrefs?: (
+    rate: number,
+    pitch: number,
+    playChime: boolean,
+    announceAppName: boolean,
+    announcePayerName: boolean
+  ) => Promise<void>;
+  speakAnnouncement?: (
+    text: string,
+    fallbackEnglishText: string,
+    languageTag: string,
+    rate: number,
+    pitch: number,
+    playChime: boolean
+  ) => Promise<boolean>;
+  playChimeOnly?: () => Promise<boolean>;
+  stopSpeaking?: () => Promise<boolean>;
   setBackendConfig?: (
     backendUrl: string,
     merchantId: string,
@@ -21,6 +46,7 @@ interface NativeUpiListenerModule {
   requestIgnoreBatteryOptimization?: () => Promise<boolean>;
   getMediaVolumePercent?: () => Promise<number>;
   drainPendingNativeTransactions?: () => Promise<string>;
+  getRecentNotificationsDiagnostic?: () => Promise<string>;
 }
 
 const nativeModule = NativeModules.UpiNotificationListener as
@@ -29,6 +55,10 @@ const nativeModule = NativeModules.UpiNotificationListener as
 
 export function isNativeAndroidListenerAvailable(): boolean {
   return Platform.OS === 'android' && Boolean(nativeModule);
+}
+
+export function isNativeSpeechAvailable(): boolean {
+  return Platform.OS === 'android' && Boolean(nativeModule?.speakAnnouncement);
 }
 
 export async function getAndroidListenerStatus(): Promise<AndroidListenerPermissionStatus> {
@@ -46,11 +76,38 @@ export async function getAndroidListenerStatus(): Promise<AndroidListenerPermiss
   }
 }
 
+export async function isAndroidListenerBound(): Promise<boolean> {
+  if (!nativeModule?.isListenerBound) return false;
+  try {
+    return await nativeModule.isListenerBound();
+  } catch {
+    return false;
+  }
+}
+
+export async function requestAndroidListenerRebind(): Promise<boolean> {
+  if (!nativeModule?.requestListenerRebind) return false;
+  try {
+    return await nativeModule.requestListenerRebind();
+  } catch {
+    return false;
+  }
+}
+
 export async function requestAndroidNotificationAccess(): Promise<boolean> {
   if (!nativeModule) return false;
   try {
     await nativeModule.openNotificationSettings();
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function openAndroidAppInfoSettings(): Promise<boolean> {
+  if (!nativeModule?.openAppInfoSettings) return false;
+  try {
+    return await nativeModule.openAppInfoSettings();
   } catch {
     return false;
   }
@@ -65,10 +122,90 @@ export async function syncWatchedPackagesToNative(packages: string[]): Promise<v
   }
 }
 
+export async function syncUniversalListenToNative(enabled: boolean): Promise<void> {
+  if (!nativeModule?.setUniversalListen) return;
+  try {
+    await nativeModule.setUniversalListen(enabled);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function syncSoundboxActiveToNative(active: boolean): Promise<void> {
+  if (!nativeModule?.setSoundboxActive) return;
+  try {
+    await nativeModule.setSoundboxActive(active);
+  } catch {
+    // Ignore
+  }
+}
+
 export async function syncVoiceLanguageToNative(languageTag: string): Promise<void> {
   if (!nativeModule?.setVoiceLanguage) return;
   try {
     await nativeModule.setVoiceLanguage(languageTag);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function syncAudioPrefsToNative(prefs: {
+  rate: number;
+  pitch: number;
+  playChime: boolean;
+  announceAppName: boolean;
+  announcePayerName: boolean;
+}): Promise<void> {
+  if (!nativeModule?.setAudioPrefs) return;
+  try {
+    await nativeModule.setAudioPrefs(
+      prefs.rate,
+      prefs.pitch,
+      prefs.playChime,
+      prefs.announceAppName,
+      prefs.announcePayerName
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+export async function speakViaNativeAndroid(params: {
+  text: string;
+  fallbackEnglishText: string;
+  languageTag: string;
+  rate: number;
+  pitch: number;
+  playChime: boolean;
+}): Promise<boolean> {
+  if (!nativeModule?.speakAnnouncement) return false;
+  try {
+    return await nativeModule.speakAnnouncement(
+      params.text,
+      params.fallbackEnglishText,
+      params.languageTag,
+      params.rate,
+      params.pitch,
+      params.playChime
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function playChimeViaNativeAndroid(): Promise<boolean> {
+  if (!nativeModule?.playChimeOnly) return false;
+  try {
+    return await nativeModule.playChimeOnly();
+  } catch {
+    return false;
+  }
+}
+
+export async function stopNativeAndroidSpeech(): Promise<void> {
+  if (!nativeModule?.stopSpeaking) return;
+  try {
+    await nativeModule.stopSpeaking();
   } catch {
     // Ignore
   }
@@ -156,6 +293,17 @@ export async function getMediaVolumePercent(): Promise<number> {
   }
 }
 
+export async function getRecentNotificationsDiagnostic(): Promise<NotificationDiagnosticEntry[]> {
+  if (!nativeModule?.getRecentNotificationsDiagnostic) return [];
+  try {
+    const raw = await nativeModule.getRecentNotificationsDiagnostic();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface DrainedNativeTx {
   amount: number;
   payerName: string;
@@ -179,7 +327,7 @@ export async function drainPendingNativeTransactions(): Promise<DrainedNativeTx[
 
 export function subscribeToAndroidUpiNotifications(
   watchedPackages: string[],
-  onCreditPayment: (parsed: ParsedUpiNotification) => void
+  onCreditPayment: (parsed: ParsedUpiNotification, alreadyAnnounced: boolean) => void
 ): () => void {
   if (!nativeModule) {
     return () => {};
@@ -188,7 +336,12 @@ export function subscribeToAndroidUpiNotifications(
   const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
   const subscription = emitter.addListener(
     'onUpiNotificationPosted',
-    (event: { packageName?: string; title?: string; body?: string }) => {
+    (event: {
+      packageName?: string;
+      title?: string;
+      body?: string;
+      alreadyAnnounced?: boolean;
+    }) => {
       if (
         watchedPackages.length > 0 &&
         event.packageName &&
@@ -202,7 +355,7 @@ export function subscribeToAndroidUpiNotifications(
         body: event.body,
       });
       if (parsed.isPaymentCredit) {
-        onCreditPayment(parsed);
+        onCreditPayment(parsed, Boolean(event.alreadyAnnounced));
       }
     }
   );

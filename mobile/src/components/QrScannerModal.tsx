@@ -21,6 +21,7 @@ interface QrScannerModalProps {
     vpa: string;
     businessName?: string;
     merchantCode?: string;
+    rawQrUri?: string;
   }) => void;
 }
 

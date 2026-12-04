@@ -17,6 +17,7 @@ import {
   ConnectedDevice,
   DailySummary,
   MerchantProfile,
+  NotificationDiagnosticEntry,
   PaymentTransaction,
   RegisteredDevice,
   SocketConnectionState,
@@ -24,6 +25,7 @@ import {
 } from '../types/soundbox';
 import { ThemePalette, getThemePalette } from '../constants/theme';
 import { WATCHED_UPI_APPS, parseUpiNotification } from '../utils/upiParser';
+import { buildAnnouncementText } from '../utils/voiceTemplates';
 import { soundboxAudio } from '../services/soundboxAudio';
 import {
   extractPaymentFromRemoteData,
@@ -34,16 +36,23 @@ import {
   drainPendingNativeTransactions,
   getAndroidListenerStatus,
   getMediaVolumePercent,
+  getRecentNotificationsDiagnostic,
+  isAndroidListenerBound,
   isBatteryOptimizationIgnored,
   isNativeAndroidListenerAvailable,
+  openAndroidAppInfoSettings,
   openTtsVoiceInstallSettings,
+  requestAndroidListenerRebind,
   requestAndroidNotificationAccess,
   requestIgnoreBatteryOptimization,
   startAndroidForegroundService,
   stopAndroidForegroundService,
   subscribeToAndroidUpiNotifications,
   subscribeToForegroundStopped,
+  syncAudioPrefsToNative,
   syncBackendConfigToNative,
+  syncSoundboxActiveToNative,
+  syncUniversalListenToNative,
   syncVoiceLanguageToNative,
   syncWatchedPackagesToNative,
 } from '../services/androidNotificationListener';
@@ -190,6 +199,8 @@ interface SoundboxContextValue {
   registeredDevices: RegisteredDevice[];
   socketState: SocketConnectionState;
   androidListenerStatus: AndroidListenerPermissionStatus;
+  isListenerBound: boolean;
+  recentNotificationsLog: NotificationDiagnosticEntry[];
   ttsLanguageAvailable: boolean;
   batteryOptimizedOff: boolean;
   mediaVolumePercent: number;
@@ -225,7 +236,10 @@ interface SoundboxContextValue {
     body?: string;
   }) => { accepted: boolean; reason?: string; transaction?: PaymentTransaction };
   refreshAndroidDiagnostics: () => Promise<void>;
+  refreshDiagnosticLog: () => Promise<void>;
   openAndroidNotificationSettings: () => Promise<void>;
+  openAppInfoSettings: () => Promise<void>;
+  rebindAndroidListener: () => Promise<void>;
   requestBatteryWhitelist: () => Promise<void>;
   openTtsVoiceInstall: () => Promise<void>;
 }
@@ -249,6 +263,10 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const [socketState, setSocketState] = useState<SocketConnectionState>('disconnected');
   const [androidListenerStatus, setAndroidListenerStatus] =
     useState<AndroidListenerPermissionStatus>('unsupported_expo_go');
+  const [isListenerBound, setIsListenerBound] = useState(false);
+  const [recentNotificationsLog, setRecentNotificationsLog] = useState<
+    NotificationDiagnosticEntry[]
+  >([]);
   const [ttsLanguageAvailable, setTtsLanguageAvailable] = useState(true);
   const [batteryOptimizedOff, setBatteryOptimizedOff] = useState(true);
   const [mediaVolumePercent, setMediaVolumePercent] = useState(100);
@@ -390,7 +408,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   );
 
   const handleIncomingTransaction = useCallback(
-    async (tx: PaymentTransaction, announce = true) => {
+    async (tx: PaymentTransaction, announce = true, skipVoice = false) => {
       if (seenKeysRef.current.has(tx.id) || (tx.utr && seenKeysRef.current.has(tx.utr))) {
         return;
       }
@@ -411,8 +429,23 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           () => {}
         );
 
-        const spoken = soundboxAudio.announceTransaction(tx, settingsRef.current);
-        if (spoken) setLastSpokenText(spoken);
+        if (skipVoice) {
+          if (settingsRef.current.isSoundboxActive) {
+            setLastSpokenText(
+              buildAnnouncementText({
+                amount: tx.amount,
+                appName: tx.appName,
+                payerName: tx.payerName,
+                language: settingsRef.current.language,
+                announceAppName: settingsRef.current.announceAppName,
+                announcePayerName: settingsRef.current.announcePayerName,
+              })
+            );
+          }
+        } else {
+          const spoken = soundboxAudio.announceTransaction(tx, settingsRef.current);
+          if (spoken) setLastSpokenText(spoken);
+        }
 
         if (AppState.currentState !== 'active' && Platform.OS !== 'web') {
           Notifications.scheduleNotificationAsync({
@@ -518,8 +551,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setSyncError(null);
       setNextCursor(data.nextCursor);
       if (data.merchant) {
-        setMerchant(data.merchant);
-        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(data.merchant)).catch(() => {});
+        const preservedRawQr =
+          data.merchant.vpa === merchantRef.current.vpa
+            ? merchantRef.current.rawQrUri
+            : undefined;
+        const mergedMerchant = preservedRawQr
+          ? { ...data.merchant, rawQrUri: preservedRawQr }
+          : data.merchant;
+        setMerchant(mergedMerchant);
+        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => {});
       }
       setConnectedDevices(data.connectedDevices);
       setRegisteredDevices(data.registeredDevices);
@@ -738,17 +778,30 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     };
   }, [hydrated, merchant.merchantId, handleIncomingTransaction]);
 
+  const refreshDiagnosticLog = useCallback(async () => {
+    const entries = await getRecentNotificationsDiagnostic();
+    setRecentNotificationsLog(entries);
+  }, []);
+
   const refreshAndroidDiagnostics = useCallback(async () => {
-    const [status, batteryOff, vol, langAvail] = await Promise.all([
+    const [status, bound, batteryOff, vol, langAvail, diagLog] = await Promise.all([
       getAndroidListenerStatus(),
+      isAndroidListenerBound(),
       isBatteryOptimizationIgnored(),
       getMediaVolumePercent(),
       checkTtsLanguageAvailable(settingsRef.current.language),
+      getRecentNotificationsDiagnostic(),
     ]);
     setAndroidListenerStatus(status);
+    setIsListenerBound(bound);
     setBatteryOptimizedOff(batteryOff);
     setMediaVolumePercent(vol);
     setTtsLanguageAvailable(langAvail);
+    setRecentNotificationsLog(diagLog);
+
+    if (status === 'authorized' && !bound) {
+      await requestAndroidListenerRebind();
+    }
 
     const pending = await drainPendingNativeTransactions();
     for (const item of pending) {
@@ -778,8 +831,17 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const effectivePackages = settings.universalListenAllApps
       ? []
       : settings.watchedPackages;
+    void syncSoundboxActiveToNative(settings.isSoundboxActive);
+    void syncUniversalListenToNative(settings.universalListenAllApps);
     void syncWatchedPackagesToNative(effectivePackages);
     void syncVoiceLanguageToNative(settings.language);
+    void syncAudioPrefsToNative({
+      rate: settings.speechRate,
+      pitch: settings.speechPitch,
+      playChime: settings.playChime,
+      announceAppName: settings.announceAppName,
+      announcePayerName: settings.announcePayerName,
+    });
     void syncBackendConfigToNative({
       backendUrl: settings.backendUrl,
       merchantId: merchant.merchantId,
@@ -812,24 +874,28 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    const unsub = subscribeToAndroidUpiNotifications(effectivePackages, (parsed) => {
-      const tx: PaymentTransaction = {
-        id: `ntf_${Date.now()}`,
-        merchantId: merchantRef.current.merchantId,
-        amount: parsed.amount,
-        currency: 'INR',
-        payerName: parsed.payerName,
-        payerVpa: parsed.payerVpa,
-        appName: parsed.appName,
-        source: 'android-listener',
-        utr: parsed.utr,
-        status: 'SUCCESS',
-        rawText: parsed.rawText,
-        createdAt: new Date().toISOString(),
-      };
-      void handleIncomingTransaction(tx, true);
-      void queueAndroidIngest(tx);
-    });
+    const unsub = subscribeToAndroidUpiNotifications(
+      effectivePackages,
+      (parsed, alreadyAnnounced) => {
+        const tx: PaymentTransaction = {
+          id: `ntf_${Date.now()}`,
+          merchantId: merchantRef.current.merchantId,
+          amount: parsed.amount,
+          currency: 'INR',
+          payerName: parsed.payerName,
+          payerVpa: parsed.payerVpa,
+          appName: parsed.appName,
+          source: 'android-listener',
+          utr: parsed.utr,
+          status: 'SUCCESS',
+          rawText: parsed.rawText,
+          createdAt: new Date().toISOString(),
+        };
+        void handleIncomingTransaction(tx, true, alreadyAnnounced);
+        void queueAndroidIngest(tx);
+        void refreshDiagnosticLog();
+      }
+    );
 
     return () => {
       appSub.remove();
@@ -844,12 +910,18 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     settings.isSoundboxActive,
     settings.watchedPackages,
     settings.language,
+    settings.speechRate,
+    settings.speechPitch,
+    settings.playChime,
+    settings.announceAppName,
+    settings.announcePayerName,
     settings.backendUrl,
     settings.deviceRole,
     merchant.merchantId,
     merchant.businessName,
     authSession.token,
     refreshAndroidDiagnostics,
+    refreshDiagnosticLog,
     handleIncomingTransaction,
     queueAndroidIngest,
     updateSettings,
@@ -859,7 +931,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     async (
       updates: Partial<MerchantProfile> & { regeneratePairingCode?: boolean; ownerPin?: string }
     ) => {
-      const localNext = { ...merchantRef.current, ...updates };
+      const localNext: MerchantProfile = {
+        ...merchantRef.current,
+        ...updates,
+        rawQrUri:
+          updates.rawQrUri !== undefined
+            ? updates.rawQrUri
+            : updates.vpa && updates.vpa !== merchantRef.current.vpa
+              ? undefined
+              : merchantRef.current.rawQrUri,
+      };
       setMerchant(localNext);
       AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => {});
       try {
@@ -876,8 +957,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           },
           authRef.current.token
         );
-        setMerchant(serverMerchant);
-        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(serverMerchant)).catch(() => {});
+        const mergedMerchant = localNext.rawQrUri
+          ? { ...serverMerchant, rawQrUri: localNext.rawQrUri }
+          : serverMerchant;
+        setMerchant(mergedMerchant);
+        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => {});
       } catch {
         // Keep local updates even when offline
       }
@@ -1001,6 +1085,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     await requestAndroidNotificationAccess();
   }, []);
 
+  const openAppInfoSettings = useCallback(async () => {
+    await openAndroidAppInfoSettings();
+  }, []);
+
+  const rebindAndroidListener = useCallback(async () => {
+    await requestAndroidListenerRebind();
+    setTimeout(() => void refreshAndroidDiagnostics(), 600);
+  }, [refreshAndroidDiagnostics]);
+
   const requestBatteryWhitelist = useCallback(async () => {
     await requestIgnoreBatteryOptimization();
   }, []);
@@ -1026,6 +1119,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     registeredDevices,
     socketState,
     androidListenerStatus,
+    isListenerBound,
+    recentNotificationsLog,
     ttsLanguageAvailable,
     batteryOptimizedOff,
     mediaVolumePercent,
@@ -1055,7 +1150,10 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     testSampleAnnouncement,
     ingestLocalNotificationTest,
     refreshAndroidDiagnostics,
+    refreshDiagnosticLog,
     openAndroidNotificationSettings,
+    openAppInfoSettings,
+    rebindAndroidListener,
     requestBatteryWhitelist,
     openTtsVoiceInstall,
   };

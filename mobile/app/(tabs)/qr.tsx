@@ -50,6 +50,8 @@ export default function QrStandeeScreen() {
 
   const [draftName, setDraftName] = useState(merchant.businessName);
   const [draftVpa, setDraftVpa] = useState(merchant.vpa);
+  const [draftMc, setDraftMc] = useState(merchant.merchantCode || '');
+  const [draftRawQrUri, setDraftRawQrUri] = useState<string | undefined>(merchant.rawQrUri);
   const [importUri, setImportUri] = useState('');
 
   const parsedAmount = Number(fixedAmount);
@@ -63,6 +65,7 @@ export default function QrStandeeScreen() {
       vpa: merchant.vpa,
       businessName: merchant.businessName,
       merchantCode: merchant.merchantCode,
+      rawQrUri: merchant.rawQrUri,
       amount:
         Number.isFinite(parsedAmount) && parsedAmount > 0
           ? parsedAmount
@@ -138,6 +141,8 @@ export default function QrStandeeScreen() {
     }
     setDraftVpa(parsed.vpa);
     if (parsed.businessName) setDraftName(parsed.businessName);
+    setDraftMc(parsed.merchantCode || '');
+    setDraftRawQrUri(parsed.rawQrUri);
     setImportUri('');
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
       () => {}
@@ -153,6 +158,8 @@ export default function QrStandeeScreen() {
     await saveMerchantProfile({
       businessName: draftName.trim(),
       vpa: draftVpa.trim(),
+      merchantCode: draftMc.trim(),
+      rawQrUri: draftRawQrUri,
     });
     setShowEditModal(false);
     showToast('Shop QR updated', 'success');
@@ -188,6 +195,8 @@ export default function QrStandeeScreen() {
           onPress={() => {
             setDraftName(merchant.businessName);
             setDraftVpa(merchant.vpa);
+            setDraftMc(merchant.merchantCode || '');
+            setDraftRawQrUri(merchant.rawQrUri);
             setShowEditModal(true);
           }}
           style={[styles.editPill, { backgroundColor: theme.surface }]}
@@ -492,7 +501,10 @@ export default function QrStandeeScreen() {
             </Text>
             <TextInput
               value={draftVpa}
-              onChangeText={setDraftVpa}
+              onChangeText={(val) => {
+                setDraftVpa(val);
+                setDraftRawQrUri(undefined);
+              }}
               autoCapitalize="none"
               placeholder="merchant@ybl / @okaxis / @paytm"
               placeholderTextColor={theme.textMuted}
@@ -564,6 +576,8 @@ export default function QrStandeeScreen() {
         onScannedUpi={(result) => {
           setDraftVpa(result.vpa);
           if (result.businessName) setDraftName(result.businessName);
+          setDraftMc(result.merchantCode || '');
+          setDraftRawQrUri(result.rawQrUri);
           showToast(`Imported ${result.vpa}`, 'success');
         }}
       />

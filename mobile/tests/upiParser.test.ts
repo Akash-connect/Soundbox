@@ -111,8 +111,62 @@ test('builds valid NPCI UPI QR string', () => {
   });
   assert.ok(uri.startsWith('upi://pay?'));
   assert.ok(uri.includes('pa=lakshmistore%40ybl'));
+  assert.ok(uri.includes('pn=Sri%20Lakshmi%20Store'));
   assert.ok(uri.includes('am=250.00'));
   assert.ok(uri.includes('cu=INR'));
+
+  const preserved = buildUpiQrUri({
+    vpa: 'realshop@okaxis',
+    businessName: 'Real Shop',
+    rawQrUri: 'upi://pay?pa=realshop@okaxis&pn=Real%20Shop&mode=02&orgid=159002&sign=ABC',
+    amount: 99,
+  });
+  assert.ok(preserved.includes('mode=02'));
+  assert.ok(preserved.includes('orgid=159002'));
+  assert.ok(preserved.includes('am=99.00'));
+});
+
+test('parses additional real Indian UPI & Bank SMS formats and rejects credit card debits', () => {
+  const sentToYou = parseUpiNotification({
+    packageName: 'com.google.android.apps.nbu.paisa.user',
+    title: 'Google Pay',
+    body: 'Rahul Sharma sent ₹100 to you',
+  });
+  assert.equal(sentToYou.isPaymentCredit, true);
+  assert.equal(sentToYou.amount, 100);
+
+  const paymentOfFrom = parseUpiNotification({
+    packageName: 'com.phonepe.app.business',
+    title: 'PhonePe Business',
+    body: 'Payment of ₹250 from Priya Nair',
+  });
+  assert.equal(paymentOfFrom.isPaymentCredit, true);
+  assert.equal(paymentOfFrom.amount, 250);
+  assert.equal(paymentOfFrom.payerName, 'Priya Nair');
+
+  const shortKnownUpi = parseUpiNotification({
+    packageName: 'com.google.android.apps.nbu.paisa.merchant',
+    title: '₹150.00',
+    body: 'From Amit Verma',
+  });
+  assert.equal(shortKnownUpi.isPaymentCredit, true);
+  assert.equal(shortKnownUpi.amount, 150);
+
+  const bankAcctSms = parseUpiNotification({
+    packageName: 'com.oplus.mms',
+    title: 'VK-SBIUPI',
+    body: 'Dear UPI user Acct X1234 credited by 100.0 on date 04Dec26 Refno 633912345678',
+  });
+  assert.equal(bankAcctSms.isPaymentCredit, true);
+  assert.equal(bankAcctSms.amount, 100);
+  assert.equal(bankAcctSms.utr, '633912345678');
+
+  const creditCardDebit = parseUpiNotification({
+    packageName: 'com.google.android.apps.messaging',
+    title: 'HDFC Bank',
+    body: 'Your HDFC Credit Card XX1234 is debited for INR 500.00 at Amazon.',
+  });
+  assert.equal(creditCardDebit.isPaymentCredit, false);
 });
 
 test('builds localized English and Hindi soundbox announcements', () => {

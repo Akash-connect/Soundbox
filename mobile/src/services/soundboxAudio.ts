@@ -3,11 +3,18 @@ import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-aud
 import { Platform } from 'react-native';
 import { SoundboxSettings, PaymentTransaction } from '../types/soundbox';
 import { buildAnnouncementText } from '../utils/voiceTemplates';
+import {
+  isNativeSpeechAvailable,
+  playChimeViaNativeAndroid,
+  speakViaNativeAndroid,
+  stopNativeAndroidSpeech,
+} from './androidNotificationListener';
 
 const chimeAsset = require('../../assets/sounds/chime.wav');
 
 interface QueuedAnnouncement {
   text: string;
+  fallbackEnglishText: string;
   language: string;
   rate: number;
   pitch: number;
@@ -62,6 +69,10 @@ class SoundboxAudioEngine {
 
   async playChimeOnly() {
     if (Platform.OS === 'web') return;
+    if (isNativeSpeechAvailable()) {
+      const ok = await playChimeViaNativeAndroid();
+      if (ok) return;
+    }
     try {
       await this.ensureAudioMode();
       if (!this.chimePlayer) {
@@ -77,6 +88,18 @@ class SoundboxAudioEngine {
   }
 
   enqueueAnnouncement(item: QueuedAnnouncement) {
+    if (isNativeSpeechAvailable()) {
+      void speakViaNativeAndroid({
+        text: item.text,
+        fallbackEnglishText: item.fallbackEnglishText,
+        languageTag: item.language,
+        rate: item.rate,
+        pitch: item.pitch,
+        playChime: item.playChime,
+      });
+      return;
+    }
+
     this.queue.push(item);
     this.emitState();
     if (!this.isSpeaking) {
@@ -109,8 +132,18 @@ class SoundboxAudioEngine {
       announcePayerName: settings.announcePayerName,
     });
 
+    const fallbackEnglishText = buildAnnouncementText({
+      amount: tx.amount,
+      appName: tx.appName,
+      payerName: tx.payerName,
+      language: 'en-IN',
+      announceAppName: settings.announceAppName,
+      announcePayerName: settings.announcePayerName,
+    });
+
     this.enqueueAnnouncement({
       text,
+      fallbackEnglishText,
       language: settings.language,
       rate: settings.speechRate,
       pitch: settings.speechPitch,
@@ -140,14 +173,27 @@ class SoundboxAudioEngine {
 
   private speakOnce(item: QueuedAnnouncement): Promise<void> {
     return new Promise((resolve) => {
-      Speech.speak(item.text, {
-        language: item.language,
-        rate: item.rate,
-        pitch: item.pitch,
-        onDone: () => resolve(),
-        onError: () => resolve(),
-        onStopped: () => resolve(),
-      });
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      // Safety guard: never allow JS queue to deadlock if expo-speech callback drops
+      const timer = setTimeout(done, 10000);
+      try {
+        Speech.speak(item.text, {
+          language: item.language,
+          rate: item.rate,
+          pitch: item.pitch,
+          onDone: done,
+          onError: done,
+          onStopped: done,
+        });
+      } catch {
+        done();
+      }
     });
   }
 
@@ -155,6 +201,9 @@ class SoundboxAudioEngine {
     this.queue = [];
     this.isSpeaking = false;
     this.emitState();
+    if (isNativeSpeechAvailable()) {
+      void stopNativeAndroidSpeech();
+    }
     try {
       Speech.stop();
     } catch {

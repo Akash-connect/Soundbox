@@ -28,12 +28,15 @@ export function OnboardingOverlay() {
     saveMerchantProfile,
     testSampleAnnouncement,
     openAndroidNotificationSettings,
+    openAppInfoSettings,
     showToast,
   } = useSoundbox();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [shopName, setShopName] = useState(merchant.businessName);
   const [vpa, setVpa] = useState(merchant.vpa);
+  const [merchantCode, setMerchantCode] = useState(merchant.merchantCode || '');
+  const [rawQrUri, setRawQrUri] = useState<string | undefined>(merchant.rawQrUri);
   const [importLink, setImportLink] = useState('');
   const [showScanner, setShowScanner] = useState(false);
 
@@ -49,6 +52,8 @@ export function OnboardingOverlay() {
     }
     setVpa(parsed.vpa);
     if (parsed.businessName) setShopName(parsed.businessName);
+    setMerchantCode(parsed.merchantCode || '');
+    setRawQrUri(parsed.rawQrUri);
     setImportLink('');
     showToast('Shop QR details imported', 'success');
   };
@@ -61,6 +66,8 @@ export function OnboardingOverlay() {
     await saveMerchantProfile({
       businessName: shopName.trim(),
       vpa: vpa.trim(),
+      merchantCode: merchantCode.trim(),
+      rawQrUri,
     });
     setStep(2);
   };
@@ -169,7 +176,10 @@ export function OnboardingOverlay() {
                 </Text>
                 <TextInput
                   value={vpa}
-                  onChangeText={setVpa}
+                  onChangeText={(val) => {
+                    setVpa(val);
+                    setRawQrUri(undefined);
+                  }}
                   autoCapitalize="none"
                   placeholder="e.g. store@ybl / @okaxis / @paytm"
                   placeholderTextColor={theme.textMuted}
@@ -346,22 +356,43 @@ export function OnboardingOverlay() {
                 </View>
 
                 {androidListenerStatus === 'denied' ? (
-                  <Pressable
-                    onPress={() => void openAndroidNotificationSettings()}
-                    style={[
-                      styles.permissionBtn,
-                      { backgroundColor: theme.primaryLight },
-                    ]}
-                  >
-                    <Text
+                  <>
+                    <Text style={[styles.restrictedNote, { color: theme.textSecondary }]}>
+                      On APK installs (Android 13+), first open App Info → tap ⋮ (top right) → Allow restricted settings, then turn on Notification Access.
+                    </Text>
+                    <Pressable
+                      onPress={() => void openAppInfoSettings()}
                       style={[
-                        styles.permissionBtnText,
-                        { color: theme.primaryAccent },
+                        styles.permissionBtn,
+                        { backgroundColor: theme.surfaceAlt },
                       ]}
                     >
-                      Grant Android Notification Access
-                    </Text>
-                  </Pressable>
+                      <Text
+                        style={[
+                          styles.permissionBtnText,
+                          { color: theme.text },
+                        ]}
+                      >
+                        1. Unlock Restricted Settings (App Info)
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void openAndroidNotificationSettings()}
+                      style={[
+                        styles.permissionBtn,
+                        { backgroundColor: theme.primaryLight },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.permissionBtnText,
+                          { color: theme.primaryAccent },
+                        ]}
+                      >
+                        2. Enable Android Notification Access
+                      </Text>
+                    </Pressable>
+                  </>
                 ) : null}
               </View>
 
@@ -394,6 +425,8 @@ export function OnboardingOverlay() {
           onScannedUpi={(result) => {
             setVpa(result.vpa);
             if (result.businessName) setShopName(result.businessName);
+            setMerchantCode(result.merchantCode || '');
+            setRawQrUri(result.rawQrUri);
             showToast(`Imported ${result.vpa}`, 'success');
           }}
         />
@@ -540,7 +573,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingVertical: 12,
     alignItems: 'center',
-    marginTop: 4,
+    marginTop: 8,
+  },
+  restrictedNote: {
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    lineHeight: 17,
+    marginBottom: 4,
   },
   permissionBtnText: {
     fontSize: 13,
