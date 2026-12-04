@@ -845,7 +845,6 @@ module.exports = function withUpiNotificationListener(config) {
       'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
       'android.permission.WAKE_LOCK',
       'android.permission.RECEIVE_BOOT_COMPLETED',
-      'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
     ];
     for (const perm of requiredPerms) {
       if (!manifest['uses-permission'].some((p) => p.$?.['android:name'] === perm)) {
