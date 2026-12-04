@@ -319,7 +319,7 @@ object SoundboxAudioPlayer {
     private var isBusy = false
     private var pendingTaskAwaitingInit: SpeechTask? = null
     private var activeWakeLock: PowerManager.WakeLock? = null
-    private var activeFocusRequest: AudioFocusRequest? = null
+    private var activeFocusRequest: Any? = null
     private var watchdogRunnable: Runnable? = null
     private var initWaitRunnable: Runnable? = null
 
@@ -475,8 +475,11 @@ object SoundboxAudioPlayer {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
-            ctx.resources.openRawResourceFd(resId).use { afd ->
+            val afd = ctx.resources.openRawResourceFd(resId)
+            try {
                 player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            } finally {
+                try { afd.close() } catch (_: Exception) {}
             }
             player.setOnCompletionListener { mp ->
                 mainHandler.removeCallbacks(fallbackTimer)
@@ -625,7 +628,9 @@ object SoundboxAudioPlayer {
                         )
                         .build()
                 }
-                activeFocusRequest?.let { am.requestAudioFocus(it) }
+                activeFocusRequest?.let { req ->
+                    (req as? AudioFocusRequest)?.let { am.requestAudioFocus(it) }
+                }
             }
         } catch (_: Exception) {}
     }
@@ -635,7 +640,7 @@ object SoundboxAudioPlayer {
             val ctx = appContext
             if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                activeFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                (activeFocusRequest as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
             }
         } catch (_: Exception) {}
         try {
@@ -1591,13 +1596,20 @@ module.exports = function withUpiNotificationListener(config) {
       )
     );
     if (!hasTtsQuery) {
-      manifest.queries.push({
-        intent: [
-          {
-            action: [{ $: { 'android:name': 'android.intent.action.TTS_SERVICE' } }],
-          },
-        ],
-      });
+      if (manifest.queries.length > 0) {
+        manifest.queries[0].intent = manifest.queries[0].intent || [];
+        manifest.queries[0].intent.push({
+          action: [{ $: { 'android:name': 'android.intent.action.TTS_SERVICE' } }],
+        });
+      } else {
+        manifest.queries.push({
+          intent: [
+            {
+              action: [{ $: { 'android:name': 'android.intent.action.TTS_SERVICE' } }],
+            },
+          ],
+        });
+      }
     }
 
     const app = manifest.application?.[0];
