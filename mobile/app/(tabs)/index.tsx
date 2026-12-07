@@ -38,6 +38,7 @@ const TEST_APPS = ['PhonePe', 'Google Pay', 'Paytm', 'BHIM', 'Amazon Pay', 'CRED
 export default function SoundboxHomeScreen() {
   const router = useRouter();
   const {
+    isSignedIn,
     theme,
     isSyncingInitial,
     merchant,
@@ -57,6 +58,7 @@ export default function SoundboxHomeScreen() {
     isSpeaking,
     speakingQueueCount,
     lastSpokenText,
+    syncError,
     updateSettings,
     refreshFromServer,
     simulatePayment,
@@ -137,26 +139,30 @@ export default function SoundboxHomeScreen() {
           <View style={styles.headerRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.shopName} numberOfLines={1}>
-                {merchant.businessName}
+                {merchant.businessName || 'Soundbox Pay'}
               </Text>
               <View style={styles.statusLine}>
                 <View
                   style={[
                     styles.statusDot,
                     {
-                      backgroundColor: !settings.isSoundboxActive
+                      backgroundColor: !isSignedIn
                         ? '#9CA3AF'
-                        : needsAndroidPermission
-                          ? '#F87171'
-                          : isListening
-                            ? '#34D399'
-                            : '#FBBF24',
+                        : !settings.isSoundboxActive
+                          ? '#9CA3AF'
+                          : needsAndroidPermission
+                            ? '#F87171'
+                            : isListening
+                              ? '#34D399'
+                              : '#FBBF24',
                     },
                   ]}
                 />
                 <Text style={styles.statusText}>
-                  {!settings.isSoundboxActive
-                    ? 'Soundbox Muted'
+                  {!isSignedIn
+                    ? 'Sign in with your Shop QR'
+                    : !settings.isSoundboxActive
+                      ? 'Soundbox Muted'
                     : needsAndroidPermission
                       ? 'Notification Access Needed'
                       : androidListenerStatus === 'authorized'
@@ -535,11 +541,13 @@ export default function SoundboxHomeScreen() {
               numberOfLines={1}
             >
               {settings.onlyAddedQrAlerts
-                ? `QR Filter: ${merchant.vpa}${
-                    merchant.linkedAccountLast4
-                      ? ` • Bank A/c **${merchant.linkedAccountLast4}`
-                      : ' (App-matched)'
-                  }`
+                ? merchant.vpa
+                  ? `QR Filter: ${merchant.vpa}${
+                      merchant.linkedAccountLast4
+                        ? ` • Bank A/c **${merchant.linkedAccountLast4}`
+                        : ' (App-matched)'
+                    }`
+                  : 'QR Filter: Sign in with your Shop QR'
                 : 'QR Filter: Off (Announcing all UPI & Bank alerts)'}
             </Text>
             <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
@@ -547,6 +555,52 @@ export default function SoundboxHomeScreen() {
                 ? `Last signal: ${latestDiag.outcome} (${latestDiag.pkg})`
                 : 'Waiting for incoming UPI notification or bank credit SMS...'}
             </Text>
+          </View>
+        ) : null}
+
+        {!isSignedIn ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="login"
+              size={18}
+              color={theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.primaryAccent }]}>
+              Not signed in. Add your Shop QR to start voice alerts.
+            </Text>
+            <Pressable
+              onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Sign In</Text>
+            </Pressable>
+          </View>
+        ) : syncError ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-alert"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {syncError}
+            </Text>
+            <Pressable
+              onPress={() => router.push('/qr')}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Fix QR</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -570,8 +624,8 @@ export default function SoundboxHomeScreen() {
           </Pressable>
         ) : null}
 
-        {/* Media Volume Guard (keeps counter volume at 100%) */}
-        {mediaVolumePercent < 95 ? (
+        {/* Passive low-volume alert (never overrides system phone volume) */}
+        {mediaVolumePercent <= 10 ? (
           <View
             style={[
               styles.alertStrip,
@@ -579,14 +633,14 @@ export default function SoundboxHomeScreen() {
             ]}
           >
             <MaterialCommunityIcons
-              name="volume-low"
+              name="volume-off"
               size={18}
               color={theme.danger}
             />
             <Text style={[styles.alertText, { color: theme.danger }]}>
               {volumeDndBlocked
-                ? `Volume at ${mediaVolumePercent}% (blocked by Do Not Disturb).`
-                : `Media volume is ${mediaVolumePercent}% (recommend 100% for shop alerts).`}
+                ? `Phone media is at ${mediaVolumePercent}% (DND blocked).`
+                : `Phone media is muted (${mediaVolumePercent}%). App boost needs media above 0%.`}
             </Text>
             <Pressable
               onPress={() =>
@@ -595,7 +649,7 @@ export default function SoundboxHomeScreen() {
               style={[styles.chimeCheckBtn, { backgroundColor: theme.danger }]}
             >
               <Text style={styles.chimeCheckText}>
-                {volumeDndBlocked ? 'Allow DND' : 'Set 100%'}
+                {volumeDndBlocked ? 'Allow DND' : 'Unmute'}
               </Text>
             </Pressable>
           </View>

@@ -363,6 +363,22 @@ function parseRawQueryPairs(queryStr: string): Array<[string, string]> {
   return pairs;
 }
 
+function parseEmvTlv(raw: string): Map<string, string> {
+  const tags = new Map<string, string>();
+  let idx = 0;
+  while (idx + 4 <= raw.length) {
+    const tag = raw.slice(idx, idx + 2);
+    const lenStr = raw.slice(idx + 2, idx + 4);
+    if (!/^\d{2}$/.test(lenStr)) break;
+    const len = Number(lenStr);
+    const start = idx + 4;
+    if (start + len > raw.length) break;
+    tags.set(tag, raw.slice(start, start + len));
+    idx = start + len;
+  }
+  return tags;
+}
+
 export function parseUpiQrUri(uri: string): {
   vpa: string;
   businessName?: string;
@@ -370,22 +386,71 @@ export function parseUpiQrUri(uri: string): {
   rawQrUri?: string;
 } | null {
   const trimmed = String(uri || '').trim();
-  if (!trimmed.toLowerCase().startsWith('upi://pay')) return null;
-  const queryIdx = trimmed.indexOf('?');
-  if (queryIdx === -1) return null;
-  const pairs = parseRawQueryPairs(trimmed.slice(queryIdx + 1));
-  const map = new Map<string, string>();
-  for (const [k, v] of pairs) {
-    map.set(k.toLowerCase(), v.trim());
+  if (!trimmed) return null;
+
+  // 1. Embedded upi://pay?... or generic URL containing pa=...
+  const upiMatch = trimmed.match(/upi:\/\/pay\?[^\s"']+/i);
+  const queryTarget = upiMatch ? upiMatch[0] : trimmed;
+  const queryIdx = queryTarget.indexOf('?');
+  if (queryIdx !== -1) {
+    const pairs = parseRawQueryPairs(queryTarget.slice(queryIdx + 1));
+    const map = new Map<string, string>();
+    for (const [k, v] of pairs) {
+      map.set(k.toLowerCase(), v.trim());
+    }
+    const nestedUrl = map.get('url') || map.get('link') || map.get('upi');
+    if (nestedUrl && nestedUrl !== trimmed && /pa=/i.test(nestedUrl)) {
+      const nestedParsed = parseUpiQrUri(nestedUrl);
+      if (nestedParsed) return nestedParsed;
+    }
+    const pa = map.get('pa');
+    if (pa && /^[a-z0-9._-]+@[a-z0-9.-]{2,}$/i.test(pa)) {
+      const cleanUri = upiMatch ? upiMatch[0] : trimmed.toLowerCase().startsWith('upi://') ? trimmed : undefined;
+      return {
+        vpa: pa,
+        businessName: map.get('pn') || undefined,
+        merchantCode: map.get('mc') || undefined,
+        rawQrUri: cleanUri,
+      };
+    }
   }
-  const pa = map.get('pa');
-  if (!pa || !pa.includes('@')) return null;
-  return {
-    vpa: pa,
-    businessName: map.get('pn') || undefined,
-    merchantCode: map.get('mc') || undefined,
-    rawQrUri: trimmed,
-  };
+
+  // 2. EMVCo / BharatQR TLV payload (e.g., HDFC/SBI/BharatPe merchant stickers starting with 000201)
+  if (trimmed.startsWith('000201')) {
+    const topTags = parseEmvTlv(trimmed);
+    let foundVpa = '';
+    for (let t = 26; t <= 45; t += 1) {
+      const val = topTags.get(String(t));
+      if (!val) continue;
+      const subTags = parseEmvTlv(val);
+      for (const subVal of subTags.values()) {
+        if (/^[a-z0-9._-]+@[a-z0-9.-]{2,}$/i.test(subVal.trim())) {
+          foundVpa = subVal.trim();
+          break;
+        }
+      }
+      if (!foundVpa) {
+        const inlineVpa = val.match(/[a-z0-9._-]+@[a-z0-9]{2,}/i);
+        if (inlineVpa?.[0]) foundVpa = inlineVpa[0];
+      }
+      if (foundVpa) break;
+    }
+    if (foundVpa) {
+      return {
+        vpa: foundVpa,
+        businessName: topTags.get('59')?.trim() || undefined,
+        merchantCode: topTags.get('52')?.trim() || undefined,
+      };
+    }
+  }
+
+  // 3. Direct plain VPA (e.g. "merchant@ybl" or "upi:merchant@ybl")
+  const plainMatch = trimmed.match(/^(?:upi:)?([a-z0-9._-]+@[a-z0-9]{2,})$/i);
+  if (plainMatch?.[1]) {
+    return { vpa: plainMatch[1] };
+  }
+
+  return null;
 }
 
 export const SMS_NOTIFICATION_PACKAGES = new Set([

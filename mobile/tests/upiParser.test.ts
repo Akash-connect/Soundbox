@@ -333,3 +333,31 @@ test('isolates notifications and Bank SMS strictly to Added QR', () => {
   });
   assert.equal(explicitMatch.matched, true);
 });
+
+test('parses real Indian UPI QRs including EMVCo BharatQR TLV, HTTPS wrapper, and plain VPA', () => {
+  // EMVCo TLV: tag 26 subtag 01 has myshop@okicici, tag 52 MCC 5411, tag 59 name Royal Store
+  const subTag00 = '0010A000000524';
+  const vpaStr = 'myshop@okicici';
+  const subTag01 = `01${String(vpaStr.length).padStart(2, '0')}${vpaStr}`;
+  const tag26Val = `${subTag00}${subTag01}`;
+  const tag26 = `26${String(tag26Val.length).padStart(2, '0')}${tag26Val}`;
+  const tag52 = '52045411';
+  const name = 'Royal Store';
+  const tag59 = `59${String(name.length).padStart(2, '0')}${name}`;
+  const bharatQr = `000201010211${tag26}${tag52}${tag59}6304ABCD`;
+
+  const parsedEmv = parseUpiQrUri(bharatQr);
+  assert.ok(parsedEmv);
+  assert.equal(parsedEmv.vpa, 'myshop@okicici');
+  assert.equal(parsedEmv.businessName, 'Royal Store');
+  assert.equal(parsedEmv.merchantCode, '5411');
+
+  const wrappedHttps = parseUpiQrUri('https://example.com/pay?pa=cafe@ybl&pn=Cafe%20Hub&mc=5812');
+  assert.ok(wrappedHttps);
+  assert.equal(wrappedHttps.vpa, 'cafe@ybl');
+  assert.equal(wrappedHttps.businessName, 'Cafe Hub');
+
+  const plainVpa = parseUpiQrUri('9876543210@paytm');
+  assert.ok(plainVpa);
+  assert.equal(plainVpa.vpa, '9876543210@paytm');
+});

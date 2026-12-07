@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -19,18 +20,21 @@ import {
   parseUpiQrUri,
 } from '@/src/utils/upiParser';
 import { QrPinRequiredError } from '@/src/services/soundboxApi';
-import { QrScannerModal } from './QrScannerModal';
+import { QrScannerView } from './QrScannerModal';
 import { VoiceLanguageCode } from '@/src/types/soundbox';
 
 export function OnboardingOverlay() {
   const {
     hydrated,
+    isSignedIn,
     theme,
     merchant,
     settings,
     androidListenerStatus,
     updateSettings,
     saveMerchantProfile,
+    signInWithQr,
+    pairWithMerchantCode,
     testSampleAnnouncement,
     openAndroidNotificationSettings,
     openAppInfoSettings,
@@ -38,29 +42,68 @@ export function OnboardingOverlay() {
   } = useSoundbox();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [shopName, setShopName] = useState(merchant.businessName);
-  const [vpa, setVpa] = useState(merchant.vpa);
-  const [merchantCode, setMerchantCode] = useState(merchant.merchantCode || '');
-  const [rawQrUri, setRawQrUri] = useState<string | undefined>(merchant.rawQrUri);
-  const [accountLast4, setAccountLast4] = useState(merchant.linkedAccountLast4 || '');
-  const [allowedPackages, setAllowedPackages] = useState<string[] | undefined>(
-    merchant.qrAllowedPackages
-  );
+  const [authTab, setAuthTab] = useState<'qr' | 'code'>('qr');
+  const [shopName, setShopName] = useState('');
+  const [vpa, setVpa] = useState('');
+  const [merchantCode, setMerchantCode] = useState('');
+  const [rawQrUri, setRawQrUri] = useState<string | undefined>(undefined);
+  const [accountLast4, setAccountLast4] = useState('');
+  const [allowedPackages, setAllowedPackages] = useState<string[] | undefined>(undefined);
   const [ownerPin, setOwnerPin] = useState('');
+  const [pairingCodeInput, setPairingCodeInput] = useState('');
   const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
   const [importLink, setImportLink] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
+
+  const shouldShowModal = hydrated && (!isSignedIn || !settings.hasCompletedOnboarding);
+
+  // Keep form synced whenever user signs out or returns to onboarding
+  useEffect(() => {
+    if (!hydrated) return;
+    if (!isSignedIn) {
+      setStep(1);
+      setAuthTab('qr');
+      setShopName('');
+      setVpa('');
+      setMerchantCode('');
+      setRawQrUri(undefined);
+      setAccountLast4('');
+      setAllowedPackages(undefined);
+      setOwnerPin('');
+      setPairingCodeInput('');
+      setPinRequiredMsg(null);
+      setShowScanner(false);
+    } else if (!settings.hasCompletedOnboarding) {
+      setShopName(merchant.businessName || '');
+      setVpa(merchant.vpa || '');
+      setMerchantCode(merchant.merchantCode || '');
+      setRawQrUri(merchant.rawQrUri);
+      setAccountLast4(merchant.linkedAccountLast4 || '');
+      setAllowedPackages(merchant.qrAllowedPackages);
+    }
+  }, [
+    hydrated,
+    isSignedIn,
+    settings.hasCompletedOnboarding,
+    merchant.businessName,
+    merchant.vpa,
+    merchant.merchantCode,
+    merchant.rawQrUri,
+    merchant.linkedAccountLast4,
+    merchant.qrAllowedPackages,
+  ]);
 
   const inferredProvider = inferQrProviderFromVpa(vpa);
 
-  if (!hydrated || settings.hasCompletedOnboarding) {
+  if (!shouldShowModal) {
     return null;
   }
 
   const handleImport = () => {
     const parsed = parseUpiQrUri(importLink);
     if (!parsed) {
-      showToast('Paste a valid upi://pay?pa=... link', 'error');
+      showToast('Paste a valid upi://pay link or UPI ID', 'error');
       return;
     }
     setVpa(parsed.vpa);
@@ -68,26 +111,53 @@ export function OnboardingOverlay() {
     setMerchantCode(parsed.merchantCode || '');
     setRawQrUri(parsed.rawQrUri);
     setAllowedPackages(undefined);
+    setPinRequiredMsg(null);
     setImportLink('');
     showToast('Shop QR details imported', 'success');
   };
 
-  const handleNextFromStep1 = async () => {
-    if (!shopName.trim() || !vpa.includes('@')) {
-      showToast('Enter shop name and valid UPI ID', 'error');
+  const handleVpaTextChange = (val: string) => {
+    const trimmed = val.trim();
+    if (/^(upi:\/\/|https?:\/\/|000201)|pa=/i.test(trimmed)) {
+      const parsed = parseUpiQrUri(trimmed);
+      if (parsed) {
+        setVpa(parsed.vpa);
+        if (parsed.businessName && !shopName.trim()) {
+          setShopName(parsed.businessName);
+        }
+        setMerchantCode(parsed.merchantCode || '');
+        setRawQrUri(parsed.rawQrUri);
+        setAllowedPackages(undefined);
+        setPinRequiredMsg(null);
+        showToast(`Extracted ${parsed.vpa}`, 'success');
+        return;
+      }
+    }
+    setVpa(val);
+    setRawQrUri(undefined);
+    setAllowedPackages(undefined);
+    setPinRequiredMsg(null);
+  };
+
+  const handleSignInAndNext = async () => {
+    const cleanVpa = vpa.trim();
+    if (!cleanVpa.includes('@')) {
+      showToast('Scan or enter a valid UPI ID (e.g. store@ybl)', 'error');
       return;
     }
+    const cleanName = shopName.trim() || cleanVpa.split('@')[0] || 'My Shop';
     const cleanPin = ownerPin.trim();
     if (cleanPin.length > 0 && cleanPin.length < 4) {
       showToast('Owner PIN must be at least 4 digits', 'error');
       return;
     }
+    setSubmitting(true);
     try {
       setPinRequiredMsg(null);
       await saveMerchantProfile({
-        businessName: shopName.trim(),
-        vpa: vpa.trim(),
-        merchantCode: merchantCode.trim(),
+        businessName: cleanName,
+        vpa: cleanVpa,
+        merchantCode: merchantCode.trim() || '5411',
         rawQrUri,
         linkedAccountLast4: accountLast4.replace(/\D/g, '').slice(-4),
         qrAllowedPackages: allowedPackages,
@@ -98,13 +168,32 @@ export function OnboardingOverlay() {
       if (err instanceof QrPinRequiredError) {
         setPinRequiredMsg(
           err.businessName
-            ? `QR "${vpa.trim()}" (${err.businessName}) is PIN-protected. Enter the Owner PIN to sync live alerts.`
+            ? `QR "${cleanVpa}" (${err.businessName}) is PIN-protected. Enter the Owner PIN to sign in.`
             : err.message
         );
-        showToast('Enter Owner PIN to link this QR', 'info');
+        showToast('Enter Owner PIN to sign in to this QR', 'info');
       } else {
         setStep(2);
       }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleJoinByCode = async () => {
+    const cleanCode = pairingCodeInput.trim();
+    if (cleanCode.length < 4) {
+      showToast('Enter the 6-digit pairing code from owner phone', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const paired = await pairWithMerchantCode(cleanCode);
+      showToast(`Signed in to ${paired.businessName}`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Invalid or expired pairing code', 'error');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -115,116 +204,225 @@ export function OnboardingOverlay() {
   };
 
   const finishOnboarding = async () => {
-    await updateSettings({
-      hasCompletedOnboarding: true,
-      universalListenAllApps: true,
-      isSoundboxActive: true,
-    });
+    if (!vpa.includes('@') && !isSignedIn) {
+      setStep(1);
+      showToast('Sign in with your shop QR first', 'error');
+      return;
+    }
+    await signInWithQr({
+      businessName: shopName.trim() || merchant.businessName,
+      vpa: (vpa.includes('@') ? vpa : merchant.vpa).trim(),
+      merchantCode: merchantCode.trim() || merchant.merchantCode,
+      rawQrUri: rawQrUri ?? merchant.rawQrUri,
+      linkedAccountLast4: accountLast4 || merchant.linkedAccountLast4,
+      qrAllowedPackages: allowedPackages ?? merchant.qrAllowedPackages,
+      language: settings.language,
+    }).catch(() =>
+      updateSettings({
+        hasCompletedOnboarding: true,
+        isSoundboxActive: true,
+        onlyAddedQrAlerts: true,
+      })
+    );
   };
 
   return (
     <Modal visible animationType="fade" statusBarTranslucent>
-      <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
-        <View style={styles.topRow}>
-          <View style={styles.dots}>
-            {[1, 2, 3].map((idx) => (
-              <View
-                key={idx}
-                style={[
-                  styles.dot,
-                  { backgroundColor: theme.border },
-                  step === idx && { width: 22, backgroundColor: theme.primary },
-                ]}
-              />
-            ))}
-          </View>
-          <Pressable onPress={() => void finishOnboarding()}>
-            <Text style={[styles.skipText, { color: theme.primaryAccent }]}>
-              Skip / Demo
-            </Text>
-          </Pressable>
-        </View>
-
-        <ScrollView contentContainerStyle={styles.content}>
-          {step === 1 ? (
-            <View>
-              <View style={[styles.badge, { backgroundColor: theme.primaryLight }]}>
-                <Text style={[styles.badgeText, { color: theme.primaryAccent }]}>
-                  STEP 1 OF 3
-                </Text>
-              </View>
-              <Text style={[styles.title, { color: theme.text }]}>
-                Set up your Universal UPI QR
-              </Text>
-              <Text style={[styles.sub, { color: theme.textSecondary }]}>
-                Works with PhonePe, Google Pay, Paytm, BHIM, Amazon Pay, CRED & all bank UPI apps.
-              </Text>
-
-              <Pressable
-                onPress={() => setShowScanner(true)}
-                style={[styles.scanCta, { backgroundColor: theme.primaryLight }]}
-              >
-                <MaterialCommunityIcons
-                  name="qrcode-scan"
-                  size={20}
-                  color={theme.primaryAccent}
+      {showScanner ? (
+        <QrScannerView
+          active={showScanner}
+          onClose={() => setShowScanner(false)}
+          onScannedUpi={(result) => {
+            setVpa(result.vpa);
+            if (result.businessName) setShopName(result.businessName);
+            setMerchantCode(result.merchantCode || '');
+            setRawQrUri(result.rawQrUri);
+            setAllowedPackages(undefined);
+            setPinRequiredMsg(null);
+            showToast(`Scanned ${result.vpa}`, 'success');
+          }}
+        />
+      ) : (
+        <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
+          <View style={styles.topRow}>
+            <View style={styles.dots}>
+              {[1, 2, 3].map((idx) => (
+                <View
+                  key={idx}
+                  style={[
+                    styles.dot,
+                    { backgroundColor: theme.border },
+                    step === idx && { width: 22, backgroundColor: theme.primary },
+                  ]}
                 />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.scanCtaTitle, { color: theme.primaryAccent }]}>
-                    Scan Existing Shop QR Sticker
-                  </Text>
-                  <Text style={[styles.scanCtaSub, { color: theme.textSecondary }]}>
-                    Point camera at any PhonePe, GPay, or Paytm standee
+              ))}
+            </View>
+            {isSignedIn ? (
+              <Pressable onPress={() => void updateSettings({ hasCompletedOnboarding: true })}>
+                <Text style={[styles.skipText, { color: theme.primaryAccent }]}>
+                  Close
+                </Text>
+              </Pressable>
+            ) : (
+              <Text style={[styles.skipText, { color: theme.textMuted }]}>
+                Soundbox Pay
+              </Text>
+            )}
+          </View>
+
+          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            {step === 1 ? (
+              <View>
+                <View style={[styles.badge, { backgroundColor: theme.primaryLight }]}>
+                  <Text style={[styles.badgeText, { color: theme.primaryAccent }]}>
+                    {isSignedIn ? 'SWITCH OR UPDATE QR' : 'SIGN IN WITH YOUR SHOP QR'}
                   </Text>
                 </View>
-                <MaterialCommunityIcons
-                  name="chevron-right"
-                  size={20}
-                  color={theme.primaryAccent}
-                />
-              </Pressable>
-
-              <View
-                style={[
-                  styles.card,
-                  cardShadowStyle,
-                  { backgroundColor: theme.surface },
-                ]}
-              >
-                <Text style={[styles.label, { color: theme.textMuted }]}>
-                  Shop / Business Name
+                <Text style={[styles.title, { color: theme.text }]}>
+                  Connect your shop QR
                 </Text>
-                <TextInput
-                  value={shopName}
-                  onChangeText={setShopName}
-                  placeholder="e.g. Sri Lakshmi Store"
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    { backgroundColor: theme.background, color: theme.text },
-                  ]}
-                />
-
-                <Text
-                  style={[styles.label, { color: theme.textMuted, marginTop: 14 }]}
-                >
-                  Your UPI ID (VPA)
+                <Text style={[styles.sub, { color: theme.textSecondary }]}>
+                  Scan your PhonePe, Google Pay, Paytm, BharatPe, or Bank UPI QR — works on single or multiple phones in real time.
                 </Text>
-                <TextInput
-                  value={vpa}
-                  onChangeText={(val) => {
-                    setVpa(val);
-                    setRawQrUri(undefined);
-                    setAllowedPackages(undefined);
-                  }}
-                  autoCapitalize="none"
-                  placeholder="e.g. store@ybl / @okaxis / @paytm"
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    { backgroundColor: theme.background, color: theme.text },
-                  ]}
-                />
+
+                <View style={[styles.authTabRow, { backgroundColor: theme.surface }]}>
+                  <Pressable
+                    onPress={() => setAuthTab('qr')}
+                    style={[
+                      styles.authTabBtn,
+                      authTab === 'qr' && { backgroundColor: theme.primary },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.authTabText,
+                        { color: authTab === 'qr' ? '#FFFFFF' : theme.textSecondary },
+                      ]}
+                    >
+                      Sign In with QR
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setAuthTab('code')}
+                    style={[
+                      styles.authTabBtn,
+                      authTab === 'code' && { backgroundColor: theme.primary },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.authTabText,
+                        { color: authTab === 'code' ? '#FFFFFF' : theme.textSecondary },
+                      ]}
+                    >
+                      Join with Code
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {authTab === 'code' ? (
+                  <View
+                    style={[
+                      styles.card,
+                      cardShadowStyle,
+                      { backgroundColor: theme.surface },
+                    ]}
+                  >
+                    <Text style={[styles.label, { color: theme.textMuted }]}>
+                      6-Digit Pairing Code (From Owner Device)
+                    </Text>
+                    <TextInput
+                      value={pairingCodeInput}
+                      onChangeText={(t) =>
+                        setPairingCodeInput(t.replace(/\D/g, '').slice(0, 6))
+                      }
+                      keyboardType="number-pad"
+                      maxLength={6}
+                      placeholder="e.g. 482910"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        { backgroundColor: theme.background, color: theme.text },
+                      ]}
+                    />
+                    <Pressable
+                      disabled={submitting}
+                      onPress={() => void handleJoinByCode()}
+                      style={[
+                        styles.primaryBtn,
+                        { marginTop: 14, backgroundColor: theme.primary },
+                      ]}
+                    >
+                      {submitting ? (
+                        <ActivityIndicator color="#FFFFFF" />
+                      ) : (
+                        <Text style={styles.primaryBtnText}>Sign In as Counter Device</Text>
+                      )}
+                    </Pressable>
+                  </View>
+                ) : (
+                  <>
+                    <Pressable
+                      onPress={() => setShowScanner(true)}
+                      style={[styles.scanCta, { backgroundColor: theme.primaryLight }]}
+                    >
+                      <MaterialCommunityIcons
+                        name="qrcode-scan"
+                        size={20}
+                        color={theme.primaryAccent}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.scanCtaTitle, { color: theme.primaryAccent }]}>
+                          Scan Your Shop QR Sticker
+                        </Text>
+                        <Text style={[styles.scanCtaSub, { color: theme.textSecondary }]}>
+                          Point camera at PhonePe, GPay, Paytm, BharatPe or Bank QR
+                        </Text>
+                      </View>
+                      <MaterialCommunityIcons
+                        name="chevron-right"
+                        size={20}
+                        color={theme.primaryAccent}
+                      />
+                    </Pressable>
+
+                    <View
+                      style={[
+                        styles.card,
+                        cardShadowStyle,
+                        { backgroundColor: theme.surface },
+                      ]}
+                    >
+                      <Text style={[styles.label, { color: theme.textMuted }]}>
+                        Shop / Business Name
+                      </Text>
+                      <TextInput
+                        value={shopName}
+                        onChangeText={setShopName}
+                        placeholder="e.g. Your Shop Name"
+                        placeholderTextColor={theme.textMuted}
+                        style={[
+                          styles.input,
+                          { backgroundColor: theme.background, color: theme.text },
+                        ]}
+                      />
+
+                      <Text
+                        style={[styles.label, { color: theme.textMuted, marginTop: 14 }]}
+                      >
+                        Your UPI ID (VPA)
+                      </Text>
+                      <TextInput
+                        value={vpa}
+                        onChangeText={handleVpaTextChange}
+                        autoCapitalize="none"
+                        placeholder="e.g. yourname@ybl / @okaxis / @paytm"
+                        placeholderTextColor={theme.textMuted}
+                        style={[
+                          styles.input,
+                          { backgroundColor: theme.background, color: theme.text },
+                        ]}
+                      />
 
                 {vpa.includes('@') ? (
                   <View
@@ -407,14 +605,21 @@ export function OnboardingOverlay() {
                 </View>
               </View>
 
-              <Pressable
-                onPress={() => void handleNextFromStep1()}
-                style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
-              >
-                <Text style={styles.primaryBtnText}>Continue</Text>
-              </Pressable>
-            </View>
-          ) : null}
+                    <Pressable
+                      disabled={submitting}
+                      onPress={() => void handleSignInAndNext()}
+                      style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
+                    >
+                      {submitting ? (
+                        <ActivityIndicator color="#FFFFFF" />
+                      ) : (
+                        <Text style={styles.primaryBtnText}>Sign In & Continue</Text>
+                      )}
+                    </Pressable>
+                  </>
+                )}
+              </View>
+            ) : null}
 
           {step === 2 ? (
             <View>
@@ -596,19 +801,8 @@ export function OnboardingOverlay() {
             </View>
           ) : null}
         </ScrollView>
-
-        <QrScannerModal
-          visible={showScanner}
-          onClose={() => setShowScanner(false)}
-          onScannedUpi={(result) => {
-            setVpa(result.vpa);
-            if (result.businessName) setShopName(result.businessName);
-            setMerchantCode(result.merchantCode || '');
-            setRawQrUri(result.rawQrUri);
-            showToast(`Imported ${result.vpa}`, 'success');
-          }}
-        />
       </SafeAreaView>
+      )}
     </Modal>
   );
 }
@@ -814,5 +1008,22 @@ const styles = StyleSheet.create({
   providerChipText: {
     fontSize: 12,
     fontFamily: FontFamily.semiBold,
+  },
+  authTabRow: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    padding: 4,
+    marginBottom: 14,
+    gap: 4,
+  },
+  authTabBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 11,
+    alignItems: 'center',
+  },
+  authTabText: {
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
   },
 });

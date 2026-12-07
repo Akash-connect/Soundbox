@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
+  Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -29,6 +31,7 @@ type ActiveSheet = 'voice' | 'devices' | 'reliability' | 'developer' | null;
 
 export default function SettingsScreen() {
   const {
+    isSignedIn,
     theme,
     merchant,
     settings,
@@ -46,6 +49,7 @@ export default function SettingsScreen() {
     pendingSyncCount,
     updateSettings,
     saveMerchantProfile,
+    signOut,
     authenticateOwner,
     requestOwnerOtp,
     verifyOwnerOtp,
@@ -204,17 +208,55 @@ export default function SettingsScreen() {
           ]}
         >
           <Text style={[styles.profileAvatarText, { color: theme.primaryAccent }]}>
-            {merchant.businessName.slice(0, 2).toUpperCase()}
+            {(merchant.businessName || merchant.vpa || 'SB').slice(0, 2).toUpperCase()}
           </Text>
         </View>
         <View style={{ flex: 1 }}>
           <Text style={[styles.profileName, { color: theme.text }]} numberOfLines={1}>
-            {merchant.businessName}
+            {merchant.businessName || 'Not Signed In'}
           </Text>
           <Text style={[styles.profileMeta, { color: theme.textMuted }]} numberOfLines={1}>
-            {merchant.vpa} • {settings.deviceRole.toUpperCase()}
+            {merchant.vpa
+              ? `${merchant.vpa} • ${settings.deviceRole.toUpperCase()}`
+              : 'Tap Sign In to add your UPI QR'}
           </Text>
         </View>
+        {isSignedIn ? (
+          <Pressable
+            onPress={() => {
+              if (Platform.OS === 'web') {
+                void signOut().then(() => showToast('Signed out', 'info'));
+                return;
+              }
+              Alert.alert(
+                'Sign Out',
+                `Sign out of ${merchant.businessName || merchant.vpa}? Live payment voice alerts will pause until you sign in again.`,
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Sign Out',
+                    style: 'destructive',
+                    onPress: () => {
+                      void signOut().then(() => showToast('Signed out', 'info'));
+                    },
+                  },
+                ]
+              );
+            }}
+            style={[styles.signOutPill, { backgroundColor: theme.dangerLight }]}
+          >
+            <MaterialCommunityIcons name="logout" size={14} color={theme.danger} />
+            <Text style={[styles.signOutPillText, { color: theme.danger }]}>Sign Out</Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
+            style={[styles.signOutPill, { backgroundColor: theme.primaryLight }]}
+          >
+            <MaterialCommunityIcons name="login" size={14} color={theme.primaryAccent} />
+            <Text style={[styles.signOutPillText, { color: theme.primaryAccent }]}>Sign In</Text>
+          </Pressable>
+        )}
       </View>
 
       {/* Appearance Switcher */}
@@ -330,14 +372,57 @@ export default function SettingsScreen() {
         />
       </View>
 
-      <Pressable
-        onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
-        style={styles.wizardLink}
-      >
-        <Text style={[styles.wizardLinkText, { color: theme.primaryAccent }]}>
-          Re-run Setup Wizard
-        </Text>
-      </Pressable>
+      {isSignedIn ? (
+        <View style={styles.authFooterRow}>
+          <Pressable
+            onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
+            style={styles.wizardLink}
+          >
+            <Text style={[styles.wizardLinkText, { color: theme.primaryAccent }]}>
+              Switch QR / Voice & Permissions Setup
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              if (Platform.OS === 'web') {
+                void signOut().then(() => showToast('Signed out', 'info'));
+                return;
+              }
+              Alert.alert(
+                'Sign Out',
+                `Sign out of ${merchant.businessName || merchant.vpa}?`,
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Sign Out',
+                    style: 'destructive',
+                    onPress: () => {
+                      void signOut().then(() => showToast('Signed out', 'info'));
+                    },
+                  },
+                ]
+              );
+            }}
+            style={[styles.signOutFullBtn, { backgroundColor: theme.dangerLight }]}
+          >
+            <MaterialCommunityIcons name="logout" size={17} color={theme.danger} />
+            <Text style={[styles.signOutFullText, { color: theme.danger }]}>
+              Sign Out
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Pressable
+          onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
+          style={[styles.signOutFullBtn, { backgroundColor: theme.primary, marginTop: 14 }]}
+        >
+          <MaterialCommunityIcons name="login" size={17} color="#FFFFFF" />
+          <Text style={[styles.signOutFullText, { color: '#FFFFFF' }]}>
+            Sign In with Your Shop QR
+          </Text>
+        </Pressable>
+      )}
 
       {/* 1. Voice & Language Sheet */}
       <Modal
@@ -394,8 +479,8 @@ export default function SettingsScreen() {
 
               <ToggleRow
                 theme={theme}
-                label="Always Keep Volume at 100%"
-                sub="Auto-maximizes media volume when opening app & before every alert"
+                label="Boost Soundbox Pay App Volume"
+                sub="Amplifies only Soundbox Pay chime & voice (+12 dB) without raising system volume"
                 value={settings.autoMaxVolume}
                 onValueChange={(v) => updateSettings({ autoMaxVolume: v })}
               />
@@ -1675,5 +1760,34 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.regular,
     lineHeight: 15,
     marginTop: 8,
+  },
+  signOutPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  signOutPillText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  authFooterRow: {
+    marginTop: 6,
+    gap: 6,
+  },
+  signOutFullBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 16,
+    marginTop: 6,
+  },
+  signOutFullText: {
+    fontSize: 14,
+    fontFamily: FontFamily.bold,
   },
 });

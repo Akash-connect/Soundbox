@@ -154,8 +154,6 @@ export class PostgresSoundboxStore {
         UNIQUE (merchant_id, token)
       );
     `);
-
-    await this.getOrCreateMerchant(DEFAULT_MERCHANT_ID);
   }
 
   async getOrCreateMerchant(merchantId = DEFAULT_MERCHANT_ID) {
@@ -168,12 +166,11 @@ export class PostgresSoundboxStore {
       return mapMerchantRow(existing.rows[0]);
     }
 
-    const pairingCode = id === DEFAULT_MERCHANT_ID ? '482910' : generatePairingCode();
+    const pairingCode = generatePairingCode();
     const expiresAt = new Date(Date.now() + PAIRING_TTL_MS);
-    const businessName =
-      id === DEFAULT_MERCHANT_ID ? 'Sri Lakshmi General Store' : 'My Soundbox Store';
-    const vpa = id === DEFAULT_MERCHANT_ID ? 'lakshmistore@ybl' : `${id}@ybl`;
-    const language = id === DEFAULT_MERCHANT_ID ? 'hi-IN' : 'en-IN';
+    const businessName = 'My Soundbox Store';
+    const vpa = `${id}@upi`;
+    const language = 'en-IN';
 
     const inserted = await this.pool.query(
       `INSERT INTO merchants (

@@ -30,11 +30,12 @@ import {
   inferQrProviderFromVpa,
   parseUpiQrUri,
 } from '@/src/utils/upiParser';
-import { QrPinRequiredError, normalizeBaseUrl } from '@/src/services/soundboxApi';
+import { QrPinRequiredError } from '@/src/services/soundboxApi';
 import { QrScannerModal } from '@/src/components/QrScannerModal';
 
 export default function QrStandeeScreen() {
   const {
+    isSignedIn,
     theme,
     merchant,
     settings,
@@ -43,12 +44,13 @@ export default function QrStandeeScreen() {
     socketState,
     latestArrival,
     saveMerchantProfile,
+    signInWithQr,
     showToast,
   } = useSoundbox();
   const standeeRef = useRef<React.ComponentRef<typeof ViewShot> | null>(null);
   const prevBrightnessRef = useRef<number | null>(null);
+  const resumeEditAfterScanRef = useRef(false);
 
-  const [qrMode, setQrMode] = useState<'upi' | 'gateway'>('upi');
   const [fixedAmount, setFixedAmount] = useState('');
   const [showAmountModal, setShowAmountModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -85,10 +87,7 @@ export default function QrStandeeScreen() {
   const parsedAmount = Number(fixedAmount);
 
   const qrValue = useMemo(() => {
-    if (qrMode === 'gateway') {
-      const base = normalizeBaseUrl(settings.backendUrl);
-      return `${base}/pay/${encodeURIComponent(merchant.merchantId)}`;
-    }
+    if (!merchant.vpa || !merchant.vpa.includes('@')) return '';
     return buildUpiQrUri({
       vpa: merchant.vpa,
       businessName: merchant.businessName,
@@ -99,7 +98,7 @@ export default function QrStandeeScreen() {
           ? parsedAmount
           : undefined,
     });
-  }, [qrMode, settings.backendUrl, merchant, parsedAmount]);
+  }, [merchant, parsedAmount]);
 
   const openDeskKioskMode = async () => {
     setShowFullscreen(true);
@@ -126,12 +125,10 @@ export default function QrStandeeScreen() {
   };
 
   const handleCopy = async () => {
-    await Clipboard.setStringAsync(qrMode === 'upi' ? merchant.vpa : qrValue);
+    if (!merchant.vpa) return;
+    await Clipboard.setStringAsync(merchant.vpa);
     void Haptics.selectionAsync().catch(() => {});
-    showToast(
-      qrMode === 'upi' ? `Copied UPI ID: ${merchant.vpa}` : 'Copied Checkout URL',
-      'success'
-    );
+    showToast(`Copied UPI ID: ${merchant.vpa}`, 'success');
   };
 
   const handleSharePoster = async () => {
@@ -180,10 +177,12 @@ export default function QrStandeeScreen() {
   };
 
   const handleSaveProfile = async () => {
-    if (!draftName.trim() || !draftVpa.includes('@')) {
-      showToast('Enter a valid shop name and UPI ID', 'error');
+    const cleanVpa = draftVpa.trim();
+    if (!cleanVpa.includes('@')) {
+      showToast('Enter a valid UPI ID (e.g. store@ybl)', 'error');
       return;
     }
+    const cleanName = draftName.trim() || cleanVpa.split('@')[0] || 'My Shop';
     const cleanPin = draftOwnerPin.trim();
     if (cleanPin.length > 0 && cleanPin.length < 4) {
       showToast('Owner PIN must be at least 4 digits', 'error');
@@ -192,9 +191,9 @@ export default function QrStandeeScreen() {
     try {
       setPinRequiredMsg(null);
       await saveMerchantProfile({
-        businessName: draftName.trim(),
-        vpa: draftVpa.trim(),
-        merchantCode: draftMc.trim(),
+        businessName: cleanName,
+        vpa: cleanVpa,
+        merchantCode: draftMc.trim() || '5411',
         rawQrUri: draftRawQrUri,
         linkedAccountLast4: draftLast4.replace(/\D/g, '').slice(-4),
         qrAllowedPackages: draftAllowedPackages,
@@ -202,18 +201,18 @@ export default function QrStandeeScreen() {
       });
       setDraftOwnerPin('');
       setShowEditModal(false);
-      showToast('Shop QR updated & synced across devices', 'success');
+      showToast(`QR saved & active: ${cleanVpa}`, 'success');
     } catch (err) {
       if (err instanceof QrPinRequiredError) {
         setPinRequiredMsg(
           err.businessName
-            ? `"${draftVpa.trim()}" (${err.businessName}) is locked by an Owner PIN. Enter the PIN below to sync live payments.`
+            ? `"${cleanVpa}" (${err.businessName}) is locked by an Owner PIN. Enter the PIN below to sync live payments.`
             : err.message
         );
         showToast('Enter Owner PIN to link this QR', 'info');
       } else {
         setShowEditModal(false);
-        showToast('Saved locally (offline)', 'info');
+        showToast('Saved QR locally', 'info');
       }
     }
   };
@@ -223,31 +222,29 @@ export default function QrStandeeScreen() {
       style={[styles.container, { backgroundColor: theme.background }]}
       contentContainerStyle={styles.content}
     >
-      {/* Subtle Mode & Edit Row */}
+      {/* Direct Scan & Edit Row */}
       <View style={styles.topActionsRow}>
         <Pressable
-          onPress={() => setQrMode((m) => (m === 'upi' ? 'gateway' : 'upi'))}
-          style={[styles.modePill, { backgroundColor: theme.surface }]}
+          onPress={() => {
+            resumeEditAfterScanRef.current = false;
+            setShowScanner(true);
+          }}
+          style={[styles.modePill, { backgroundColor: theme.primaryLight }]}
         >
           <MaterialCommunityIcons
-            name={qrMode === 'upi' ? 'qrcode' : 'web'}
-            size={14}
+            name="qrcode-scan"
+            size={15}
             color={theme.primaryAccent}
           />
           <Text style={[styles.modePillText, { color: theme.primaryAccent }]}>
-            {qrMode === 'upi' ? 'Universal UPI QR' : 'Cloud Demo QR'}
+            Scan New QR
           </Text>
-          <MaterialCommunityIcons
-            name="swap-horizontal"
-            size={14}
-            color={theme.textMuted}
-          />
         </Pressable>
 
         <Pressable
           onPress={() => {
-            setDraftName(merchant.businessName);
-            setDraftVpa(merchant.vpa);
+            setDraftName(merchant.businessName || '');
+            setDraftVpa(merchant.vpa || '');
             setDraftMc(merchant.merchantCode || '');
             setDraftRawQrUri(merchant.rawQrUri);
             setDraftLast4(merchant.linkedAccountLast4 || '');
@@ -264,11 +261,39 @@ export default function QrStandeeScreen() {
             color={theme.textSecondary}
           />
           <Text style={[styles.editPillText, { color: theme.textSecondary }]}>
-            Edit / Scan
+            Edit / Paste UPI
           </Text>
         </Pressable>
       </View>
 
+      {!isSignedIn || !qrValue ? (
+        <View
+          style={[
+            styles.standeeCard,
+            cardShadowStyle,
+            { backgroundColor: theme.surface, padding: 28, alignItems: 'center' },
+          ]}
+        >
+          <MaterialCommunityIcons name="qrcode-plus" size={56} color={theme.primaryAccent} />
+          <Text style={[styles.isolationTitle, { color: theme.text, marginTop: 14, fontSize: 17 }]}>
+            No Shop QR Added Yet
+          </Text>
+          <Text style={[styles.isolationSub, { color: theme.textMuted, textAlign: 'center', marginTop: 6 }]}>
+            Scan your existing PhonePe, GPay, Paytm, BharatPe or Bank QR sticker or enter your UPI ID manually.
+          </Text>
+          <Pressable
+            onPress={() => {
+              resumeEditAfterScanRef.current = false;
+              setShowScanner(true);
+            }}
+            style={[styles.primaryBtn, { backgroundColor: theme.primary, marginTop: 18, paddingHorizontal: 22 }]}
+          >
+            <MaterialCommunityIcons name="qrcode-scan" size={18} color="#FFF" />
+            <Text style={styles.primaryBtnText}>Scan Shop QR</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <>
       {/* Printable Universal Counter Standee */}
       <ViewShot ref={standeeRef} options={{ format: 'png', quality: 1 }}>
         <View
@@ -284,8 +309,8 @@ export default function QrStandeeScreen() {
             <Text style={styles.standeeKicker}>
               UNIVERSAL UPI • ACCEPTED HERE
             </Text>
-            <Text style={styles.standeeShop}>{merchant.businessName}</Text>
-            {parsedAmount > 0 && qrMode === 'upi' ? (
+            <Text style={styles.standeeShop}>{merchant.businessName || 'My Shop'}</Text>
+            {parsedAmount > 0 ? (
               <View style={styles.amountBadge}>
                 <Text style={styles.amountBadgeText}>
                   Requesting ₹{parsedAmount.toFixed(2)}
@@ -316,7 +341,7 @@ export default function QrStandeeScreen() {
               style={[styles.vpaValue, { color: theme.primaryAccent }]}
               numberOfLines={1}
             >
-              {qrMode === 'upi' ? merchant.vpa : qrValue}
+              {merchant.vpa}
             </Text>
             <MaterialCommunityIcons
               name="content-copy"
@@ -356,23 +381,23 @@ export default function QrStandeeScreen() {
         </Pressable>
       </View>
 
-      {qrMode === 'upi' ? (
-        <Pressable
-          onPress={() => setShowAmountModal(true)}
-          style={styles.ghostBtn}
-        >
-          <MaterialCommunityIcons
-            name="currency-inr"
-            size={16}
-            color={theme.textSecondary}
-          />
-          <Text style={[styles.ghostBtnText, { color: theme.textSecondary }]}>
-            {parsedAmount > 0
-              ? `Fixed Amount: ₹${parsedAmount} (Tap to change)`
-              : 'Set Fixed Payment Amount'}
-          </Text>
-        </Pressable>
-      ) : null}
+      <Pressable
+        onPress={() => setShowAmountModal(true)}
+        style={styles.ghostBtn}
+      >
+        <MaterialCommunityIcons
+          name="currency-inr"
+          size={16}
+          color={theme.textSecondary}
+        />
+        <Text style={[styles.ghostBtnText, { color: theme.textSecondary }]}>
+          {parsedAmount > 0
+            ? `Fixed Amount: ₹${parsedAmount} (Tap to change)`
+            : 'Set Fixed Payment Amount'}
+        </Text>
+      </Pressable>
+      </>
+      )}
 
       <View
         style={[
@@ -556,7 +581,11 @@ export default function QrStandeeScreen() {
               </Text>
 
               <Pressable
-                onPress={() => setShowScanner(true)}
+                onPress={() => {
+                  resumeEditAfterScanRef.current = true;
+                  setShowEditModal(false);
+                  setTimeout(() => setShowScanner(true), 120);
+                }}
                 style={[styles.scanCta, { backgroundColor: theme.primaryLight }]}
               >
                 <MaterialCommunityIcons
@@ -791,13 +820,53 @@ export default function QrStandeeScreen() {
 
       <QrScannerModal
         visible={showScanner}
-        onClose={() => setShowScanner(false)}
-        onScannedUpi={(result) => {
+        onClose={() => {
+          setShowScanner(false);
+          if (resumeEditAfterScanRef.current) {
+            resumeEditAfterScanRef.current = false;
+            setTimeout(() => setShowEditModal(true), 120);
+          }
+        }}
+        onScannedUpi={async (result) => {
           setDraftVpa(result.vpa);
-          if (result.businessName) setDraftName(result.businessName);
-          setDraftMc(result.merchantCode || '');
+          if (result.businessName) {
+            setDraftName(result.businessName);
+          } else if (!draftName.trim() || !merchant.businessName) {
+            setDraftName(result.vpa.split('@')[0] || 'My Shop');
+          }
+          setDraftMc(result.merchantCode || '5411');
           setDraftRawQrUri(result.rawQrUri);
           setDraftAllowedPackages(undefined);
+
+          if (!resumeEditAfterScanRef.current) {
+            try {
+              await signInWithQr({
+                businessName:
+                  result.businessName ||
+                  merchant.businessName ||
+                  result.vpa.split('@')[0] ||
+                  'My Shop',
+                vpa: result.vpa,
+                merchantCode: result.merchantCode || '5411',
+                rawQrUri: result.rawQrUri,
+                linkedAccountLast4: merchant.linkedAccountLast4,
+              });
+              showToast(`Active QR updated: ${result.vpa}`, 'success');
+              return;
+            } catch (err) {
+              if (err instanceof QrPinRequiredError) {
+                setPinRequiredMsg(
+                  err.businessName
+                    ? `"${result.vpa}" (${err.businessName}) is locked by an Owner PIN. Enter the PIN below to sync live payments.`
+                    : err.message
+                );
+                setDraftOwnerPin('');
+                setTimeout(() => setShowEditModal(true), 140);
+                showToast('Enter Owner PIN to link this QR', 'info');
+                return;
+              }
+            }
+          }
           showToast(`Imported ${result.vpa}`, 'success');
         }}
       />

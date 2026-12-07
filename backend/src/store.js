@@ -31,21 +31,7 @@ function escapeCsvCell(val) {
 
 function createInitialData() {
   return {
-    merchants: {
-      [DEFAULT_MERCHANT_ID]: {
-        merchantId: DEFAULT_MERCHANT_ID,
-        businessName: 'Sri Lakshmi General Store',
-        vpa: 'lakshmistore@ybl',
-        merchantCode: '5411',
-        language: 'hi-IN',
-        pairingCode: '482910',
-        pairingCodeExpiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
-        ownerPinHash: null,
-        ownerPhone: null,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-    },
+    merchants: {},
     transactions: [],
     devices: {},
     pushTokens: {},
@@ -119,7 +105,7 @@ export class SoundboxStore {
       this.data.merchants[id] = {
         merchantId: id,
         businessName: 'My Soundbox Store',
-        vpa: `${id}@ybl`,
+        vpa: `${id}@upi`,
         merchantCode: '5411',
         language: 'en-IN',
         pairingCode: generatePairingCode(),

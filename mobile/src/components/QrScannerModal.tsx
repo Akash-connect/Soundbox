@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -14,28 +14,36 @@ import { parseUpiQrUri } from '../utils/upiParser';
 import { useSoundbox } from '../context/SoundboxContext';
 import { FontFamily } from '../constants/theme';
 
-interface QrScannerModalProps {
-  visible: boolean;
-  onClose: () => void;
-  onScannedUpi: (result: {
-    vpa: string;
-    businessName?: string;
-    merchantCode?: string;
-    rawQrUri?: string;
-  }) => void;
+export interface ScannedUpiResult {
+  vpa: string;
+  businessName?: string;
+  merchantCode?: string;
+  rawQrUri?: string;
 }
 
-export function QrScannerModal({
-  visible,
+interface QrScannerViewProps {
+  active?: boolean;
+  onClose: () => void;
+  onScannedUpi: (result: ScannedUpiResult) => void;
+}
+
+export function QrScannerView({
+  active = true,
   onClose,
   onScannedUpi,
-}: QrScannerModalProps) {
+}: QrScannerViewProps) {
   const { theme, showToast } = useSoundbox();
   const [permission, requestPermission] = useCameraPermissions();
   const [locked, setLocked] = useState(false);
 
+  useEffect(() => {
+    if (active) {
+      setLocked(false);
+    }
+  }, [active]);
+
   const handleBarcodeScanned = ({ data }: { data: string }) => {
-    if (locked) return;
+    if (locked || !active) return;
     const parsed = parseUpiQrUri(data);
     if (!parsed) {
       setLocked(true);
@@ -53,69 +61,87 @@ export function QrScannerModal({
   };
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <View style={styles.container}>
-        <View style={styles.header}>
-          <Text style={styles.title}>Scan Existing Shop QR</Text>
+    <View style={styles.container}>
+      <View style={styles.header}>
+        <Text style={styles.title}>Scan Existing Shop QR</Text>
+        <Pressable
+          onPress={onClose}
+          accessibilityLabel="Close QR scanner"
+          accessibilityRole="button"
+          style={styles.closeBtn}
+        >
+          <MaterialCommunityIcons name="close" size={22} color="#FFFFFF" />
+        </Pressable>
+      </View>
+
+      {Platform.OS === 'web' ? (
+        <View style={styles.permissionBox}>
+          <MaterialCommunityIcons name="camera-off" size={44} color="#94A3B8" />
+          <Text style={styles.permTitle}>Camera Scanner on Mobile Only</Text>
+          <Text style={styles.permSub}>
+            Paste your upi://pay link or UPI ID directly, or scan on Android/iOS.
+          </Text>
+        </View>
+      ) : !permission ? (
+        <View style={styles.permissionBox} />
+      ) : !permission.granted ? (
+        <View style={styles.permissionBox}>
+          <MaterialCommunityIcons
+            name="qrcode-scan"
+            size={48}
+            color={theme.primaryAccent}
+          />
+          <Text style={styles.permTitle}>Camera Permission Needed</Text>
+          <Text style={styles.permSub}>
+            Point your camera at any PhonePe, GPay, Paytm, BharatPe, or Bank UPI QR sticker to import it automatically.
+          </Text>
           <Pressable
-            onPress={onClose}
-            accessibilityLabel="Close QR scanner"
-            accessibilityRole="button"
-            style={styles.closeBtn}
+            onPress={() => void requestPermission()}
+            style={[styles.permBtn, { backgroundColor: theme.primary }]}
           >
-            <MaterialCommunityIcons name="close" size={22} color="#FFFFFF" />
+            <Text style={styles.permBtnText}>Allow Camera</Text>
           </Pressable>
         </View>
-
-        {Platform.OS === 'web' ? (
-          <View style={styles.permissionBox}>
-            <MaterialCommunityIcons name="camera-off" size={44} color="#94A3B8" />
-            <Text style={styles.permTitle}>Camera Scanner on Mobile Only</Text>
-            <Text style={styles.permSub}>
-              Paste your upi://pay link directly or run on Android/iOS to scan your shop QR sticker.
-            </Text>
-          </View>
-        ) : !permission ? (
-          <View style={styles.permissionBox} />
-        ) : !permission.granted ? (
-          <View style={styles.permissionBox}>
-            <MaterialCommunityIcons
-              name="qrcode-scan"
-              size={48}
-              color={theme.primaryAccent}
-            />
-            <Text style={styles.permTitle}>Camera Permission Needed</Text>
-            <Text style={styles.permSub}>
-              Point your camera at your existing PhonePe, GPay, Paytm, or Bank UPI QR sticker to import it automatically.
-            </Text>
-            <Pressable
-              onPress={() => void requestPermission()}
-              style={[styles.permBtn, { backgroundColor: theme.primary }]}
-            >
-              <Text style={styles.permBtnText}>Allow Camera</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <View style={styles.cameraWrap}>
+      ) : (
+        <View style={styles.cameraWrap}>
+          {active ? (
             <CameraView
               style={StyleSheet.absoluteFill}
               facing="back"
               barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
               onBarcodeScanned={handleBarcodeScanned}
             />
-            <View style={styles.reticleOverlay}>
-              <View style={styles.reticleFrame} />
-              <Text style={styles.scanHint}>
-                Align any PhonePe, GPay, Paytm, or Bank UPI QR inside the frame
-              </Text>
-            </View>
+          ) : null}
+          <View style={styles.reticleOverlay}>
+            <View style={styles.reticleFrame} />
+            <Text style={styles.scanHint}>
+              Align any PhonePe, GPay, Paytm, BharatPe, or Bank UPI QR inside the frame
+            </Text>
           </View>
-        )}
-      </View>
+        </View>
+      )}
+    </View>
+  );
+}
+
+interface QrScannerModalProps {
+  visible: boolean;
+  onClose: () => void;
+  onScannedUpi: (result: ScannedUpiResult) => void;
+}
+
+export function QrScannerModal({
+  visible,
+  onClose,
+  onScannedUpi,
+}: QrScannerModalProps) {
+  return (
+    <Modal
+      visible={visible}
+      animationType="slide"
+      onRequestClose={onClose}
+    >
+      <QrScannerView active={visible} onClose={onClose} onScannedUpi={onScannedUpi} />
     </Modal>
   );
 }

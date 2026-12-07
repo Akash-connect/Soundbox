@@ -15,6 +15,7 @@ export const BACKGROUND_NOTIFICATION_TASK = 'SOUNDBOX_FCM_BACKGROUND_TASK';
 
 const STORAGE_SETTINGS_KEY = 'soundbox.settings.v1';
 const STORAGE_TRANSACTIONS_KEY = 'soundbox.transactions.v1';
+const STORAGE_MERCHANT_KEY = 'soundbox.merchant.v1';
 
 export function extractPaymentFromRemoteData(
   rawData: Record<string, unknown> | null | undefined
@@ -30,7 +31,7 @@ export function extractPaymentFromRemoteData(
   const utr = String(sourceObj.utr || `FCM${Date.now().toString().slice(-9)}`);
   return {
     id: String(sourceObj.id || `fcm_${utr}`),
-    merchantId: String(sourceObj.merchantId || 'demo-merchant'),
+    merchantId: String(sourceObj.merchantId || ''),
     amount,
     currency: String(sourceObj.currency || 'INR'),
     payerName: String(sourceObj.payerName || 'Customer'),
@@ -58,10 +59,19 @@ if (Platform.OS !== 'web') {
       }
 
       try {
-        const [sRaw, tRaw] = await Promise.all([
+        const [sRaw, tRaw, mRaw] = await Promise.all([
           AsyncStorage.getItem(STORAGE_SETTINGS_KEY),
           AsyncStorage.getItem(STORAGE_TRANSACTIONS_KEY),
+          AsyncStorage.getItem(STORAGE_MERCHANT_KEY),
         ]);
+
+        const storedMerchant = mRaw ? JSON.parse(mRaw) : null;
+        if (!storedMerchant?.merchantId || !storedMerchant?.vpa) {
+          return Notifications.BackgroundNotificationTaskResult.NoData;
+        }
+        if (tx.merchantId && storedMerchant.merchantId !== tx.merchantId) {
+          return Notifications.BackgroundNotificationTaskResult.NoData;
+        }
 
         const existingTx: PaymentTransaction[] = tRaw ? JSON.parse(tRaw) : [];
         const isDuplicate = existingTx.some(

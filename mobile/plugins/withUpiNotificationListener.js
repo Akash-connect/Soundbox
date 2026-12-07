@@ -517,6 +517,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -526,10 +527,13 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 
 object SoundboxAudioPlayer {
+    private const val APP_GAIN_MILLIBELS = 1200
+
     data class VolumeStatus(
         val percent: Int,
         val current: Int,
@@ -563,11 +567,15 @@ object SoundboxAudioPlayer {
     private var activeFocusRequest: Any? = null
     private var watchdogRunnable: Runnable? = null
     private var initWaitRunnable: Runnable? = null
+    private var synthTimeoutRunnable: Runnable? = null
     private var volumeObserver: ContentObserver? = null
     private var volumeCheckRunnable: Runnable? = null
 
-    @Volatile
-    private var lastAutoVolumeAdjustAt: Long = 0L
+    private var pendingSynthUtteranceId: String? = null
+    private var pendingSynthFile: File? = null
+    private var ttsMediaPlayer: MediaPlayer? = null
+    private var ttsEnhancer: LoudnessEnhancer? = null
+    private var activeSynthFileForPlayer: File? = null
 
     fun getMediaVolumePercent(context: Context): Int {
         return try {
@@ -580,6 +588,10 @@ object SoundboxAudioPlayer {
         }
     }
 
+    /**
+     * Never changes system volume automatically. When force=true (manual UI tap),
+     * raises system STREAM_MUSIC once on explicit user request; otherwise passively reads status.
+     */
     fun ensureFullMediaVolume(
         context: Context,
         respectAutoToggle: Boolean = true
@@ -594,16 +606,12 @@ object SoundboxAudioPlayer {
             if (isFixed) {
                 return VolumeStatus(100, max, max, isFixed = true, dndBlocked = false)
             }
-            if (respectAutoToggle && !UpiNotificationModule.isAutoMaxVolumeEnabled(ctx)) {
-                return VolumeStatus((before * 100) / max, before, max, isFixed = false, dndBlocked = false)
-            }
-            if (am.mode != AudioManager.MODE_NORMAL) {
+            if (respectAutoToggle || am.mode != AudioManager.MODE_NORMAL) {
                 return VolumeStatus((before * 100) / max, before, max, isFixed = false, dndBlocked = false)
             }
 
             var dndBlocked = false
             if (before < max) {
-                lastAutoVolumeAdjustAt = System.currentTimeMillis()
                 try {
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
                 } catch (_: SecurityException) {
@@ -617,6 +625,9 @@ object SoundboxAudioPlayer {
         }
     }
 
+    /**
+     * Passively observes system volume changes to update the app UI without ever mutating system volume.
+     */
     fun registerVolumeGuard(context: Context) {
         val ctx = context.applicationContext
         synchronized(lock) {
@@ -624,21 +635,12 @@ object SoundboxAudioPlayer {
             val observer = object : ContentObserver(mainHandler) {
                 override fun onChange(selfChange: Boolean, uri: Uri?) {
                     super.onChange(selfChange, uri)
-                    if (!UpiNotificationModule.isSoundboxActive(ctx)) return
-                    if (!UpiNotificationModule.isAutoMaxVolumeEnabled(ctx)) {
-                        UpiNotificationModule.emitVolumeChanged(getMediaVolumePercent(ctx))
-                        return
-                    }
-                    val now = System.currentTimeMillis()
-                    if (now - lastAutoVolumeAdjustAt < 800L) return
-
                     volumeCheckRunnable?.let { mainHandler.removeCallbacks(it) }
                     val check = Runnable {
-                        val result = ensureFullMediaVolume(ctx, respectAutoToggle = true)
-                        UpiNotificationModule.emitVolumeChanged(result.percent)
+                        UpiNotificationModule.emitVolumeChanged(getMediaVolumePercent(ctx))
                     }
                     volumeCheckRunnable = check
-                    mainHandler.postDelayed(check, 180L)
+                    mainHandler.postDelayed(check, 150L)
                 }
             }
             try {
@@ -664,6 +666,25 @@ object SoundboxAudioPlayer {
             }
             volumeObserver = null
         }
+    }
+
+    private fun attachAppLoudnessBoost(ctx: Context, audioSessionId: Int): LoudnessEnhancer? {
+        if (!UpiNotificationModule.isAutoMaxVolumeEnabled(ctx)) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT || audioSessionId <= 0) return null
+        return try {
+            LoudnessEnhancer(audioSessionId).apply {
+                setTargetGain(APP_GAIN_MILLIBELS)
+                enabled = true
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun releaseEnhancer(enhancer: LoudnessEnhancer?) {
+        if (enhancer == null) return
+        try { enhancer.enabled = false } catch (_: Exception) {}
+        try { enhancer.release() } catch (_: Exception) {}
     }
 
     fun speak(
@@ -699,7 +720,6 @@ object SoundboxAudioPlayer {
     fun playChimeOnly(context: Context) {
         val ctx = context.applicationContext
         mainHandler.post {
-            ensureFullMediaVolume(ctx, respectAutoToggle = true)
             acquireWakeLock(ctx)
             requestFocus(ctx)
             playChimeInternal(ctx) {}
@@ -714,11 +734,26 @@ object SoundboxAudioPlayer {
             isBusy = false
             cancelWatchdog()
             cancelInitWait()
+            cancelSynthTimeout()
+            pendingSynthUtteranceId = null
+            try { pendingSynthFile?.delete() } catch (_: Exception) {}
+            pendingSynthFile = null
+            releaseTtsPlayerLocked()
             try {
                 tts?.stop()
             } catch (_: Exception) {}
             releaseAudioFocusAndWakeLock()
         }
+    }
+
+    private fun releaseTtsPlayerLocked() {
+        releaseEnhancer(ttsEnhancer)
+        ttsEnhancer = null
+        try { ttsMediaPlayer?.stop() } catch (_: Exception) {}
+        try { ttsMediaPlayer?.release() } catch (_: Exception) {}
+        ttsMediaPlayer = null
+        try { activeSynthFileForPlayer?.delete() } catch (_: Exception) {}
+        activeSynthFileForPlayer = null
     }
 
     private fun ensureTtsInitializedOnMain(ctx: Context) {
@@ -741,17 +776,46 @@ object SoundboxAudioPlayer {
                         )
                         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) {}
+
                             override fun onDone(utteranceId: String?) {
-                                finishCurrentTask()
+                                val synthFile: File?
+                                synchronized(lock) {
+                                    if (utteranceId != null && utteranceId == pendingSynthUtteranceId) {
+                                        synthFile = pendingSynthFile
+                                        pendingSynthUtteranceId = null
+                                        pendingSynthFile = null
+                                        cancelSynthTimeout()
+                                    } else {
+                                        synthFile = null
+                                    }
+                                }
+                                if (synthFile != null) {
+                                    mainHandler.post { playSynthesizedFileOnMain(synthFile) }
+                                } else {
+                                    finishCurrentTask()
+                                }
                             }
+
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
-                                handleUtteranceError()
+                                handleTtsProgressError(utteranceId)
                             }
+
                             override fun onError(utteranceId: String?, errorCode: Int) {
-                                handleUtteranceError()
+                                handleTtsProgressError(utteranceId)
                             }
+
                             override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                val wasSynth: Boolean
+                                synchronized(lock) {
+                                    wasSynth = utteranceId != null && utteranceId == pendingSynthUtteranceId
+                                    if (wasSynth) {
+                                        cancelSynthTimeout()
+                                        pendingSynthUtteranceId = null
+                                        try { pendingSynthFile?.delete() } catch (_: Exception) {}
+                                        pendingSynthFile = null
+                                    }
+                                }
                                 finishCurrentTask()
                             }
                         })
@@ -785,6 +849,24 @@ object SoundboxAudioPlayer {
                 ttsInitializing = false
                 ttsReady = false
             }
+        }
+    }
+
+    private fun handleTtsProgressError(utteranceId: String?) {
+        val wasSynth: Boolean
+        synchronized(lock) {
+            wasSynth = utteranceId != null && utteranceId == pendingSynthUtteranceId
+            if (wasSynth) {
+                cancelSynthTimeout()
+                pendingSynthUtteranceId = null
+                try { pendingSynthFile?.delete() } catch (_: Exception) {}
+                pendingSynthFile = null
+            }
+        }
+        if (wasSynth) {
+            mainHandler.post { dispatchDirectFallbackOnMain() }
+        } else {
+            handleUtteranceError()
         }
     }
 
@@ -831,12 +913,10 @@ object SoundboxAudioPlayer {
         }
 
         if (task.playChime) {
-            ensureFullMediaVolume(ctx, respectAutoToggle = true)
             playChimeInternal(ctx) {
                 speakTaskText(ctx, task)
             }
         } else {
-            ensureFullMediaVolume(ctx, respectAutoToggle = true)
             speakTaskText(ctx, task)
         }
     }
@@ -844,14 +924,19 @@ object SoundboxAudioPlayer {
     private fun playChimeInternal(ctx: Context, onFinished: () -> Unit) {
         var finished = false
         var activePlayer: MediaPlayer? = null
+        var activeEnhancer: LoudnessEnhancer? = null
         val completeOnce: () -> Unit = {
             if (!finished) {
                 finished = true
+                releaseEnhancer(activeEnhancer)
+                activeEnhancer = null
                 onFinished()
             }
         }
 
         val fallbackTimer = Runnable {
+            releaseEnhancer(activeEnhancer)
+            activeEnhancer = null
             try { activePlayer?.release() } catch (_: Exception) {}
             activePlayer = null
             completeOnce()
@@ -875,6 +960,7 @@ object SoundboxAudioPlayer {
                     .build()
             )
             player.setVolume(1.0f, 1.0f)
+            activeEnhancer = attachAppLoudnessBoost(ctx, player.audioSessionId)
             val afd = ctx.resources.openRawResourceFd(resId)
             try {
                 player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
@@ -883,12 +969,16 @@ object SoundboxAudioPlayer {
             }
             player.setOnCompletionListener { mp ->
                 mainHandler.removeCallbacks(fallbackTimer)
+                releaseEnhancer(activeEnhancer)
+                activeEnhancer = null
                 try { mp.release() } catch (_: Exception) {}
                 activePlayer = null
                 completeOnce()
             }
             player.setOnErrorListener { mp, _, _ ->
                 mainHandler.removeCallbacks(fallbackTimer)
+                releaseEnhancer(activeEnhancer)
+                activeEnhancer = null
                 try { mp.release() } catch (_: Exception) {}
                 activePlayer = null
                 completeOnce()
@@ -898,6 +988,8 @@ object SoundboxAudioPlayer {
             player.start()
         } catch (_: Exception) {
             mainHandler.removeCallbacks(fallbackTimer)
+            releaseEnhancer(activeEnhancer)
+            activeEnhancer = null
             try { activePlayer?.release() } catch (_: Exception) {}
             completeOnce()
         }
@@ -932,15 +1024,12 @@ object SoundboxAudioPlayer {
         initWaitRunnable = null
     }
 
-    private fun dispatchTts(task: SpeechTask) {
-        val engine = tts
-        if (engine == null) {
-            finishCurrentTask()
-            return
-        }
+    private fun cancelSynthTimeout() {
+        synthTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        synthTimeoutRunnable = null
+    }
 
-        appContext?.let { ensureFullMediaVolume(it, respectAutoToggle = true) }
-
+    private fun resolveSpeechLocaleAndText(engine: TextToSpeech, task: SpeechTask): Pair<Locale, String> {
         val requestedLocale = Locale.forLanguageTag(task.langTag)
         val avail = try {
             engine.isLanguageAvailable(requestedLocale)
@@ -961,6 +1050,26 @@ object SoundboxAudioPlayer {
             targetLocale = if (enAvail >= TextToSpeech.LANG_AVAILABLE) enIn else Locale.US
             spokenText = task.fallbackEnglishText
         }
+        return Pair(targetLocale, spokenText)
+    }
+
+    private fun dispatchTts(task: SpeechTask) {
+        val engine = tts
+        val ctx = appContext
+        if (engine == null || ctx == null) {
+            finishCurrentTask()
+            return
+        }
+
+        synchronized(lock) {
+            releaseTtsPlayerLocked()
+            cancelSynthTimeout()
+            pendingSynthUtteranceId = null
+            try { pendingSynthFile?.delete() } catch (_: Exception) {}
+            pendingSynthFile = null
+        }
+
+        val (targetLocale, spokenText) = resolveSpeechLocaleAndText(engine, task)
 
         try {
             engine.language = targetLocale
@@ -968,6 +1077,73 @@ object SoundboxAudioPlayer {
             engine.setPitch(task.pitch)
         } catch (_: Exception) {}
 
+        val useAppBoost = UpiNotificationModule.isAutoMaxVolumeEnabled(ctx) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+
+        if (useAppBoost) {
+            val uttId = "syn_\${System.currentTimeMillis()}"
+            val wavFile = File(ctx.cacheDir, "sb_\${uttId}.wav")
+            synchronized(lock) {
+                pendingSynthUtteranceId = uttId
+                pendingSynthFile = wavFile
+            }
+            val synthTimeout = Runnable {
+                val timedOut: Boolean
+                synchronized(lock) {
+                    timedOut = pendingSynthUtteranceId == uttId
+                    if (timedOut) {
+                        pendingSynthUtteranceId = null
+                        try { pendingSynthFile?.delete() } catch (_: Exception) {}
+                        pendingSynthFile = null
+                    }
+                }
+                if (timedOut) {
+                    dispatchDirectSpeak(engine, spokenText)
+                }
+            }
+            synthTimeoutRunnable = synthTimeout
+            mainHandler.postDelayed(synthTimeout, 4500L)
+            scheduleWatchdog(uttId)
+
+            val res = try {
+                engine.synthesizeToFile(spokenText, Bundle(), wavFile, uttId)
+            } catch (_: Exception) {
+                TextToSpeech.ERROR
+            }
+            if (res == TextToSpeech.SUCCESS) {
+                return
+            }
+            synchronized(lock) {
+                cancelSynthTimeout()
+                pendingSynthUtteranceId = null
+                try { wavFile.delete() } catch (_: Exception) {}
+                pendingSynthFile = null
+            }
+        }
+
+        dispatchDirectSpeak(engine, spokenText)
+    }
+
+    private fun dispatchDirectFallbackOnMain() {
+        val engine = tts
+        val task: SpeechTask?
+        synchronized(lock) {
+            task = currentTask
+        }
+        if (engine == null || task == null) {
+            finishCurrentTask()
+            return
+        }
+        val (targetLocale, spokenText) = resolveSpeechLocaleAndText(engine, task)
+        try {
+            engine.language = targetLocale
+            engine.setSpeechRate(task.rate)
+            engine.setPitch(task.pitch)
+        } catch (_: Exception) {}
+        dispatchDirectSpeak(engine, spokenText)
+    }
+
+    private fun dispatchDirectSpeak(engine: TextToSpeech, spokenText: String) {
         val utteranceId = "sb_\${System.currentTimeMillis()}"
         scheduleWatchdog(utteranceId)
 
@@ -981,10 +1157,66 @@ object SoundboxAudioPlayer {
         }
     }
 
+    private fun playSynthesizedFileOnMain(wavFile: File) {
+        val ctx = appContext
+        if (ctx == null || !wavFile.exists() || wavFile.length() <= 44L) {
+            try { wavFile.delete() } catch (_: Exception) {}
+            dispatchDirectFallbackOnMain()
+            return
+        }
+        try {
+            synchronized(lock) {
+                releaseTtsPlayerLocked()
+                activeSynthFileForPlayer = wavFile
+            }
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setVolume(1.0f, 1.0f)
+                setDataSource(wavFile.absolutePath)
+                setOnCompletionListener {
+                    synchronized(lock) {
+                        releaseTtsPlayerLocked()
+                    }
+                    finishCurrentTask()
+                }
+                setOnErrorListener { _, _, _ ->
+                    synchronized(lock) {
+                        releaseTtsPlayerLocked()
+                    }
+                    dispatchDirectFallbackOnMain()
+                    true
+                }
+            }
+            val enhancer = attachAppLoudnessBoost(ctx, player.audioSessionId)
+            synchronized(lock) {
+                ttsMediaPlayer = player
+                ttsEnhancer = enhancer
+            }
+            scheduleWatchdog("play_\${System.currentTimeMillis()}")
+            player.prepare()
+            player.start()
+        } catch (_: Exception) {
+            synchronized(lock) {
+                releaseTtsPlayerLocked()
+            }
+            dispatchDirectFallbackOnMain()
+        }
+    }
+
     private fun scheduleWatchdog(utteranceId: String) {
         cancelWatchdog()
         val runnable = Runnable {
             synchronized(lock) {
+                cancelSynthTimeout()
+                pendingSynthUtteranceId = null
+                try { pendingSynthFile?.delete() } catch (_: Exception) {}
+                pendingSynthFile = null
+                releaseTtsPlayerLocked()
                 if (isBusy) {
                     isBusy = false
                     currentTask = null
@@ -993,7 +1225,7 @@ object SoundboxAudioPlayer {
             processNextOnMain()
         }
         watchdogRunnable = runnable
-        mainHandler.postDelayed(runnable, 10000L)
+        mainHandler.postDelayed(runnable, 12000L)
     }
 
     private fun cancelWatchdog() {
@@ -1004,6 +1236,8 @@ object SoundboxAudioPlayer {
     private fun finishCurrentTask() {
         synchronized(lock) {
             cancelWatchdog()
+            cancelSynthTimeout()
+            releaseTtsPlayerLocked()
             currentTask = null
             isBusy = false
         }
@@ -1201,7 +1435,6 @@ class SoundboxForegroundService : Service() {
         }
 
         UpiNotificationListenerService.requestRebindIfAllowed(applicationContext)
-        SoundboxAudioPlayer.ensureFullMediaVolume(applicationContext, respectAutoToggle = true)
         SoundboxAudioPlayer.registerVolumeGuard(applicationContext)
         connectWebSocket(forceReconnect = false)
         return START_STICKY
@@ -1243,7 +1476,8 @@ class SoundboxForegroundService : Service() {
     private fun buildWsUrl(): String? {
         val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
         val cleanBase = cfg.backendUrl.trim().trimEnd('/')
-        if (cleanBase.isBlank()) return null
+        val cleanMerchant = cfg.merchantId.trim()
+        if (cleanBase.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_")) return null
         val wsBase = when {
             cleanBase.startsWith("https://", ignoreCase = true) ->
                 "wss://" + cleanBase.substring(8)
@@ -1252,7 +1486,7 @@ class SoundboxForegroundService : Service() {
             else -> return null
         }
         val builder = Uri.parse("\${wsBase}/ws").buildUpon()
-            .appendQueryParameter("merchantId", cfg.merchantId.ifBlank { "demo-merchant" })
+            .appendQueryParameter("merchantId", cleanMerchant)
             .appendQueryParameter("deviceName", cfg.deviceName.ifBlank { "Counter Android" })
             .appendQueryParameter("role", cfg.role.ifBlank { "owner" })
         if (cfg.deviceId.isNotBlank()) {
@@ -1870,11 +2104,12 @@ class UpiNotificationListenerService : NotificationListenerService() {
 
         private fun ingestToBackendAsync(context: Context, tx: ParsedNativeUpiPayment) {
             val cfg = UpiNotificationModule.getBackendConfig(context)
-            if (cfg.role != "owner" || cfg.backendUrl.isBlank()) return
+            val cleanMerchant = cfg.merchantId.trim()
+            if (cfg.role != "owner" || cfg.backendUrl.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_")) return
 
             networkExecutor.execute {
                 val body = JSONObject().apply {
-                    put("merchantId", cfg.merchantId.ifBlank { "demo-merchant" })
+                    put("merchantId", cleanMerchant)
                     put("amount", tx.amount)
                     put("payerName", tx.payerName)
                     put("payerVpa", tx.payerVpa)
@@ -2022,17 +2257,13 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         activeContext = reactContext
         reactContext.addLifecycleEventListener(this)
         mainHandler.post {
-            val vol = SoundboxAudioPlayer.ensureFullMediaVolume(reactContext, respectAutoToggle = true)
             SoundboxAudioPlayer.registerVolumeGuard(reactContext)
-            emitVolumeChanged(vol.percent)
+            emitVolumeChanged(SoundboxAudioPlayer.getMediaVolumePercent(reactContext))
         }
     }
 
     override fun onHostResume() {
-        if (isAutoMaxVolumeEnabled(reactContext)) {
-            val vol = SoundboxAudioPlayer.ensureFullMediaVolume(reactContext, respectAutoToggle = true)
-            emitVolumeChanged(vol.percent)
-        }
+        emitVolumeChanged(SoundboxAudioPlayer.getMediaVolumePercent(reactContext))
         SoundboxAudioPlayer.registerVolumeGuard(reactContext)
     }
 
@@ -2173,10 +2404,6 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     fun setAutoMaxVolume(enabled: Boolean, promise: Promise) {
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_AUTO_MAX_VOLUME, enabled).apply()
-        if (enabled) {
-            val res = SoundboxAudioPlayer.ensureFullMediaVolume(reactContext, respectAutoToggle = false)
-            emitVolumeChanged(res.percent)
-        }
         promise.resolve(null)
     }
 
@@ -2514,7 +2741,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return NativeBackendConfig(
                 backendUrl = prefs.getString(KEY_BACKEND_URL, "") ?: "",
-                merchantId = prefs.getString(KEY_MERCHANT_ID, "demo-merchant") ?: "demo-merchant",
+                merchantId = prefs.getString(KEY_MERCHANT_ID, "") ?: "",
                 authToken = prefs.getString(KEY_AUTH_TOKEN, "") ?: "",
                 role = prefs.getString(KEY_DEVICE_ROLE, "owner") ?: "owner",
                 deviceName = prefs.getString(KEY_DEVICE_NAME, "Counter Android") ?: "Counter Android",
