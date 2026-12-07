@@ -10,6 +10,15 @@ function generatePairingCode() {
   return String(crypto.randomInt(100000, 999999));
 }
 
+function normalizeVpa(vpa) {
+  return String(vpa || '').trim().toLowerCase();
+}
+
+function deriveQrMerchantId(vpa) {
+  const clean = normalizeVpa(vpa);
+  return `qr_${crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16)}`;
+}
+
 function escapeCsvCell(val) {
   let str = String(val ?? '');
   if (/^[=+\-@\t\r]/.test(str)) {
@@ -244,6 +253,63 @@ export class PostgresSoundboxStore {
       [code]
     );
     return mapMerchantRow(res.rows[0]);
+  }
+
+  async findMerchantByVpa(vpa) {
+    const clean = normalizeVpa(vpa);
+    if (!clean || !clean.includes('@')) return null;
+    const derivedId = deriveQrMerchantId(clean);
+    const direct = await this.pool.query(
+      'SELECT * FROM merchants WHERE merchant_id = $1 LIMIT 1',
+      [derivedId]
+    );
+    if (direct.rows[0]) {
+      return mapMerchantRow(direct.rows[0]);
+    }
+    const byVpa = await this.pool.query(
+      `SELECT * FROM merchants
+       WHERE LOWER(TRIM(vpa)) = $1 AND merchant_id <> $2
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [clean, DEFAULT_MERCHANT_ID]
+    );
+    return mapMerchantRow(byVpa.rows[0]);
+  }
+
+  async resolveOrCreateQrMerchant({
+    vpa,
+    businessName,
+    merchantCode = '5411',
+    language = 'hi-IN',
+    ownerPinHash = null,
+  }) {
+    const clean = normalizeVpa(vpa);
+    if (!clean || !clean.includes('@')) {
+      throw new Error('Valid UPI ID (VPA) is required');
+    }
+    const existing = await this.findMerchantByVpa(clean);
+    if (existing) {
+      return { merchant: existing, created: false };
+    }
+    const merchantId = deriveQrMerchantId(clean);
+    const inserted = await this.pool.query(
+      `INSERT INTO merchants (
+        merchant_id, business_name, vpa, merchant_code, language, pairing_code, pairing_code_expires_at, owner_pin_hash
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      ON CONFLICT (merchant_id) DO UPDATE SET updated_at = merchants.updated_at
+      RETURNING *`,
+      [
+        merchantId,
+        String(businessName || '').trim() || 'My Soundbox Store',
+        String(vpa).trim(),
+        String(merchantCode || '5411').trim() || '5411',
+        String(language || 'hi-IN').trim() || 'hi-IN',
+        generatePairingCode(),
+        new Date(Date.now() + PAIRING_TTL_MS),
+        ownerPinHash || null,
+      ]
+    );
+    return { merchant: mapMerchantRow(inserted.rows[0]), created: true };
   }
 
   async addTransaction(input) {

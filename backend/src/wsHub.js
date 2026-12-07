@@ -197,10 +197,11 @@ export class SoundboxWsHub {
   }
 
   getConnectedDevices(merchantId) {
-    const list = [];
+    const byKey = new Map();
     for (const info of this.clients.values()) {
       if (info.merchantId === merchantId && info.ws.readyState === WebSocket.OPEN) {
-        list.push({
+        const key = info.deviceId || info.id;
+        byKey.set(key, {
           id: info.id,
           deviceId: info.deviceId,
           deviceName: info.deviceName,
@@ -209,7 +210,7 @@ export class SoundboxWsHub {
         });
       }
     }
-    return list;
+    return Array.from(byKey.values());
   }
 
   broadcastPresence(merchantId) {

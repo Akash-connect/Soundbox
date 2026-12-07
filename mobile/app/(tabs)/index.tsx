@@ -160,18 +160,24 @@ export default function SoundboxHomeScreen() {
                     : needsAndroidPermission
                       ? 'Notification Access Needed'
                       : androidListenerStatus === 'authorized'
-                        ? settings.onlyAddedQrAlerts
-                          ? `Listening • Only ${
-                              (merchant.qrAllowedPackages?.length
-                                ? QR_PROVIDER_APP_GROUPS.find(
-                                    (g) =>
-                                      g.packages.join(',') ===
-                                      merchant.qrAllowedPackages?.join(',')
-                                  )?.label
-                                : undefined) ||
-                              inferQrProviderFromVpa(merchant.vpa).label
-                            }`
-                          : `Listening • All QRs`
+                        ? `${
+                            settings.onlyAddedQrAlerts
+                              ? `Listening • Only ${
+                                  (merchant.qrAllowedPackages?.length
+                                    ? QR_PROVIDER_APP_GROUPS.find(
+                                        (g) =>
+                                          g.packages.join(',') ===
+                                          merchant.qrAllowedPackages?.join(',')
+                                      )?.label
+                                    : undefined) ||
+                                  inferQrProviderFromVpa(merchant.vpa).label
+                                }`
+                              : 'Listening • All QRs'
+                          }${
+                            socketState === 'connected'
+                              ? ` • ${Math.max(1, connectedDevices.length)} Live`
+                              : ''
+                          }`
                         : isListening
                           ? `Listening • ${Math.max(1, connectedDevices.length)} device${
                               connectedDevices.length > 1 ? 's' : ''
@@ -519,6 +525,9 @@ export default function SoundboxHomeScreen() {
               </Text>
               <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent >= 90 ? theme.success : theme.danger }]}>
                 ● Vol: {mediaVolumePercent}%
+              </Text>
+              <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
+                ● Sync: {socketState === 'connected' ? `${Math.max(1, connectedDevices.length)} Live` : socketState}
               </Text>
             </View>
             <Text

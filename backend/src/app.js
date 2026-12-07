@@ -308,6 +308,95 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     res.json({ merchant });
   });
 
+  app.post('/api/merchants/resolve-qr', authLimiter, async (req, res) => {
+    try {
+      const {
+        vpa,
+        businessName,
+        merchantCode = '5411',
+        language = 'hi-IN',
+        ownerPin,
+        deviceName = 'Soundbox Phone',
+        deviceId,
+        updateMetadata = false,
+      } = req.body || {};
+
+      const cleanVpa = String(vpa || '').trim().toLowerCase();
+      if (!cleanVpa || !cleanVpa.includes('@')) {
+        return res.status(400).json({ error: 'Valid UPI ID (VPA) is required' });
+      }
+
+      const existing = await store.findMerchantByVpa(cleanVpa);
+      let merchant;
+      let created = false;
+
+      if (existing) {
+        const authRec = await store.getMerchantAuthRecord(existing.merchantId);
+        const alreadyOwnerOnThisMerchant =
+          req.auth &&
+          req.auth.merchantId === existing.merchantId &&
+          req.auth.role === 'owner';
+
+        if (authRec?.owner_pin_hash && !alreadyOwnerOnThisMerchant) {
+          if (!ownerPin || !verifyPin(ownerPin, authRec.owner_pin_hash)) {
+            return res.status(401).json({
+              error: ownerPin
+                ? 'Incorrect Owner PIN for this QR'
+                : 'Owner PIN required to link to this QR',
+              requiresPin: true,
+              merchantId: existing.merchantId,
+              businessName: existing.businessName,
+            });
+          }
+        }
+
+        if (alreadyOwnerOnThisMerchant && (updateMetadata || ownerPin)) {
+          merchant = await store.updateMerchant(existing.merchantId, {
+            businessName: businessName || undefined,
+            merchantCode: merchantCode || undefined,
+            language: language || undefined,
+            ownerPinHash:
+              ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : undefined,
+          });
+        } else {
+          merchant = existing;
+        }
+      } else {
+        const result = await store.resolveOrCreateQrMerchant({
+          vpa: String(vpa).trim(),
+          businessName,
+          merchantCode,
+          language,
+          ownerPinHash:
+            ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : null,
+        });
+        merchant = result.merchant;
+        created = result.created;
+      }
+
+      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
+      const device = await store.registerDevice({
+        deviceId: assignedDeviceId,
+        merchantId: merchant.merchantId,
+        deviceName,
+        role: 'owner',
+      });
+
+      const token = signJwt(
+        {
+          merchantId: merchant.merchantId,
+          deviceId: device.deviceId,
+          role: 'owner',
+        },
+        jwtSecret
+      );
+
+      res.json({ merchant, device, token, created });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
   app.post('/api/merchants/pair', authLimiter, async (req, res) => {
     const { pairingCode, deviceName = 'Cashier Phone', deviceId } = req.body || {};
     const merchant = await store.findMerchantByPairingCode(pairingCode);

@@ -9,6 +9,15 @@ function generatePairingCode() {
   return String(crypto.randomInt(100000, 999999));
 }
 
+export function normalizeVpa(vpa) {
+  return String(vpa || '').trim().toLowerCase();
+}
+
+export function deriveQrMerchantId(vpa) {
+  const clean = normalizeVpa(vpa);
+  return `qr_${crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16)}`;
+}
+
 function escapeCsvCell(val) {
   let str = String(val ?? '');
   if (/^[=+\-@\t\r]/.test(str)) {
@@ -166,6 +175,52 @@ export class SoundboxStore {
         (!m.pairingCodeExpiresAt || new Date(m.pairingCodeExpiresAt).getTime() > now)
     );
     return sanitizeMerchant(match);
+  }
+
+  async findMerchantByVpa(vpa) {
+    const clean = normalizeVpa(vpa);
+    if (!clean || !clean.includes('@')) return null;
+    const derivedId = deriveQrMerchantId(clean);
+    if (this.data.merchants[derivedId]) {
+      return sanitizeMerchant(this.data.merchants[derivedId]);
+    }
+    const match = Object.values(this.data.merchants).find(
+      (m) => m.merchantId !== DEFAULT_MERCHANT_ID && normalizeVpa(m.vpa) === clean
+    );
+    return sanitizeMerchant(match || null);
+  }
+
+  async resolveOrCreateQrMerchant({
+    vpa,
+    businessName,
+    merchantCode = '5411',
+    language = 'hi-IN',
+    ownerPinHash = null,
+  }) {
+    const clean = normalizeVpa(vpa);
+    if (!clean || !clean.includes('@')) {
+      throw new Error('Valid UPI ID (VPA) is required');
+    }
+    const existing = await this.findMerchantByVpa(clean);
+    if (existing) {
+      return { merchant: existing, created: false };
+    }
+    const merchantId = deriveQrMerchantId(clean);
+    this.data.merchants[merchantId] = {
+      merchantId,
+      businessName: String(businessName || '').trim() || 'My Soundbox Store',
+      vpa: String(vpa).trim(),
+      merchantCode: String(merchantCode || '5411').trim() || '5411',
+      language: String(language || 'hi-IN').trim() || 'hi-IN',
+      pairingCode: generatePairingCode(),
+      pairingCodeExpiresAt: new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
+      ownerPinHash: ownerPinHash || null,
+      ownerPhone: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this._save();
+    return { merchant: sanitizeMerchant(this.data.merchants[merchantId]), created: true };
   }
 
   async addTransaction(input) {

@@ -18,6 +18,7 @@ import {
   inferQrProviderFromVpa,
   parseUpiQrUri,
 } from '@/src/utils/upiParser';
+import { QrPinRequiredError } from '@/src/services/soundboxApi';
 import { QrScannerModal } from './QrScannerModal';
 import { VoiceLanguageCode } from '@/src/types/soundbox';
 
@@ -45,6 +46,8 @@ export function OnboardingOverlay() {
   const [allowedPackages, setAllowedPackages] = useState<string[] | undefined>(
     merchant.qrAllowedPackages
   );
+  const [ownerPin, setOwnerPin] = useState('');
+  const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
   const [importLink, setImportLink] = useState('');
   const [showScanner, setShowScanner] = useState(false);
 
@@ -74,15 +77,35 @@ export function OnboardingOverlay() {
       showToast('Enter shop name and valid UPI ID', 'error');
       return;
     }
-    await saveMerchantProfile({
-      businessName: shopName.trim(),
-      vpa: vpa.trim(),
-      merchantCode: merchantCode.trim(),
-      rawQrUri,
-      linkedAccountLast4: accountLast4.replace(/\D/g, '').slice(-4),
-      qrAllowedPackages: allowedPackages,
-    });
-    setStep(2);
+    const cleanPin = ownerPin.trim();
+    if (cleanPin.length > 0 && cleanPin.length < 4) {
+      showToast('Owner PIN must be at least 4 digits', 'error');
+      return;
+    }
+    try {
+      setPinRequiredMsg(null);
+      await saveMerchantProfile({
+        businessName: shopName.trim(),
+        vpa: vpa.trim(),
+        merchantCode: merchantCode.trim(),
+        rawQrUri,
+        linkedAccountLast4: accountLast4.replace(/\D/g, '').slice(-4),
+        qrAllowedPackages: allowedPackages,
+        ownerPin: cleanPin || undefined,
+      });
+      setStep(2);
+    } catch (err) {
+      if (err instanceof QrPinRequiredError) {
+        setPinRequiredMsg(
+          err.businessName
+            ? `QR "${vpa.trim()}" (${err.businessName}) is PIN-protected. Enter the Owner PIN to sync live alerts.`
+            : err.message
+        );
+        showToast('Enter Owner PIN to link this QR', 'info');
+      } else {
+        setStep(2);
+      }
+    }
   };
 
   const handlePickLang = async (code: VoiceLanguageCode) => {
@@ -291,6 +314,52 @@ export function OnboardingOverlay() {
                   keyboardType="number-pad"
                   maxLength={4}
                   placeholder="e.g. 4812 (ignores other bank accounts)"
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: theme.background, color: theme.text },
+                  ]}
+                />
+
+                {pinRequiredMsg ? (
+                  <View
+                    style={[
+                      styles.qrDetectBox,
+                      { backgroundColor: theme.dangerLight || theme.primaryLight },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="lock-alert-outline"
+                      size={16}
+                      color={theme.danger || theme.primaryAccent}
+                    />
+                    <Text
+                      style={[
+                        styles.qrDetectText,
+                        { color: theme.danger || theme.primaryAccent },
+                      ]}
+                    >
+                      {pinRequiredMsg}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <Text
+                  style={[styles.label, { color: theme.textMuted, marginTop: 12 }]}
+                >
+                  {pinRequiredMsg
+                    ? 'Enter Owner PIN to Sync This QR'
+                    : 'Multi-Device Sync PIN (Optional, 4-6 digits)'}
+                </Text>
+                <TextInput
+                  value={ownerPin}
+                  onChangeText={(txt) =>
+                    setOwnerPin(txt.replace(/\D/g, '').slice(0, 6))
+                  }
+                  keyboardType="number-pad"
+                  secureTextEntry
+                  maxLength={6}
+                  placeholder="Protect QR channel when added on other phones"
                   placeholderTextColor={theme.textMuted}
                   style={[
                     styles.input,

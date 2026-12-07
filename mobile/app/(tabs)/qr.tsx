@@ -30,7 +30,7 @@ import {
   inferQrProviderFromVpa,
   parseUpiQrUri,
 } from '@/src/utils/upiParser';
-import { normalizeBaseUrl } from '@/src/services/soundboxApi';
+import { QrPinRequiredError, normalizeBaseUrl } from '@/src/services/soundboxApi';
 import { QrScannerModal } from '@/src/components/QrScannerModal';
 
 export default function QrStandeeScreen() {
@@ -39,6 +39,8 @@ export default function QrStandeeScreen() {
     merchant,
     settings,
     summary,
+    connectedDevices,
+    socketState,
     latestArrival,
     saveMerchantProfile,
     showToast,
@@ -61,6 +63,8 @@ export default function QrStandeeScreen() {
   const [draftAllowedPackages, setDraftAllowedPackages] = useState<string[] | undefined>(
     merchant.qrAllowedPackages
   );
+  const [draftOwnerPin, setDraftOwnerPin] = useState('');
+  const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
   const [importUri, setImportUri] = useState('');
 
   const activeProviderLabel = useMemo(() => {
@@ -180,16 +184,38 @@ export default function QrStandeeScreen() {
       showToast('Enter a valid shop name and UPI ID', 'error');
       return;
     }
-    await saveMerchantProfile({
-      businessName: draftName.trim(),
-      vpa: draftVpa.trim(),
-      merchantCode: draftMc.trim(),
-      rawQrUri: draftRawQrUri,
-      linkedAccountLast4: draftLast4.replace(/\D/g, '').slice(-4),
-      qrAllowedPackages: draftAllowedPackages,
-    });
-    setShowEditModal(false);
-    showToast('Shop QR updated', 'success');
+    const cleanPin = draftOwnerPin.trim();
+    if (cleanPin.length > 0 && cleanPin.length < 4) {
+      showToast('Owner PIN must be at least 4 digits', 'error');
+      return;
+    }
+    try {
+      setPinRequiredMsg(null);
+      await saveMerchantProfile({
+        businessName: draftName.trim(),
+        vpa: draftVpa.trim(),
+        merchantCode: draftMc.trim(),
+        rawQrUri: draftRawQrUri,
+        linkedAccountLast4: draftLast4.replace(/\D/g, '').slice(-4),
+        qrAllowedPackages: draftAllowedPackages,
+        ownerPin: cleanPin || undefined,
+      });
+      setDraftOwnerPin('');
+      setShowEditModal(false);
+      showToast('Shop QR updated & synced across devices', 'success');
+    } catch (err) {
+      if (err instanceof QrPinRequiredError) {
+        setPinRequiredMsg(
+          err.businessName
+            ? `"${draftVpa.trim()}" (${err.businessName}) is locked by an Owner PIN. Enter the PIN below to sync live payments.`
+            : err.message
+        );
+        showToast('Enter Owner PIN to link this QR', 'info');
+      } else {
+        setShowEditModal(false);
+        showToast('Saved locally (offline)', 'info');
+      }
+    }
   };
 
   return (
@@ -226,6 +252,8 @@ export default function QrStandeeScreen() {
             setDraftRawQrUri(merchant.rawQrUri);
             setDraftLast4(merchant.linkedAccountLast4 || '');
             setDraftAllowedPackages(merchant.qrAllowedPackages);
+            setDraftOwnerPin('');
+            setPinRequiredMsg(null);
             setShowEditModal(true);
           }}
           style={[styles.editPill, { backgroundColor: theme.surface }]}
@@ -369,6 +397,10 @@ export default function QrStandeeScreen() {
                 ? `Blocks other UPI apps and Bank SMS not ending in **${merchant.linkedAccountLast4}`
                 : `Ignores payments received on other UPI apps. Tap Edit / Scan to add Bank A/c last 4 for Bank SMS.`
               : 'All incoming UPI & Bank SMS alerts will announce'}
+          </Text>
+          <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
+            Multi-Device Sync: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} linked to ${merchant.vpa})` : `Channel ${merchant.merchantId} • ${socketState}`}
+            {merchant.hasOwnerPin ? ' • PIN Protected' : ''}
           </Text>
         </View>
       </View>
@@ -639,6 +671,60 @@ export default function QrStandeeScreen() {
                 keyboardType="number-pad"
                 maxLength={4}
                 placeholder="e.g. 4812 (optional, blocks other bank accounts)"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.textInput,
+                  { backgroundColor: theme.background, color: theme.text },
+                ]}
+              />
+
+              {pinRequiredMsg ? (
+                <View
+                  style={[
+                    styles.isolationCard,
+                    { backgroundColor: theme.dangerLight || theme.primaryLight },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="lock-alert-outline"
+                    size={18}
+                    color={theme.danger || theme.primaryAccent}
+                  />
+                  <Text
+                    style={[
+                      styles.isolationSub,
+                      {
+                        flex: 1,
+                        marginTop: 0,
+                        color: theme.danger || theme.primaryAccent,
+                        fontFamily: FontFamily.bold,
+                      },
+                    ]}
+                  >
+                    {pinRequiredMsg}
+                  </Text>
+                </View>
+              ) : null}
+
+              <Text
+                style={[
+                  styles.fieldLabel,
+                  { color: theme.textMuted, marginTop: 12 },
+                ]}
+              >
+                {pinRequiredMsg
+                  ? 'Enter Owner PIN to Join Shared QR'
+                  : 'Owner / Sync PIN (Optional, Protects Shared QR)'}
+              </Text>
+              <TextInput
+                value={draftOwnerPin}
+                onChangeText={(val) =>
+                  setDraftOwnerPin(val.replace(/\D/g, '').slice(0, 6))
+                }
+                keyboardType="number-pad"
+                secureTextEntry
+                maxLength={6}
+                placeholder="4-6 digits (leave blank for instant auto-sync)"
                 placeholderTextColor={theme.textMuted}
                 style={[
                   styles.textInput,

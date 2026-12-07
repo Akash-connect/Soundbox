@@ -326,3 +326,137 @@ test('production mode disables simulator and enforces Razorpay HMAC signature', 
     await srv.close();
   }
 });
+
+test('Option B auto-syncs multiple devices on same QR VPA and enforces optional Owner PIN', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    // 1. Phone 1 registers myshop@ybl without PIN
+    const p1Res = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'myshop@ybl',
+        businessName: 'My Tea Stall',
+        deviceName: 'Phone 1',
+      }),
+    });
+    assert.equal(p1Res.status, 200);
+    const p1 = await p1Res.json();
+    assert.ok(p1.merchant.merchantId.startsWith('qr_'));
+    assert.equal(p1.created, true);
+
+    // 2. Phone 2 scans same QR (mixed case) -> automatically joins same channel without PIN
+    const p2Res = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'MyShop@YBL',
+        deviceName: 'Phone 2',
+      }),
+    });
+    assert.equal(p2Res.status, 200);
+    const p2 = await p2Res.json();
+    assert.equal(p2.merchant.merchantId, p1.merchant.merchantId);
+    assert.equal(p2.merchant.businessName, 'My Tea Stall');
+    assert.equal(p2.created, false);
+
+    // 3. Connect both devices over WebSocket & confirm simultaneous PAYMENT_RECEIVED delivery
+    const ws1 = new WebSocket(
+      `${srv.wsUrl}?merchantId=${p1.merchant.merchantId}&deviceId=${p1.device.deviceId}&token=${encodeURIComponent(p1.token)}`
+    );
+    const ws2 = new WebSocket(
+      `${srv.wsUrl}?merchantId=${p2.merchant.merchantId}&deviceId=${p2.device.deviceId}&token=${encodeURIComponent(p2.token)}`
+    );
+    await Promise.all([
+      new Promise((r) => ws1.once('open', r)),
+      new Promise((r) => ws2.once('open', r)),
+    ]);
+
+    const got1 = [];
+    const got2 = [];
+    ws1.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'PAYMENT_RECEIVED') got1.push(m.transaction);
+    });
+    ws2.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'PAYMENT_RECEIVED') got2.push(m.transaction);
+    });
+
+    const ingestRes = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${p1.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: p1.merchant.merchantId,
+        amount: 250,
+        payerName: 'Anita',
+        appName: 'PhonePe',
+        utr: 'SHAREDQR001',
+      }),
+    });
+    assert.equal(ingestRes.status, 201);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(got1.length, 1);
+    assert.equal(got2.length, 1);
+    assert.equal(got2[0].amount, 250);
+
+    ws1.close();
+    ws2.close();
+
+    // 4. Phone 1 sets an Owner PIN on a new PIN-protected QR -> Phone 3 must provide matching PIN
+    const locked1Res = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'lockedshop@okaxis',
+        businessName: 'Locked Mart',
+        ownerPin: '4321',
+        deviceName: 'Owner Phone',
+      }),
+    });
+    assert.equal(locked1Res.status, 200);
+    const locked1 = await locked1Res.json();
+    assert.equal(locked1.merchant.hasOwnerPin, true);
+
+    const noPinRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'lockedshop@okaxis',
+        deviceName: 'Phone 3',
+      }),
+    });
+    assert.equal(noPinRes.status, 401);
+    const noPinData = await noPinRes.json();
+    assert.equal(noPinData.requiresPin, true);
+
+    const wrongPinRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'lockedshop@okaxis',
+        ownerPin: '9999',
+        deviceName: 'Phone 3',
+      }),
+    });
+    assert.equal(wrongPinRes.status, 401);
+
+    const okPinRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'lockedshop@okaxis',
+        ownerPin: '4321',
+        deviceName: 'Phone 3',
+      }),
+    });
+    assert.equal(okPinRes.status, 200);
+    const okPinData = await okPinRes.json();
+    assert.equal(okPinData.merchant.merchantId, locked1.merchant.merchantId);
+  } finally {
+    await srv.close();
+  }
+});

@@ -55,8 +55,12 @@ interface NativeUpiListenerModule {
     backendUrl: string,
     merchantId: string,
     authToken: string,
-    deviceRole: string
+    deviceRole: string,
+    deviceName?: string,
+    deviceId?: string
   ) => Promise<void>;
+  getNativeWsState?: () => Promise<string>;
+  tryClaimRemotePayment?: (utr: string, amount: number) => Promise<boolean>;
   isTtsLanguageAvailable?: (languageTag: string) => Promise<boolean>;
   openTtsInstallSettings?: () => Promise<boolean>;
   startForegroundService?: (businessName: string) => Promise<boolean>;
@@ -332,6 +336,8 @@ export async function syncBackendConfigToNative(params: {
   merchantId: string;
   authToken?: string | null;
   deviceRole: string;
+  deviceName?: string;
+  deviceId?: string | null;
 }): Promise<void> {
   if (!nativeModule?.setBackendConfig) return;
   try {
@@ -339,10 +345,30 @@ export async function syncBackendConfigToNative(params: {
       params.backendUrl,
       params.merchantId,
       params.authToken || '',
-      params.deviceRole
+      params.deviceRole,
+      params.deviceName || 'Counter Android',
+      params.deviceId || ''
     );
   } catch {
     // Ignore
+  }
+}
+
+export async function getNativeWsState(): Promise<string> {
+  if (!nativeModule?.getNativeWsState) return 'disconnected';
+  try {
+    return await nativeModule.getNativeWsState();
+  } catch {
+    return 'disconnected';
+  }
+}
+
+export async function tryClaimRemotePayment(utr: string, amount: number): Promise<boolean> {
+  if (!nativeModule?.tryClaimRemotePayment) return true;
+  try {
+    return await nativeModule.tryClaimRemotePayment(utr, amount);
+  } catch {
+    return true;
   }
 }
 
@@ -504,4 +530,61 @@ export function subscribeToVolumeChanged(onChanged: (percent: number) => void): 
     }
   );
   return () => sub.remove();
+}
+
+export function subscribeToNativeRemoteEvents(handlers: {
+  onRemotePayment?: (tx: any, alreadyAnnounced: boolean) => void;
+  onDevicePresence?: (devices: any[]) => void;
+  onDeviceRevoked?: () => void;
+  onWsStateChanged?: (state: 'connected' | 'connecting' | 'disconnected' | 'error') => void;
+}): () => void {
+  if (!nativeModule) return () => {};
+  const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
+
+  const subPay = emitter.addListener(
+    'onRemotePaymentReceived',
+    (event: { transactionJson?: string; alreadyAnnounced?: boolean }) => {
+      if (!event?.transactionJson) return;
+      try {
+        const tx = JSON.parse(event.transactionJson);
+        handlers.onRemotePayment?.(tx, Boolean(event.alreadyAnnounced));
+      } catch {
+        // Ignore invalid payload
+      }
+    }
+  );
+
+  const subPres = emitter.addListener(
+    'onSoundboxDevicePresence',
+    (event: { devicesJson?: string }) => {
+      if (!event?.devicesJson) return;
+      try {
+        const devices = JSON.parse(event.devicesJson);
+        if (Array.isArray(devices)) handlers.onDevicePresence?.(devices);
+      } catch {
+        // Ignore
+      }
+    }
+  );
+
+  const subRev = emitter.addListener('onSoundboxDeviceRevoked', () => {
+    handlers.onDeviceRevoked?.();
+  });
+
+  const subState = emitter.addListener(
+    'onSoundboxWsStateChanged',
+    (event: { state?: string }) => {
+      const s = event?.state;
+      if (s === 'connected' || s === 'connecting' || s === 'disconnected' || s === 'error') {
+        handlers.onWsStateChanged?.(s);
+      }
+    }
+  );
+
+  return () => {
+    subPay.remove();
+    subPres.remove();
+    subRev.remove();
+    subState.remove();
+  };
 }

@@ -118,14 +118,21 @@ export default function SettingsScreen() {
   };
 
   const handleOwnerPinAction = async () => {
-    if (ownerPinInput.trim().length < 4) {
+    const cleanPin = ownerPinInput.trim();
+    if (cleanPin.length < 4) {
       showToast('Enter at least a 4-digit PIN', 'error');
       return;
     }
     try {
-      await authenticateOwner(ownerPinInput.trim());
-      setOwnerPinInput('');
-      showToast('Owner session unlocked', 'success');
+      if (settings.deviceRole === 'owner') {
+        await saveMerchantProfile({ ownerPin: cleanPin });
+        setOwnerPinInput('');
+        showToast('Owner PIN saved for this QR', 'success');
+      } else {
+        await authenticateOwner(cleanPin);
+        setOwnerPinInput('');
+        showToast('Owner session unlocked', 'success');
+      }
     } catch (err: any) {
       showToast(err?.message || 'Invalid PIN', 'error');
     }
@@ -663,9 +670,17 @@ export default function SettingsScreen() {
                     { backgroundColor: theme.primary },
                   ]}
                 >
-                  <Text style={styles.smallPrimaryBtnText}>Unlock</Text>
+                  <Text style={styles.smallPrimaryBtnText}>
+                    {settings.deviceRole === 'owner' ? 'Save PIN' : 'Unlock'}
+                  </Text>
                 </Pressable>
               </View>
+              <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
+                Same QR Auto-Sync: Any phone scanning {merchant.vpa} joins this cloud channel automatically
+                {merchant.hasOwnerPin
+                  ? ' after entering your Owner PIN.'
+                  : ' (no PIN set yet — set an Owner PIN above if you want to lock access).'}
+              </Text>
             </ScrollView>
           </View>
         </View>

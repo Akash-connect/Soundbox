@@ -7,15 +7,24 @@ import {
   RegisteredDevice,
 } from '../types/soundbox';
 
+const DEFAULT_CLOUD_BACKEND_URL = 'https://soundbox-qeoi.onrender.com';
+
 export function getDefaultBackendUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
   if (envUrl) {
     return envUrl.replace(/\/+$/, '');
   }
-  if (Platform.OS === 'android') {
-    return 'http://10.0.2.2:4000';
-  }
-  return 'http://localhost:4000';
+  return DEFAULT_CLOUD_BACKEND_URL;
+}
+
+export function isStaleLocalBackendUrl(url?: string | null): boolean {
+  if (!url) return true;
+  const clean = url.trim().toLowerCase();
+  return (
+    clean === 'http://10.0.2.2:4000' ||
+    clean === 'http://localhost:4000' ||
+    clean === 'http://127.0.0.1:4000'
+  );
 }
 
 export function normalizeBaseUrl(url: string): string {
@@ -35,7 +44,8 @@ export function toWsUrl(
   merchantId: string,
   deviceName: string,
   role: string,
-  token?: string | null
+  token?: string | null,
+  deviceId?: string | null
 ): string {
   const normalized = normalizeBaseUrl(baseUrl);
   const wsProto = normalized.startsWith('https://')
@@ -47,6 +57,9 @@ export function toWsUrl(
     deviceName,
     role,
   });
+  if (deviceId) {
+    qs.set('deviceId', deviceId);
+  }
   if (token) {
     qs.set('token', token);
   }
@@ -237,6 +250,57 @@ export async function ingestAndroidTransaction(
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Failed to ingest transaction');
+  }
+  return data;
+}
+
+export class QrPinRequiredError extends Error {
+  requiresPin = true;
+  merchantId?: string;
+  businessName?: string;
+
+  constructor(message: string, opts?: { merchantId?: string; businessName?: string }) {
+    super(message);
+    this.name = 'QrPinRequiredError';
+    this.merchantId = opts?.merchantId;
+    this.businessName = opts?.businessName;
+  }
+}
+
+export async function resolveQrChannelOnServer(
+  baseUrl: string,
+  payload: {
+    vpa: string;
+    businessName?: string;
+    merchantCode?: string;
+    language?: string;
+    ownerPin?: string;
+    deviceName?: string;
+    deviceId?: string;
+    updateMetadata?: boolean;
+  },
+  token?: string | null
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  created?: boolean;
+}> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${cleanUrl}/api/merchants/resolve-qr`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && data?.requiresPin) {
+      throw new QrPinRequiredError(
+        data.error || 'Owner PIN required to link this QR',
+        { merchantId: data.merchantId, businessName: data.businessName }
+      );
+    }
+    throw new Error(data.error || 'Failed to sync QR channel with backend');
   }
   return data;
 }

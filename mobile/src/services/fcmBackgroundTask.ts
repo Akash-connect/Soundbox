@@ -4,6 +4,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { PaymentTransaction, SoundboxSettings } from '../types/soundbox';
 import { soundboxAudio } from './soundboxAudio';
+import { buildAnnouncementText } from '../utils/voiceTemplates';
+import {
+  isNativeAndroidListenerAvailable,
+  speakViaNativeAndroid,
+  tryClaimRemotePayment,
+} from './androidNotificationListener';
 
 export const BACKGROUND_NOTIFICATION_TASK = 'SOUNDBOX_FCM_BACKGROUND_TASK';
 
@@ -65,20 +71,72 @@ if (Platform.OS !== 'web') {
           return Notifications.BackgroundNotificationTaskResult.NoData;
         }
 
+        if (isNativeAndroidListenerAvailable()) {
+          const claimed = await tryClaimRemotePayment(tx.utr, tx.amount);
+          if (!claimed) {
+            return Notifications.BackgroundNotificationTaskResult.NoData;
+          }
+        }
+
         const updatedTx = [tx, ...existingTx].slice(0, 300);
         await AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(updatedTx));
 
         const settings: Partial<SoundboxSettings> = sRaw ? JSON.parse(sRaw) : {};
         if (settings.isSoundboxActive !== false) {
-          soundboxAudio.announceTransaction(tx, {
-            isSoundboxActive: true,
-            playChime: settings.playChime ?? true,
-            language: settings.language ?? 'hi-IN',
-            speechRate: settings.speechRate ?? 0.95,
-            speechPitch: settings.speechPitch ?? 1.0,
-            announceAppName: settings.announceAppName ?? true,
-            announcePayerName: settings.announcePayerName ?? false,
-          });
+          const lang = settings.language ?? 'hi-IN';
+          const playChime = settings.playChime ?? true;
+          const rate = settings.speechRate ?? 0.95;
+          const pitch = settings.speechPitch ?? 1.0;
+          const announceAppName = settings.announceAppName ?? true;
+          const announcePayerName = settings.announcePayerName ?? false;
+
+          if (isNativeAndroidListenerAvailable()) {
+            const localized = buildAnnouncementText({
+              amount: tx.amount,
+              appName: tx.appName,
+              payerName: tx.payerName,
+              language: lang,
+              announceAppName,
+              announcePayerName,
+            });
+            const fallbackEn = buildAnnouncementText({
+              amount: tx.amount,
+              appName: tx.appName,
+              payerName: tx.payerName,
+              language: 'en-IN',
+              announceAppName,
+              announcePayerName,
+            });
+            const spokenNative = await speakViaNativeAndroid({
+              text: localized,
+              fallbackEnglishText: fallbackEn,
+              languageTag: lang,
+              rate,
+              pitch,
+              playChime,
+            });
+            if (!spokenNative) {
+              soundboxAudio.announceTransaction(tx, {
+                isSoundboxActive: true,
+                playChime,
+                language: lang,
+                speechRate: rate,
+                speechPitch: pitch,
+                announceAppName,
+                announcePayerName,
+              });
+            }
+          } else {
+            soundboxAudio.announceTransaction(tx, {
+              isSoundboxActive: true,
+              playChime,
+              language: lang,
+              speechRate: rate,
+              speechPitch: pitch,
+              announceAppName,
+              announcePayerName,
+            });
+          }
         }
 
         return Notifications.BackgroundNotificationTaskResult.NewData;
