@@ -71,6 +71,15 @@ const KNOWN_UPI_PACKAGES = new Set([
   'com.freecharge.android',
 ]);
 
+const MERCHANT_BUSINESS_PACKAGES = new Set([
+  'com.phonepe.app.business',
+  'com.paytm.business',
+  'com.google.android.apps.nbu.paisa.merchant',
+  'com.bharatpe.app',
+  'com.bharatpe.merchant',
+  'com.postpe.app',
+]);
+
 const PACKAGE_TO_APP: Record<string, string> = {
   'com.phonepe.app.business': 'PhonePe',
   'com.phonepe.app': 'PhonePe',
@@ -100,6 +109,7 @@ const PACKAGE_TO_APP: Record<string, string> = {
   'com.sbi.upi': 'SBI UPI',
   'com.axis.mobile': 'Axis UPI',
   'com.msf.kbank.mobile': 'Kotak UPI',
+  'sms.bank': 'Bank SMS',
   'com.google.android.apps.messaging': 'Bank SMS',
   'com.samsung.android.messaging': 'Bank SMS',
   'com.android.mms': 'Bank SMS',
@@ -111,12 +121,12 @@ const PACKAGE_TO_APP: Record<string, string> = {
 };
 
 const CREDIT_KEYWORDS =
-  /\b(received|recieved|credited|deposited|paid you|sent you|paid by|money received|payment received|settled|prapt|upi\/cr|cr\s+alert)\b|(?!\s*card)\bcredit\s+alert\b|\b(?:sent|paid)\s+(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s+to\s+you\b|\bpayment\s+of\s+(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?\s+(?:from|by)\b/i;
+  /\b(received|recieved|credited|deposited|added|paid you|sent you|paid by|money received|payment received|settled|prapt|upi\/cr|cr\s+alert|you got)\b|(?!\s*card)\bcredit\s+alert\b|\b(?:sent|paid)\s+(?:₹|rs\.?|inr\.?)?\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?:you|your\s+(?:bank|account|a\/?c|wallet|upi))\b|\bpayment\s+of\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+(?:from|by)\b|\bgot\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?|(?:प्राप्त|जमा|मिले|मिळाले)/i;
 
-const CURRENCY_OR_UPI_SIGNAL = /(₹|rs\.?|inr|\bupi\b|\ba\/?c\b|\bacct?\b|\baccount\b|\butr\b|\bvpa\b|\bimps\b|\bneft\b)/i;
+const CURRENCY_OR_UPI_SIGNAL = /(₹|rs\.?|inr\.?|\bupi\b|\ba\/?c\b|\bacct?\b|\baccount\b|\butr\b|\bvpa\b|\bimps\b|\bneft\b|रुपये)/i;
 
 const DEBIT_OR_NON_CREDIT_KEYWORDS =
-  /\b(debited|paid to|sent to|you paid|you sent|transfer to|failed|declined|unsuccessful|pending|requested|requesting|collect request|mandate|autopay reminder|otp|one time password|verification code)\b/i;
+  /\b(debited|paid to|sent to|you paid|you sent|transfer to|failed|declined|unsuccessful|pending|requested|requesting|collect request|mandate|autopay reminder|otp|one time password|verification code|refunded to customer|settlement initiated|settled to your bank)\b|\b(?:paid|sent)\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?!you\b|your\s+(?:bank|account|a\/?c|wallet|upi)\b)/i;
 
 export function inferAppName(packageName?: string, text?: string): string {
   if (packageName && PACKAGE_TO_APP[packageName]) {
@@ -182,8 +192,10 @@ export function parseUpiNotification(input: {
   const knownUpiShortFormat =
     Boolean(input.packageName && KNOWN_UPI_PACKAGES.has(input.packageName)) &&
     !hasDebit &&
-    /(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?/i.test(rawText) &&
-    /\bfrom\s+[A-Za-z0-9]/i.test(rawText);
+    /(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?/i.test(rawText) &&
+    (MERCHANT_BUSINESS_PACKAGES.has(input.packageName!) ||
+      /\b(?:from|by)\s+[A-Za-z0-9]/i.test(rawText) ||
+      /\b[A-Za-z]{2,}\s+(?:has\s+)?paid\s+(?:₹|rs\.?|inr\.?)/i.test(rawText));
 
   if (!hasCredit && !knownUpiShortFormat) {
     return {
@@ -213,8 +225,8 @@ export function parseUpiNotification(input: {
   }
 
   const amountPatterns = [
-    /(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i,
-    /(?:received|recieved|credited with|credited by|credited for|credited|paid you|sent you|paid by|deposited)\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:₹|rs\.?|inr\.?)\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited|added)\s*[:\s]*(?:₹|rs\.?|inr\.?)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ];
 
   let amount = 0;
@@ -250,7 +262,7 @@ export function parseUpiNotification(input: {
     /\b(?:from|by)\s+([A-Za-z][A-Za-z\s.]{1,35}?)(?=\s+(?:via|on|using|utr|ref|upi|for|to|at)\b|[.,!]|$)/i
   );
   const paidYouMatch = rawText.match(
-    /^([A-Za-z][A-Za-z\s.]{1,35}?)\s+(?:has\s+)?(?:paid|sent)\s+you\b/i
+    /^([A-Za-z][A-Za-z\s.]{1,35}?)\s+(?:has\s+)?(?:paid|sent)\s+(?:you|₹|rs\.?|inr)/i
   );
 
   if (fromMatch?.[1]) {
@@ -297,6 +309,9 @@ export function buildUpiQrUri(params: {
     const existingPairs = parseRawQueryPairs(baseRaw.slice(queryIdx + 1));
     const hasPa = existingPairs.some(([k, v]) => k.toLowerCase() === 'pa' && v.toLowerCase() === params.vpa.trim().toLowerCase());
     if (hasPa) {
+      if (!(params.amount && params.amount > 0) && !params.note?.trim()) {
+        return baseRaw;
+      }
       const filtered = existingPairs.filter(([k]) => {
         const lower = k.toLowerCase();
         return lower !== 'am' && (params.note?.trim() ? lower !== 'tn' : true);

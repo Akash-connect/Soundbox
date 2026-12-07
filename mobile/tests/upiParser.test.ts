@@ -118,12 +118,22 @@ test('builds valid NPCI UPI QR string', () => {
   const preserved = buildUpiQrUri({
     vpa: 'realshop@okaxis',
     businessName: 'Real Shop',
+    rawQrUri: 'upi://pay?pa=realshop@okaxis&pn=Real%20Shop&mode=02&orgid=159002&sign=ABC+123==',
+  });
+  assert.equal(
+    preserved,
+    'upi://pay?pa=realshop@okaxis&pn=Real%20Shop&mode=02&orgid=159002&sign=ABC+123=='
+  );
+
+  const preservedWithAmt = buildUpiQrUri({
+    vpa: 'realshop@okaxis',
+    businessName: 'Real Shop',
     rawQrUri: 'upi://pay?pa=realshop@okaxis&pn=Real%20Shop&mode=02&orgid=159002&sign=ABC',
     amount: 99,
   });
-  assert.ok(preserved.includes('mode=02'));
-  assert.ok(preserved.includes('orgid=159002'));
-  assert.ok(preserved.includes('am=99.00'));
+  assert.ok(preservedWithAmt.includes('mode=02'));
+  assert.ok(preservedWithAmt.includes('orgid=159002'));
+  assert.ok(preservedWithAmt.includes('am=99.00'));
 });
 
 test('parses additional real Indian UPI & Bank SMS formats and rejects credit card debits', () => {
@@ -134,6 +144,38 @@ test('parses additional real Indian UPI & Bank SMS formats and rejects credit ca
   });
   assert.equal(sentToYou.isPaymentCredit, true);
   assert.equal(sentToYou.amount, 100);
+
+  const directPaid = parseUpiNotification({
+    packageName: 'com.google.android.apps.nbu.paisa.user',
+    title: 'Google Pay',
+    body: 'Akash Jadhav paid ₹75',
+  });
+  assert.equal(directPaid.isPaymentCredit, true);
+  assert.equal(directPaid.amount, 75);
+
+  const youGot = parseUpiNotification({
+    packageName: 'com.google.android.apps.nbu.paisa.user',
+    title: 'You got ₹50!',
+    body: 'Priya Sharma',
+  });
+  assert.equal(youGot.isPaymentCredit, true);
+  assert.equal(youGot.amount, 50);
+
+  const businessShort = parseUpiNotification({
+    packageName: 'com.phonepe.app.business',
+    title: 'New payment ₹320.00',
+    body: 'Paytm UPI • Quick checkout',
+  });
+  assert.equal(businessShort.isPaymentCredit, true);
+  assert.equal(businessShort.amount, 320);
+
+  const hindiDevanagari = parseUpiNotification({
+    packageName: 'com.phonepe.app.business',
+    title: 'PhonePe Business',
+    body: '₹200 प्राप्त हुए',
+  });
+  assert.equal(hindiDevanagari.isPaymentCredit, true);
+  assert.equal(hindiDevanagari.amount, 200);
 
   const paymentOfFrom = parseUpiNotification({
     packageName: 'com.phonepe.app.business',
@@ -153,11 +195,12 @@ test('parses additional real Indian UPI & Bank SMS formats and rejects credit ca
   assert.equal(shortKnownUpi.amount, 150);
 
   const bankAcctSms = parseUpiNotification({
-    packageName: 'com.oplus.mms',
+    packageName: 'sms.bank',
     title: 'VK-SBIUPI',
-    body: 'Dear UPI user Acct X1234 credited by 100.0 on date 04Dec26 Refno 633912345678',
+    body: 'Dear UPI user Acct X1234 credited by INR. 100.0 on date 04Dec26 Refno 633912345678',
   });
   assert.equal(bankAcctSms.isPaymentCredit, true);
+  assert.equal(bankAcctSms.appName, 'Bank SMS');
   assert.equal(bankAcctSms.amount, 100);
   assert.equal(bankAcctSms.utr, '633912345678');
 

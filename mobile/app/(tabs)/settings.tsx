@@ -34,6 +34,7 @@ export default function SettingsScreen() {
     socketState,
     androidListenerStatus,
     isListenerBound,
+    smsPermissionGranted,
     recentNotificationsLog,
     ttsLanguageAvailable,
     batteryOptimizedOff,
@@ -51,6 +52,7 @@ export default function SettingsScreen() {
     ingestLocalNotificationTest,
     openAndroidNotificationSettings,
     openAppInfoSettings,
+    requestSmsBackupAccess,
     rebindAndroidListener,
     refreshAndroidDiagnostics,
     refreshDiagnosticLog,
@@ -157,7 +159,7 @@ export default function SettingsScreen() {
   const reliabilityHealthy =
     mediaVolumePercent >= 25 &&
     batteryOptimizedOff &&
-    androidListenerStatus !== 'denied' &&
+    (androidListenerStatus !== 'denied' || smsPermissionGranted) &&
     (androidListenerStatus !== 'authorized' || isListenerBound);
 
   return (
@@ -659,7 +661,7 @@ export default function SettingsScreen() {
                 style={[styles.healthCard, { backgroundColor: theme.background }]}
               >
                 <Text style={[styles.healthText, { color: theme.text }]}>
-                  Access: {androidListenerStatus === 'authorized' ? 'Granted' : 'Denied'} • Bound: {isListenerBound ? 'Yes' : 'No'} • Vol: {mediaVolumePercent}% • Battery: {batteryOptimizedOff ? 'OK' : 'Restricted'} • Pending: {pendingSyncCount}
+                  Access: {androidListenerStatus === 'authorized' ? 'Granted' : 'Denied'} • Bound: {isListenerBound ? 'Yes' : 'No'} • SMS: {smsPermissionGranted ? 'Active' : 'Off'} • Vol: {mediaVolumePercent}% • Battery: {batteryOptimizedOff ? 'OK' : 'Restricted'} • Pending: {pendingSyncCount}
                 </Text>
                 <Pressable onPress={() => void refreshAndroidDiagnostics()}>
                   <MaterialCommunityIcons
@@ -739,6 +741,25 @@ export default function SettingsScreen() {
                 >
                   <Text style={styles.fullPrimaryBtnText}>
                     Reconnect UPI Notification Service
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {!smsPermissionGranted ? (
+                <Pressable
+                  onPress={() => void requestSmsBackupAccess()}
+                  style={[
+                    styles.secondaryBtn,
+                    { marginTop: 10, backgroundColor: theme.primaryLight },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.secondaryBtnText,
+                      { color: theme.primaryAccent },
+                    ]}
+                  >
+                    Enable Direct Bank SMS Backup (Android 15 Fix)
                   </Text>
                 </Pressable>
               ) : null}

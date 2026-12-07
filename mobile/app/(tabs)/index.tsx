@@ -44,6 +44,9 @@ export default function SoundboxHomeScreen() {
     socketState,
     androidListenerStatus,
     isListenerBound,
+    smsPermissionGranted,
+    sensitiveRedactedSeen,
+    recentNotificationsLog,
     ttsLanguageAvailable,
     mediaVolumePercent,
     isSpeaking,
@@ -58,6 +61,7 @@ export default function SoundboxHomeScreen() {
     testSampleAnnouncement,
     openAndroidNotificationSettings,
     openAppInfoSettings,
+    requestSmsBackupAccess,
     rebindAndroidListener,
     openTtsVoiceInstall,
   } = useSoundbox();
@@ -87,8 +91,12 @@ export default function SoundboxHomeScreen() {
 
   const isListening =
     settings.isSoundboxActive &&
-    !needsAndroidPermission &&
-    (androidListenerStatus === 'authorized' || socketState === 'connected');
+    (!needsAndroidPermission || smsPermissionGranted) &&
+    (androidListenerStatus === 'authorized' ||
+      smsPermissionGranted ||
+      socketState === 'connected');
+
+  const latestDiag = recentNotificationsLog[0] || null;
 
   const appBreakdownEntries = useMemo(() => {
     const entries = Object.entries(summary.byApp).sort((a, b) => b[1] - a[1]);
@@ -408,6 +416,95 @@ export default function SoundboxHomeScreen() {
             >
               <Text style={styles.chimeCheckText}>Reconnect</Text>
             </Pressable>
+          </View>
+        ) : null}
+
+        {/* Direct Bank SMS Backup Card (Required on Android 15+ when SMS notifications are redacted, or when personal GPay/PhonePe only sends SMS) */}
+        {Platform.OS === 'android' && !smsPermissionGranted ? (
+          <View
+            style={[
+              styles.permGuardCard,
+              cardShadowStyle,
+              {
+                backgroundColor: sensitiveRedactedSeen
+                  ? theme.dangerLight
+                  : theme.surface,
+              },
+            ]}
+          >
+            <View style={styles.permGuardTop}>
+              <MaterialCommunityIcons
+                name="message-text-lock-outline"
+                size={20}
+                color={sensitiveRedactedSeen ? theme.danger : theme.primaryAccent}
+              />
+              <Text
+                style={[
+                  styles.permGuardTitle,
+                  {
+                    color: sensitiveRedactedSeen ? theme.danger : theme.text,
+                  },
+                ]}
+              >
+                {sensitiveRedactedSeen
+                  ? 'Android 15 Hid Bank SMS from Notifications!'
+                  : 'Enable Direct Bank SMS Backup'}
+              </Text>
+            </View>
+            <Text style={[styles.permGuardSub, { color: theme.textSecondary }]}>
+              {sensitiveRedactedSeen
+                ? 'Your phone redacted a financial notification ("Sensitive notification content hidden"). Allow Direct Bank SMS Backup so real UPI payments still speak reliably.'
+                : 'Catches real UPI payments from SBI, HDFC, ICICI, Axis, Kotak, etc. even if GPay/PhonePe hides or suppresses push alerts on Android 14/15.'}
+            </Text>
+            <View style={styles.permGuardBtns}>
+              <Pressable
+                onPress={() => void openAppInfoSettings()}
+                style={[
+                  styles.permGuardSecondaryBtn,
+                  { backgroundColor: theme.background },
+                ]}
+              >
+                <Text style={[styles.permGuardSecondaryText, { color: theme.text }]}>
+                  App Info
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void requestSmsBackupAccess()}
+                style={[
+                  styles.permGuardPrimaryBtn,
+                  { backgroundColor: theme.primary },
+                ]}
+              >
+                <Text style={styles.permGuardPrimaryText}>
+                  Allow Bank SMS Backup
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Live Capture Status Strip on Android */}
+        {Platform.OS === 'android' ? (
+          <View
+            style={[
+              styles.liveDiagCard,
+              cardShadowStyle,
+              { backgroundColor: theme.surface },
+            ]}
+          >
+            <View style={styles.liveDiagRow}>
+              <Text style={[styles.liveDiagBadge, { color: isListenerBound ? theme.success : theme.warning }]}>
+                ● Listener: {androidListenerStatus === 'denied' ? 'Denied' : isListenerBound ? 'Connected' : 'Reconnecting'}
+              </Text>
+              <Text style={[styles.liveDiagBadge, { color: smsPermissionGranted ? theme.success : theme.textMuted }]}>
+                ● Bank SMS: {smsPermissionGranted ? 'Active' : 'Off'}
+              </Text>
+            </View>
+            <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
+              {latestDiag
+                ? `Last signal: ${latestDiag.outcome} (${latestDiag.pkg})`
+                : 'Waiting for incoming UPI notification or bank credit SMS...'}
+            </Text>
           </View>
         ) : null}
 
@@ -1021,5 +1118,27 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 12,
     fontFamily: FontFamily.bold,
+  },
+  liveDiagCard: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  liveDiagRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  liveDiagBadge: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+  },
+  liveDiagPreview: {
+    fontSize: 11,
+    fontFamily: FontFamily.regular,
+    lineHeight: 15,
   },
 });

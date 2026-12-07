@@ -35,6 +35,8 @@ import {
   checkTtsLanguageAvailable,
   drainPendingNativeTransactions,
   getAndroidListenerStatus,
+  getAndroidSmsPermissionGranted,
+  getHasSeenSensitiveRedaction,
   getMediaVolumePercent,
   getRecentNotificationsDiagnostic,
   isAndroidListenerBound,
@@ -44,6 +46,7 @@ import {
   openTtsVoiceInstallSettings,
   requestAndroidListenerRebind,
   requestAndroidNotificationAccess,
+  requestAndroidSmsPermission,
   requestIgnoreBatteryOptimization,
   startAndroidForegroundService,
   stopAndroidForegroundService,
@@ -200,6 +203,8 @@ interface SoundboxContextValue {
   socketState: SocketConnectionState;
   androidListenerStatus: AndroidListenerPermissionStatus;
   isListenerBound: boolean;
+  smsPermissionGranted: boolean;
+  sensitiveRedactedSeen: boolean;
   recentNotificationsLog: NotificationDiagnosticEntry[];
   ttsLanguageAvailable: boolean;
   batteryOptimizedOff: boolean;
@@ -239,6 +244,7 @@ interface SoundboxContextValue {
   refreshDiagnosticLog: () => Promise<void>;
   openAndroidNotificationSettings: () => Promise<void>;
   openAppInfoSettings: () => Promise<void>;
+  requestSmsBackupAccess: () => Promise<boolean>;
   rebindAndroidListener: () => Promise<void>;
   requestBatteryWhitelist: () => Promise<void>;
   openTtsVoiceInstall: () => Promise<void>;
@@ -264,6 +270,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const [androidListenerStatus, setAndroidListenerStatus] =
     useState<AndroidListenerPermissionStatus>('unsupported_expo_go');
   const [isListenerBound, setIsListenerBound] = useState(false);
+  const [smsPermissionGranted, setSmsPermissionGranted] = useState(false);
+  const [sensitiveRedactedSeen, setSensitiveRedactedSeen] = useState(false);
   const [recentNotificationsLog, setRecentNotificationsLog] = useState<
     NotificationDiagnosticEntry[]
   >([]);
@@ -452,6 +460,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             content: {
               title: `Received ₹${tx.amount} via ${tx.appName}`,
               body: `From ${tx.payerName} • UTR ${tx.utr}`,
+              ...(Platform.OS === 'android' ? { channelId: 'soundbox-payments' } : {}),
             },
             trigger: null,
           }).catch(() => {});
@@ -737,7 +746,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       try {
         const perm = await Notifications.getPermissionsAsync();
         if (perm.status !== 'granted') {
-          await Notifications.requestPermissionsAsync();
+          const requested = await Notifications.requestPermissionsAsync();
+          if (
+            requested.status === 'granted' &&
+            isNativeAndroidListenerAvailable() &&
+            settingsRef.current.isSoundboxActive &&
+            settingsRef.current.foregroundServiceEnabled
+          ) {
+            void startAndroidForegroundService(merchantRef.current.businessName);
+          }
         }
         if (Platform.OS === 'android') {
           await Notifications.setNotificationChannelAsync('soundbox-payments', {
@@ -784,16 +801,21 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshAndroidDiagnostics = useCallback(async () => {
-    const [status, bound, batteryOff, vol, langAvail, diagLog] = await Promise.all([
-      getAndroidListenerStatus(),
-      isAndroidListenerBound(),
-      isBatteryOptimizationIgnored(),
-      getMediaVolumePercent(),
-      checkTtsLanguageAvailable(settingsRef.current.language),
-      getRecentNotificationsDiagnostic(),
-    ]);
+    const [status, bound, smsOk, redacted, batteryOff, vol, langAvail, diagLog] =
+      await Promise.all([
+        getAndroidListenerStatus(),
+        isAndroidListenerBound(),
+        getAndroidSmsPermissionGranted(),
+        getHasSeenSensitiveRedaction(),
+        isBatteryOptimizationIgnored(),
+        getMediaVolumePercent(),
+        checkTtsLanguageAvailable(settingsRef.current.language),
+        getRecentNotificationsDiagnostic(),
+      ]);
     setAndroidListenerStatus(status);
     setIsListenerBound(bound);
+    setSmsPermissionGranted(smsOk);
+    setSensitiveRedactedSeen(redacted);
     setBatteryOptimizedOff(batteryOff);
     setMediaVolumePercent(vol);
     setTtsLanguageAvailable(langAvail);
@@ -1089,6 +1111,20 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     await openAndroidAppInfoSettings();
   }, []);
 
+  const requestSmsBackupAccess = useCallback(async () => {
+    const ok = await requestAndroidSmsPermission();
+    setSmsPermissionGranted(ok);
+    if (!ok) {
+      showToast(
+        'If blocked on APK install: open App Info -> 3 dots -> Allow restricted settings, then retry.',
+        'info'
+      );
+    } else {
+      showToast('Direct Bank SMS backup enabled', 'success');
+    }
+    return ok;
+  }, [showToast]);
+
   const rebindAndroidListener = useCallback(async () => {
     await requestAndroidListenerRebind();
     setTimeout(() => void refreshAndroidDiagnostics(), 600);
@@ -1120,6 +1156,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     socketState,
     androidListenerStatus,
     isListenerBound,
+    smsPermissionGranted,
+    sensitiveRedactedSeen,
     recentNotificationsLog,
     ttsLanguageAvailable,
     batteryOptimizedOff,
@@ -1153,6 +1191,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     refreshDiagnosticLog,
     openAndroidNotificationSettings,
     openAppInfoSettings,
+    requestSmsBackupAccess,
     rebindAndroidListener,
     requestBatteryWhitelist,
     openTtsVoiceInstall,
