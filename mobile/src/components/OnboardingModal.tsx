@@ -13,7 +13,11 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSoundbox } from '@/src/context/SoundboxContext';
 import { FontFamily, cardShadowStyle } from '@/src/constants/theme';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
-import { parseUpiQrUri } from '@/src/utils/upiParser';
+import {
+  QR_PROVIDER_APP_GROUPS,
+  inferQrProviderFromVpa,
+  parseUpiQrUri,
+} from '@/src/utils/upiParser';
 import { QrScannerModal } from './QrScannerModal';
 import { VoiceLanguageCode } from '@/src/types/soundbox';
 
@@ -37,8 +41,14 @@ export function OnboardingOverlay() {
   const [vpa, setVpa] = useState(merchant.vpa);
   const [merchantCode, setMerchantCode] = useState(merchant.merchantCode || '');
   const [rawQrUri, setRawQrUri] = useState<string | undefined>(merchant.rawQrUri);
+  const [accountLast4, setAccountLast4] = useState(merchant.linkedAccountLast4 || '');
+  const [allowedPackages, setAllowedPackages] = useState<string[] | undefined>(
+    merchant.qrAllowedPackages
+  );
   const [importLink, setImportLink] = useState('');
   const [showScanner, setShowScanner] = useState(false);
+
+  const inferredProvider = inferQrProviderFromVpa(vpa);
 
   if (!hydrated || settings.hasCompletedOnboarding) {
     return null;
@@ -54,6 +64,7 @@ export function OnboardingOverlay() {
     if (parsed.businessName) setShopName(parsed.businessName);
     setMerchantCode(parsed.merchantCode || '');
     setRawQrUri(parsed.rawQrUri);
+    setAllowedPackages(undefined);
     setImportLink('');
     showToast('Shop QR details imported', 'success');
   };
@@ -68,6 +79,8 @@ export function OnboardingOverlay() {
       vpa: vpa.trim(),
       merchantCode: merchantCode.trim(),
       rawQrUri,
+      linkedAccountLast4: accountLast4.replace(/\D/g, '').slice(-4),
+      qrAllowedPackages: allowedPackages,
     });
     setStep(2);
   };
@@ -179,9 +192,105 @@ export function OnboardingOverlay() {
                   onChangeText={(val) => {
                     setVpa(val);
                     setRawQrUri(undefined);
+                    setAllowedPackages(undefined);
                   }}
                   autoCapitalize="none"
                   placeholder="e.g. store@ybl / @okaxis / @paytm"
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.input,
+                    { backgroundColor: theme.background, color: theme.text },
+                  ]}
+                />
+
+                {vpa.includes('@') ? (
+                  <View
+                    style={[
+                      styles.qrDetectBox,
+                      { backgroundColor: theme.primaryLight },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="shield-check"
+                      size={16}
+                      color={theme.primaryAccent}
+                    />
+                    <Text
+                      style={[
+                        styles.qrDetectText,
+                        { color: theme.primaryAccent },
+                      ]}
+                    >
+                      Only Added QR Mode:{' '}
+                      {allowedPackages && allowedPackages.length > 0
+                        ? QR_PROVIDER_APP_GROUPS.find(
+                            (g) => g.packages.join(',') === allowedPackages.join(',')
+                          )?.label || 'Custom App'
+                        : inferredProvider.packages.length > 0
+                          ? `Listening to ${inferredProvider.label}`
+                          : `Select receiving app below for ${inferredProvider.label}`}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <Text
+                  style={[styles.label, { color: theme.textMuted, marginTop: 12 }]}
+                >
+                  Receiving App Override (Optional)
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: 4 }}
+                >
+                  <View style={styles.chipRow}>
+                    {QR_PROVIDER_APP_GROUPS.map((grp) => {
+                      const active =
+                        (allowedPackages &&
+                          allowedPackages.join(',') === grp.packages.join(',')) ||
+                        (!allowedPackages &&
+                          inferredProvider.packages.join(',') ===
+                            grp.packages.join(','));
+                      return (
+                        <Pressable
+                          key={grp.id}
+                          onPress={() => setAllowedPackages(grp.packages)}
+                          style={[
+                            styles.providerChip,
+                            {
+                              backgroundColor: active
+                                ? theme.primary
+                                : theme.background,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.providerChipText,
+                              { color: active ? '#FFFFFF' : theme.textSecondary },
+                            ]}
+                          >
+                            {grp.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </ScrollView>
+
+                <Text
+                  style={[styles.label, { color: theme.textMuted, marginTop: 12 }]}
+                >
+                  Linked Bank A/c Last 4 Digits (For Bank SMS Filtering)
+                </Text>
+                <TextInput
+                  value={accountLast4}
+                  onChangeText={(txt) =>
+                    setAccountLast4(txt.replace(/\D/g, '').slice(0, 4))
+                  }
+                  keyboardType="number-pad"
+                  maxLength={4}
+                  placeholder="e.g. 4812 (ignores other bank accounts)"
                   placeholderTextColor={theme.textMuted}
                   style={[
                     styles.input,
@@ -608,5 +717,33 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontFamily: FontFamily.bold,
+  },
+  qrDetectBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+    marginTop: 8,
+  },
+  qrDetectText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  providerChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  providerChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
   },
 });

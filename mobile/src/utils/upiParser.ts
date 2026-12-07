@@ -387,3 +387,314 @@ export function parseUpiQrUri(uri: string): {
     rawQrUri: trimmed,
   };
 }
+
+export const SMS_NOTIFICATION_PACKAGES = new Set([
+  'sms.bank',
+  'com.google.android.apps.messaging',
+  'com.samsung.android.messaging',
+  'com.android.mms',
+  'com.oplus.mms',
+  'com.coloros.mms',
+  'com.oneplus.mms',
+  'com.miui.mms',
+  'com.vivo.mms',
+  'com.android.messaging',
+]);
+
+export interface QrProviderGroup {
+  id: string;
+  label: string;
+  packages: string[];
+}
+
+export const QR_PROVIDER_APP_GROUPS: QrProviderGroup[] = [
+  { id: 'phonepe', label: 'PhonePe', packages: ['com.phonepe.app.business', 'com.phonepe.app'] },
+  { id: 'phonepe_business', label: 'PhonePe Business only', packages: ['com.phonepe.app.business'] },
+  {
+    id: 'gpay',
+    label: 'Google Pay',
+    packages: ['com.google.android.apps.nbu.paisa.merchant', 'com.google.android.apps.nbu.paisa.user'],
+  },
+  { id: 'gpay_business', label: 'GPay Business only', packages: ['com.google.android.apps.nbu.paisa.merchant'] },
+  { id: 'paytm', label: 'Paytm', packages: ['com.paytm.business', 'net.one97.paytm'] },
+  { id: 'paytm_business', label: 'Paytm Business only', packages: ['com.paytm.business'] },
+  { id: 'bharatpe', label: 'BharatPe', packages: ['com.bharatpe.merchant', 'com.bharatpe.app', 'com.postpe.app'] },
+  { id: 'bhim', label: 'BHIM UPI', packages: ['in.org.npci.upiapp'] },
+  {
+    id: 'amazon',
+    label: 'Amazon Pay',
+    packages: ['in.amazon.mShop.android.shopping', 'com.amazon.mShop.android.shopping'],
+  },
+  { id: 'cred', label: 'CRED', packages: ['com.dreamplug.androidapp'] },
+  { id: 'whatsapp', label: 'WhatsApp Pay', packages: ['com.whatsapp'] },
+  { id: 'navi', label: 'Navi UPI', packages: ['com.naviapp'] },
+  { id: 'supermoney', label: 'super.money', packages: ['money.super.payments'] },
+  { id: 'mobikwik', label: 'MobiKwik', packages: ['com.mobikwik_new'] },
+  { id: 'airtel', label: 'Airtel Pay', packages: ['com.myairtelapp'] },
+  { id: 'jio', label: 'JioPay', packages: ['com.jio.myjio'] },
+  { id: 'hdfc', label: 'HDFC', packages: ['com.snapwork.hdfc', 'com.hdfcbank.payzapp'] },
+  { id: 'icici', label: 'ICICI iMobile', packages: ['com.csam.icici.bank.imobile'] },
+  { id: 'sbi', label: 'SBI', packages: ['com.sbi.lotusintouch', 'com.sbi.upi'] },
+  { id: 'axis', label: 'Axis', packages: ['com.axis.mobile'] },
+  { id: 'kotak', label: 'Kotak811', packages: ['com.msf.kbank.mobile'] },
+];
+
+export interface QrProviderInference {
+  label: string;
+  handle: string;
+  packages: string[];
+  isBankHandle: boolean;
+}
+
+export function inferQrProviderFromVpa(vpa?: string): QrProviderInference {
+  const clean = (vpa || '').trim().toLowerCase();
+  const atIdx = clean.lastIndexOf('@');
+  if (atIdx <= 0 || atIdx === clean.length - 1) {
+    return { label: 'Not configured', handle: '', packages: [], isBankHandle: false };
+  }
+  const localPart = clean.slice(0, atIdx);
+  const handle = clean.slice(atIdx + 1);
+
+  if (localPart.startsWith('bharatpe') || localPart.startsWith('bp.') || ['bharatpe', 'postpe', 'fbpe'].includes(handle)) {
+    return {
+      label: 'BharatPe',
+      handle,
+      packages: ['com.bharatpe.merchant', 'com.bharatpe.app', 'com.postpe.app'],
+      isBankHandle: false,
+    };
+  }
+  if (
+    localPart.startsWith('paytm') ||
+    ['paytm', 'paytmqr', 'ptyes', 'ptaxis', 'pthdfc', 'ptsbi', 'ptys'].includes(handle)
+  ) {
+    const isMerchant = localPart.startsWith('paytmqr') || localPart.startsWith('paytm.');
+    return {
+      label: isMerchant ? 'Paytm Business' : 'Paytm',
+      handle,
+      packages: isMerchant ? ['com.paytm.business', 'net.one97.paytm'] : ['com.paytm.business', 'net.one97.paytm'],
+      isBankHandle: false,
+    };
+  }
+  if (['ybl', 'ibl', 'axl'].includes(handle)) {
+    return {
+      label: 'PhonePe',
+      handle,
+      packages: ['com.phonepe.app.business', 'com.phonepe.app'],
+      isBankHandle: false,
+    };
+  }
+  if (['okicici', 'okhdfcbank', 'okaxis', 'oksbi', 'okbizaxis'].includes(handle)) {
+    return {
+      label: handle === 'okbizaxis' ? 'Google Pay for Business' : 'Google Pay',
+      handle,
+      packages: ['com.google.android.apps.nbu.paisa.merchant', 'com.google.android.apps.nbu.paisa.user'],
+      isBankHandle: false,
+    };
+  }
+  if (handle === 'upi') {
+    return { label: 'BHIM UPI', handle, packages: ['in.org.npci.upiapp'], isBankHandle: false };
+  }
+  if (['apl', 'rapl', 'yapl'].includes(handle)) {
+    return {
+      label: 'Amazon Pay',
+      handle,
+      packages: ['in.amazon.mShop.android.shopping', 'com.amazon.mShop.android.shopping'],
+      isBankHandle: false,
+    };
+  }
+  if (['cred', 'yescred'].includes(handle)) {
+    return { label: 'CRED', handle, packages: ['com.dreamplug.androidapp'], isBankHandle: false };
+  }
+  if (['waaxis', 'wahdfcbank', 'waicici', 'wasbi'].includes(handle)) {
+    return { label: 'WhatsApp Pay', handle, packages: ['com.whatsapp'], isBankHandle: false };
+  }
+  if (['navi', 'naviaxis'].includes(handle)) {
+    return { label: 'Navi UPI', handle, packages: ['com.naviapp'], isBankHandle: false };
+  }
+  if (['superyes', 'supermoney'].includes(handle)) {
+    return { label: 'super.money', handle, packages: ['money.super.payments'], isBankHandle: false };
+  }
+  if (['ikwik', 'mbk'].includes(handle)) {
+    return { label: 'MobiKwik', handle, packages: ['com.mobikwik_new'], isBankHandle: false };
+  }
+  if (['airtel', 'airtelpaymentsbank', 'mairtel'].includes(handle)) {
+    return { label: 'Airtel Pay', handle, packages: ['com.myairtelapp'], isBankHandle: false };
+  }
+  if (['jio', 'jiopay'].includes(handle)) {
+    return { label: 'JioPay', handle, packages: ['com.jio.myjio'], isBankHandle: false };
+  }
+  if (handle === 'freecharge') {
+    return { label: 'Freecharge', handle, packages: ['com.freecharge.android'], isBankHandle: false };
+  }
+  if (['fampay', 'fam'].includes(handle)) {
+    return { label: 'FamPay', handle, packages: ['com.fampay.in'], isBankHandle: false };
+  }
+  if (['hdfcbank', 'pz', 'payzapp'].includes(handle)) {
+    return {
+      label: 'HDFC Bank',
+      handle,
+      packages: ['com.snapwork.hdfc', 'com.hdfcbank.payzapp'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'icici') {
+    return { label: 'ICICI Bank', handle, packages: ['com.csam.icici.bank.imobile'], isBankHandle: true };
+  }
+  if (['sbi', 'sbipay'].includes(handle)) {
+    return { label: 'SBI', handle, packages: ['com.sbi.lotusintouch', 'com.sbi.upi'], isBankHandle: true };
+  }
+  if (['axisbank', 'axis'].includes(handle)) {
+    return { label: 'Axis Bank', handle, packages: ['com.axis.mobile'], isBankHandle: true };
+  }
+  if (['kotak', 'kmbl', 'kotak811'].includes(handle)) {
+    return { label: 'Kotak Bank', handle, packages: ['com.msf.kbank.mobile'], isBankHandle: true };
+  }
+
+  return {
+    label: `@${handle}`,
+    handle,
+    packages: [],
+    isBankHandle: true,
+  };
+}
+
+export function extractAccountLast4Mentions(text: string): string[] {
+  const results = new Set<string>();
+  const clean = text || '';
+
+  // Matches bank SMS patterns like: "A/c **4812", "Acct XX9104", "A/C XXXXX1234", "Account ending in 4812", "A/c no. 4812"
+  const accountContextPattern =
+    /\b(?:a\/?c|acct?|account)\s*(?:no\.?\s*)?(?:ending\s+(?:in\s+)?)?(?:[xX*#]+\s*)?([0-9]{4,18})\b|\b(?:ending\s+(?:in\s+)?)([0-9]{4})\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = accountContextPattern.exec(clean)) !== null) {
+    const digits = (match[1] || match[2] || '').trim();
+    if (digits.length >= 4) {
+      results.add(digits.slice(-4));
+    }
+  }
+
+  // Matches standalone masked accounts like "XX4812", "**4812", "xxxx4812"
+  const maskedPattern = /(?<![a-z0-9])[xX*#]{2,12}([0-9]{4})\b/g;
+  while ((match = maskedPattern.exec(clean)) !== null) {
+    if (match[1]) {
+      results.add(match[1]);
+    }
+  }
+
+  return Array.from(results);
+}
+
+export function extractExplicitReceiverVpa(text: string): string | null {
+  const clean = (text || '').trim();
+  if (!clean) return null;
+  const pattern =
+    /\b(?:credited\s+to\s+(?:vpa\s+|upi\s+id\s+)?|received\s+(?:on|in)\s+(?:vpa\s+|upi\s+id\s+|qr\s+)?|paid\s+to\s+(?:vpa\s+)?|to\s+your\s+(?:vpa|upi\s+id)\s+|receiver(?:\s+vpa)?\s*[:=-]\s*|receiver\s+id\s*[:=-]\s*|merchant\s+vpa\s*[:=-]\s*|qr\s+vpa\s*[:=-]\s*)([a-z0-9._-]+@[a-z0-9]{2,})/i;
+  const match = clean.match(pattern);
+  return match?.[1] ? match[1].toLowerCase() : null;
+}
+
+export interface AddedQrFilterInput {
+  packageName?: string;
+  rawText?: string;
+  addedQrVpa?: string;
+  allowedPackages?: string[];
+  linkedAccountLast4?: string;
+}
+
+export interface AddedQrFilterResult {
+  matched: boolean;
+  reason?: string;
+}
+
+export function matchesAddedQrFilter(input: AddedQrFilterInput): AddedQrFilterResult {
+  const pkg = (input.packageName || '').trim().toLowerCase();
+  const rawText = (input.rawText || '').trim();
+  const textLower = rawText.toLowerCase();
+  const addedVpa = (input.addedQrVpa || '').trim().toLowerCase();
+  const acct4 = (input.linkedAccountLast4 || '').replace(/\D/g, '').slice(-4);
+  const customPackages = (input.allowedPackages || []).map((p) => p.trim().toLowerCase()).filter(Boolean);
+  const inferred = inferQrProviderFromVpa(addedVpa);
+  const effectivePackages = new Set(customPackages.length > 0 ? customPackages : inferred.packages);
+
+  // If no added QR identity has been set yet, don't suppress valid payments.
+  if (!addedVpa && acct4.length !== 4 && effectivePackages.size === 0) {
+    return { matched: true };
+  }
+
+  // 1. Check explicit receiver VPA inside text (do NOT confuse payer VPAs after "by"/"from")
+  const explicitReceiverVpa = extractExplicitReceiverVpa(rawText);
+  if (explicitReceiverVpa && addedVpa) {
+    if (explicitReceiverVpa !== addedVpa) {
+      return { matched: false, reason: `Other receiver VPA (${explicitReceiverVpa})` };
+    }
+    return { matched: true };
+  }
+
+  // 2. If notification mentions the added VPA (not as sender after from/by), accept it
+  const escapedVpa = addedVpa.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (
+    addedVpa &&
+    textLower.includes(addedVpa) &&
+    !new RegExp(`\\b(?:from|by|payer)\\s+(?:upi[-:])?${escapedVpa}`, 'i').test(rawText)
+  ) {
+    return { matched: true };
+  }
+
+  const mentionedAccounts = extractAccountLast4Mentions(rawText);
+  const isSmsSource = SMS_NOTIFICATION_PACKAGES.has(pkg);
+
+  // 3. Bank SMS verification: must match linked bank A/c last 4 (if configured)
+  if (isSmsSource) {
+    if (acct4.length === 4) {
+      if (mentionedAccounts.includes(acct4)) {
+        return { matched: true };
+      }
+      if (mentionedAccounts.length > 0) {
+        return {
+          matched: false,
+          reason: `Other bank A/c (**${mentionedAccounts[0]}) != **${acct4}`,
+        };
+      }
+      return {
+        matched: false,
+        reason: `Bank SMS does not mention A/c **${acct4}`,
+      };
+    }
+
+    // No linkedAccountLast4 set yet: Bank SMS cannot prove which QR/account was credited
+    return {
+      matched: false,
+      reason: 'Bank SMS ignored until Linked Bank A/c last 4 digits are added for this QR',
+    };
+  }
+
+  // 4. Non-SMS app push notifications: if the text mentions another bank A/c and acct4 is configured, reject
+  if (acct4.length === 4 && mentionedAccounts.length > 0 && !mentionedAccounts.includes(acct4)) {
+    return {
+      matched: false,
+      reason: `Other bank A/c (**${mentionedAccounts[0]}) != **${acct4}`,
+    };
+  }
+
+  // 5. Match UPI app package against added QR's receiving app(s)
+  if (effectivePackages.size > 0) {
+    if (pkg && effectivePackages.has(pkg)) {
+      return { matched: true };
+    }
+    const appLabel = PACKAGE_TO_APP[pkg] || pkg || 'Unknown app';
+    return {
+      matched: false,
+      reason: `Other UPI app (${appLabel}; expecting ${inferred.label || 'Added QR app'})`,
+    };
+  }
+
+  // If handle is custom bank VPA with unknown app packages, allow matching bank account SMS (handled above) or fail safely
+  if (acct4.length === 4 && mentionedAccounts.includes(acct4)) {
+    return { matched: true };
+  }
+
+  return {
+    matched: false,
+    reason: `Select receiving app or add Bank A/c last 4 for ${addedVpa || 'this QR'}`,
+  };
+}

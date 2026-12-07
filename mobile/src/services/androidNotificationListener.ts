@@ -15,7 +15,24 @@ interface NativeUpiListenerModule {
   openAppInfoSettings?: () => Promise<boolean>;
   setWatchedPackages: (packages: string[]) => Promise<void>;
   setUniversalListen?: (enabled: boolean) => Promise<void>;
+  setAddedQrConfig?: (
+    onlyAddedQr: boolean,
+    vpa: string,
+    businessName: string,
+    accountLast4: string,
+    allowedPackages: string[]
+  ) => Promise<void>;
   setSoundboxActive?: (active: boolean) => Promise<void>;
+  setAutoMaxVolume?: (enabled: boolean) => Promise<void>;
+  ensureMaxVolume?: (force: boolean) => Promise<{
+    percent: number;
+    current: number;
+    max: number;
+    isFixed: boolean;
+    dndBlocked: boolean;
+  }>;
+  isNotificationPolicyAccessGranted?: () => Promise<boolean>;
+  openNotificationPolicySettings?: () => Promise<boolean>;
   setVoiceLanguage?: (languageTag: string) => Promise<void>;
   setAudioPrefs?: (
     rate: number,
@@ -170,12 +187,72 @@ export async function syncUniversalListenToNative(enabled: boolean): Promise<voi
   }
 }
 
+export async function syncAddedQrConfigToNative(params: {
+  onlyAddedQr: boolean;
+  vpa: string;
+  businessName: string;
+  accountLast4?: string;
+  allowedPackages?: string[];
+}): Promise<void> {
+  if (!nativeModule?.setAddedQrConfig) return;
+  try {
+    await nativeModule.setAddedQrConfig(
+      params.onlyAddedQr,
+      (params.vpa || '').trim(),
+      (params.businessName || '').trim(),
+      (params.accountLast4 || '').replace(/\D/g, '').slice(-4),
+      params.allowedPackages || []
+    );
+  } catch {
+    // Ignore
+  }
+}
+
 export async function syncSoundboxActiveToNative(active: boolean): Promise<void> {
   if (!nativeModule?.setSoundboxActive) return;
   try {
     await nativeModule.setSoundboxActive(active);
   } catch {
     // Ignore
+  }
+}
+
+export async function syncAutoMaxVolumeToNative(enabled: boolean): Promise<void> {
+  if (!nativeModule?.setAutoMaxVolume) return;
+  try {
+    await nativeModule.setAutoMaxVolume(enabled);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function ensureMaxMediaVolume(force = false): Promise<{
+  percent: number;
+  isFixed: boolean;
+  dndBlocked: boolean;
+}> {
+  if (!nativeModule?.ensureMaxVolume) {
+    const pct = await getMediaVolumePercent();
+    return { percent: pct, isFixed: false, dndBlocked: false };
+  }
+  try {
+    const res = await nativeModule.ensureMaxVolume(force);
+    return {
+      percent: res.percent,
+      isFixed: res.isFixed,
+      dndBlocked: res.dndBlocked,
+    };
+  } catch {
+    return { percent: 100, isFixed: false, dndBlocked: false };
+  }
+}
+
+export async function openDndPolicySettings(): Promise<boolean> {
+  if (!nativeModule?.openNotificationPolicySettings) return false;
+  try {
+    return await nativeModule.openNotificationPolicySettings();
+  } catch {
+    return false;
   }
 }
 
@@ -366,7 +443,11 @@ export async function drainPendingNativeTransactions(): Promise<DrainedNativeTx[
 
 export function subscribeToAndroidUpiNotifications(
   watchedPackages: string[],
-  onCreditPayment: (parsed: ParsedUpiNotification, alreadyAnnounced: boolean) => void
+  onCreditPayment: (
+    parsed: ParsedUpiNotification,
+    alreadyAnnounced: boolean,
+    packageName?: string
+  ) => void
 ): () => void {
   if (!nativeModule) {
     return () => {};
@@ -394,7 +475,7 @@ export function subscribeToAndroidUpiNotifications(
         body: event.body,
       });
       if (parsed.isPaymentCredit) {
-        onCreditPayment(parsed, Boolean(event.alreadyAnnounced));
+        onCreditPayment(parsed, Boolean(event.alreadyAnnounced), event.packageName);
       }
     }
   );
@@ -408,5 +489,19 @@ export function subscribeToForegroundStopped(onStopped: () => void): () => void 
   if (!nativeModule) return () => {};
   const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
   const sub = emitter.addListener('onSoundboxForegroundStopped', onStopped);
+  return () => sub.remove();
+}
+
+export function subscribeToVolumeChanged(onChanged: (percent: number) => void): () => void {
+  if (!nativeModule) return () => {};
+  const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
+  const sub = emitter.addListener(
+    'onSoundboxVolumeChanged',
+    (event: { percent?: number }) => {
+      if (typeof event?.percent === 'number') {
+        onChanged(event.percent);
+      }
+    }
+  );
   return () => sub.remove();
 }

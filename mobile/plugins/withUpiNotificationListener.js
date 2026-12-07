@@ -102,6 +102,11 @@ data class NativeParseOutcome(
     val isSensitiveRedacted: Boolean = false
 )
 
+data class AddedQrMatchResult(
+    val matched: Boolean,
+    val reason: String? = null
+)
+
 object UpiTextParser {
     private val KNOWN_UPI_PACKAGES = setOf(
         "com.phonepe.app.business",
@@ -301,6 +306,204 @@ object UpiTextParser {
     fun parseCredit(packageName: String, title: String, body: String): ParsedNativeUpiPayment? {
         return inspectCredit(packageName, title, body).payment
     }
+
+    private val SMS_PACKAGES = setOf(
+        "sms.bank",
+        "com.google.android.apps.messaging",
+        "com.samsung.android.messaging",
+        "com.android.mms",
+        "com.oplus.mms",
+        "com.coloros.mms",
+        "com.oneplus.mms",
+        "com.miui.mms",
+        "com.vivo.mms",
+        "com.android.messaging"
+    )
+
+    private val accountContextRegex = Regex(
+        """\\b(?:a/?c|acct?|account)\\s*(?:no\\.?\\s*)?(?:ending\\s+(?:in\\s+)?)?(?:[xX*#]+\\s*)?([0-9]{4,18})\\b|\\b(?:ending\\s+(?:in\\s+)?)([0-9]{4})\\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val maskedAccountRegex = Regex(
+        """(?<![a-z0-9])[xX*#]{2,12}([0-9]{4})\\b"""
+    )
+    private val explicitReceiverVpaRegex = Regex(
+        """\\b(?:credited\\s+to\\s+(?:vpa\\s+|upi\\s+id\\s+)?|received\\s+(?:on|in)\\s+(?:vpa\\s+|upi\\s+id\\s+|qr\\s+)?|paid\\s+to\\s+(?:vpa\\s+)?|to\\s+your\\s+(?:vpa|upi\\s+id)\\s+|receiver(?:\\s+vpa)?\\s*[:=-]\\s*|receiver\\s+id\\s*[:=-]\\s*|merchant\\s+vpa\\s*[:=-]\\s*|qr\\s+vpa\\s*[:=-]\\s*)([a-z0-9._-]+@[a-z0-9]{2,})""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun inferPackagesForVpa(vpa: String): Set<String> {
+        val clean = vpa.trim().lowercase(Locale.ROOT)
+        val atIdx = clean.lastIndexOf('@')
+        if (atIdx <= 0 || atIdx == clean.length - 1) return emptySet()
+        val localPart = clean.substring(0, atIdx)
+        val handle = clean.substring(atIdx + 1)
+
+        if (localPart.startsWith("bharatpe") || localPart.startsWith("bp.") || handle in setOf("bharatpe", "postpe", "fbpe")) {
+            return setOf("com.bharatpe.merchant", "com.bharatpe.app", "com.postpe.app")
+        }
+        if (localPart.startsWith("paytm") || handle in setOf("paytm", "paytmqr", "ptyes", "ptaxis", "pthdfc", "ptsbi", "ptys")) {
+            return setOf("com.paytm.business", "net.one97.paytm")
+        }
+        if (handle in setOf("ybl", "ibl", "axl")) {
+            return setOf("com.phonepe.app.business", "com.phonepe.app")
+        }
+        if (handle in setOf("okicici", "okhdfcbank", "okaxis", "oksbi", "okbizaxis")) {
+            return setOf("com.google.android.apps.nbu.paisa.merchant", "com.google.android.apps.nbu.paisa.user")
+        }
+        if (handle == "upi") {
+            return setOf("in.org.npci.upiapp")
+        }
+        if (handle in setOf("apl", "rapl", "yapl")) {
+            return setOf("in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping")
+        }
+        if (handle in setOf("cred", "yescred")) {
+            return setOf("com.dreamplug.androidapp")
+        }
+        if (handle in setOf("waaxis", "wahdfcbank", "waicici", "wasbi")) {
+            return setOf("com.whatsapp")
+        }
+        if (handle in setOf("navi", "naviaxis")) {
+            return setOf("com.naviapp")
+        }
+        if (handle in setOf("superyes", "supermoney")) {
+            return setOf("money.super.payments")
+        }
+        if (handle in setOf("ikwik", "mbk")) {
+            return setOf("com.mobikwik_new")
+        }
+        if (handle in setOf("airtel", "airtelpaymentsbank", "mairtel")) {
+            return setOf("com.myairtelapp")
+        }
+        if (handle in setOf("jio", "jiopay")) {
+            return setOf("com.jio.myjio")
+        }
+        if (handle == "freecharge") {
+            return setOf("com.freecharge.android")
+        }
+        if (handle in setOf("fampay", "fam")) {
+            return setOf("com.fampay.in")
+        }
+        if (handle in setOf("hdfcbank", "pz", "payzapp")) {
+            return setOf("com.snapwork.hdfc", "com.hdfcbank.payzapp")
+        }
+        if (handle == "icici") {
+            return setOf("com.csam.icici.bank.imobile")
+        }
+        if (handle in setOf("sbi", "sbipay")) {
+            return setOf("com.sbi.lotusintouch", "com.sbi.upi")
+        }
+        if (handle in setOf("axisbank", "axis")) {
+            return setOf("com.axis.mobile")
+        }
+        if (handle in setOf("kotak", "kmbl", "kotak811")) {
+            return setOf("com.msf.kbank.mobile")
+        }
+        return emptySet()
+    }
+
+    fun extractAccountLast4Mentions(text: String): List<String> {
+        val found = linkedSetOf<String>()
+        accountContextRegex.findAll(text).forEach { m ->
+            val raw = m.groupValues.getOrNull(1)?.takeIf { it.isNotEmpty() }
+                ?: m.groupValues.getOrNull(2).orEmpty()
+            if (raw.length >= 4) {
+                found.add(raw.takeLast(4))
+            }
+        }
+        maskedAccountRegex.findAll(text).forEach { m ->
+            val digits = m.groupValues.getOrNull(1).orEmpty()
+            if (digits.length == 4) {
+                found.add(digits)
+            }
+        }
+        return found.toList()
+    }
+
+    fun matchesAddedQr(
+        packageName: String,
+        rawText: String,
+        addedQrVpa: String,
+        allowedPackages: Set<String>,
+        linkedAccountLast4: String
+    ): AddedQrMatchResult {
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        val text = rawText.trim()
+        val textLower = text.lowercase(Locale.ROOT)
+        val addedVpa = addedQrVpa.trim().lowercase(Locale.ROOT)
+        val acct4 = linkedAccountLast4.filter { it.isDigit() }.takeLast(4)
+        val customPkgs = allowedPackages.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
+        val inferredPkgs = inferPackagesForVpa(addedVpa)
+        val effectivePkgs = if (customPkgs.isNotEmpty()) customPkgs else inferredPkgs
+
+        if (addedVpa.isEmpty() && acct4.length != 4 && effectivePkgs.isEmpty()) {
+            return AddedQrMatchResult(matched = true)
+        }
+
+        val explicitReceiverVpa = explicitReceiverVpaRegex.find(text)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
+        if (!explicitReceiverVpa.isNullOrEmpty() && addedVpa.isNotEmpty()) {
+            if (explicitReceiverVpa != addedVpa) {
+                return AddedQrMatchResult(matched = false, reason = "Other receiver VPA (\$explicitReceiverVpa)")
+            }
+            return AddedQrMatchResult(matched = true)
+        }
+
+        if (addedVpa.isNotEmpty() && textLower.contains(addedVpa)) {
+            val senderVpaRegex = Regex(
+                """\\b(?:from|by|payer)\\s+(?:upi[-:])?""" + Regex.escape(addedVpa),
+                RegexOption.IGNORE_CASE
+            )
+            if (!senderVpaRegex.containsMatchIn(text)) {
+                return AddedQrMatchResult(matched = true)
+            }
+        }
+
+        val mentionedAccounts = extractAccountLast4Mentions(text)
+        val isSmsSource = SMS_PACKAGES.contains(pkg)
+
+        if (isSmsSource) {
+            if (acct4.length == 4) {
+                if (mentionedAccounts.contains(acct4)) {
+                    return AddedQrMatchResult(matched = true)
+                }
+                if (mentionedAccounts.isNotEmpty()) {
+                    return AddedQrMatchResult(
+                        matched = false,
+                        reason = "Other bank A/c (**\${mentionedAccounts.first()}) != **\$acct4"
+                    )
+                }
+                return AddedQrMatchResult(matched = false, reason = "Bank SMS missing A/c **\$acct4")
+            }
+            return AddedQrMatchResult(
+                matched = false,
+                reason = "Bank SMS ignored until Linked Bank A/c last 4 are added"
+            )
+        }
+
+        if (acct4.length == 4 && mentionedAccounts.isNotEmpty() && !mentionedAccounts.contains(acct4)) {
+            return AddedQrMatchResult(
+                matched = false,
+                reason = "Other bank A/c (**\${mentionedAccounts.first()}) != **\$acct4"
+            )
+        }
+
+        if (effectivePkgs.isNotEmpty()) {
+            if (pkg.isNotEmpty() && effectivePkgs.contains(pkg)) {
+                return AddedQrMatchResult(matched = true)
+            }
+            val appLabel = inferAppName(pkg, text)
+            return AddedQrMatchResult(matched = false, reason = "Other UPI app (\$appLabel) ignored for Added QR")
+        }
+
+        if (acct4.length == 4 && mentionedAccounts.contains(acct4)) {
+            return AddedQrMatchResult(matched = true)
+        }
+
+        return AddedQrMatchResult(
+            matched = false,
+            reason = "Select receiving app or Bank A/c last 4 for \${addedVpa.ifEmpty { "Added QR" }}"
+        )
+    }
 }
 `;
 }
@@ -309,21 +512,32 @@ function buildSoundboxAudioPlayerKt(packageName) {
   return `package ${packageName}.soundbox
 
 import android.content.Context
+import android.database.ContentObserver
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 
 object SoundboxAudioPlayer {
+    data class VolumeStatus(
+        val percent: Int,
+        val current: Int,
+        val max: Int,
+        val isFixed: Boolean,
+        val dndBlocked: Boolean
+    )
+
     data class SpeechTask(
         val text: String,
         val fallbackEnglishText: String,
@@ -349,6 +563,108 @@ object SoundboxAudioPlayer {
     private var activeFocusRequest: Any? = null
     private var watchdogRunnable: Runnable? = null
     private var initWaitRunnable: Runnable? = null
+    private var volumeObserver: ContentObserver? = null
+    private var volumeCheckRunnable: Runnable? = null
+
+    @Volatile
+    private var lastAutoVolumeAdjustAt: Long = 0L
+
+    fun getMediaVolumePercent(context: Context): Int {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            (current * 100) / max
+        } catch (_: Exception) {
+            100
+        }
+    }
+
+    fun ensureFullMediaVolume(
+        context: Context,
+        respectAutoToggle: Boolean = true
+    ): VolumeStatus {
+        val ctx = context.applicationContext
+        return try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val isFixed = am.isVolumeFixed
+            val before = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+
+            if (isFixed) {
+                return VolumeStatus(100, max, max, isFixed = true, dndBlocked = false)
+            }
+            if (respectAutoToggle && !UpiNotificationModule.isAutoMaxVolumeEnabled(ctx)) {
+                return VolumeStatus((before * 100) / max, before, max, isFixed = false, dndBlocked = false)
+            }
+            if (am.mode != AudioManager.MODE_NORMAL) {
+                return VolumeStatus((before * 100) / max, before, max, isFixed = false, dndBlocked = false)
+            }
+
+            var dndBlocked = false
+            if (before < max) {
+                lastAutoVolumeAdjustAt = System.currentTimeMillis()
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+                } catch (_: SecurityException) {
+                    dndBlocked = true
+                } catch (_: Exception) {}
+            }
+            val after = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            VolumeStatus((after * 100) / max, after, max, isFixed = false, dndBlocked = dndBlocked)
+        } catch (_: Exception) {
+            VolumeStatus(100, 15, 15, isFixed = false, dndBlocked = false)
+        }
+    }
+
+    fun registerVolumeGuard(context: Context) {
+        val ctx = context.applicationContext
+        synchronized(lock) {
+            if (volumeObserver != null) return
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    super.onChange(selfChange, uri)
+                    if (!UpiNotificationModule.isSoundboxActive(ctx)) return
+                    if (!UpiNotificationModule.isAutoMaxVolumeEnabled(ctx)) {
+                        UpiNotificationModule.emitVolumeChanged(getMediaVolumePercent(ctx))
+                        return
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastAutoVolumeAdjustAt < 800L) return
+
+                    volumeCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val check = Runnable {
+                        val result = ensureFullMediaVolume(ctx, respectAutoToggle = true)
+                        UpiNotificationModule.emitVolumeChanged(result.percent)
+                    }
+                    volumeCheckRunnable = check
+                    mainHandler.postDelayed(check, 180L)
+                }
+            }
+            try {
+                ctx.contentResolver.registerContentObserver(
+                    Settings.System.CONTENT_URI,
+                    true,
+                    observer
+                )
+                volumeObserver = observer
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun unregisterVolumeGuard(context: Context) {
+        val ctx = context.applicationContext
+        synchronized(lock) {
+            volumeCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+            volumeCheckRunnable = null
+            volumeObserver?.let { obs ->
+                try {
+                    ctx.contentResolver.unregisterContentObserver(obs)
+                } catch (_: Exception) {}
+            }
+            volumeObserver = null
+        }
+    }
 
     fun speak(
         context: Context,
@@ -383,6 +699,7 @@ object SoundboxAudioPlayer {
     fun playChimeOnly(context: Context) {
         val ctx = context.applicationContext
         mainHandler.post {
+            ensureFullMediaVolume(ctx, respectAutoToggle = true)
             acquireWakeLock(ctx)
             requestFocus(ctx)
             playChimeInternal(ctx) {}
@@ -514,10 +831,12 @@ object SoundboxAudioPlayer {
         }
 
         if (task.playChime) {
+            ensureFullMediaVolume(ctx, respectAutoToggle = true)
             playChimeInternal(ctx) {
                 speakTaskText(ctx, task)
             }
         } else {
+            ensureFullMediaVolume(ctx, respectAutoToggle = true)
             speakTaskText(ctx, task)
         }
     }
@@ -555,6 +874,7 @@ object SoundboxAudioPlayer {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
+            player.setVolume(1.0f, 1.0f)
             val afd = ctx.resources.openRawResourceFd(resId)
             try {
                 player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
@@ -618,6 +938,8 @@ object SoundboxAudioPlayer {
             finishCurrentTask()
             return
         }
+
+        appContext?.let { ensureFullMediaVolume(it, respectAutoToggle = true) }
 
         val requestedLocale = Locale.forLanguageTag(task.langTag)
         val avail = try {
@@ -855,7 +1177,14 @@ class SoundboxForegroundService : Service() {
         }
 
         UpiNotificationListenerService.requestRebindIfAllowed(applicationContext)
+        SoundboxAudioPlayer.ensureFullMediaVolume(applicationContext, respectAutoToggle = true)
+        SoundboxAudioPlayer.registerVolumeGuard(applicationContext)
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        SoundboxAudioPlayer.unregisterVolumeGuard(applicationContext)
+        super.onDestroy()
     }
 
     private fun createChannel() {
@@ -970,7 +1299,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
         val universalListen = UpiNotificationModule.isUniversalListenAllApps(applicationContext)
         if (!universalListen) {
             val watched = UpiNotificationModule.getWatchedPackages(applicationContext)
-            if (watched.isNotEmpty() && !watched.contains(pkg)) return
+            val qrPkgs = UpiNotificationModule.getAddedQrConfig(applicationContext).allowedPackages
+            if (watched.isNotEmpty() && !watched.contains(pkg) && !qrPkgs.contains(pkg)) return
         }
 
         val extras = sbn.notification?.extras ?: return
@@ -1064,6 +1394,26 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     outcome = "Ignored: \${outcome.rejectionReason ?: "Not a credit alert"}"
                 )
                 return
+            }
+
+            val qrConfig = UpiNotificationModule.getAddedQrConfig(context)
+            if (qrConfig.onlyAddedQr) {
+                val qrMatch = UpiTextParser.matchesAddedQr(
+                    packageName = pkg,
+                    rawText = parsed.rawText,
+                    addedQrVpa = qrConfig.vpa,
+                    allowedPackages = qrConfig.allowedPackages,
+                    linkedAccountLast4 = qrConfig.accountLast4
+                )
+                if (!qrMatch.matched) {
+                    appendDiagnosticLog(
+                        context = context,
+                        pkg = pkg,
+                        preview = parsed.rawText.take(140),
+                        outcome = "Ignored (Other QR): \${qrMatch.reason ?: "Does not match Added QR"}"
+                    )
+                    return
+                }
             }
 
             if (!markPaymentIfNew(context, parsed)) {
@@ -1290,16 +1640,20 @@ class UpiNotificationListenerService : NotificationListenerService() {
 function buildModuleKt(packageName) {
   return `package ${packageName}.soundbox
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -1309,10 +1663,38 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.util.Locale
 
 class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
-    ReactContextBaseJavaModule(reactContext) {
+    ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     init {
         activeContext = reactContext
+        reactContext.addLifecycleEventListener(this)
+        mainHandler.post {
+            val vol = SoundboxAudioPlayer.ensureFullMediaVolume(reactContext, respectAutoToggle = true)
+            SoundboxAudioPlayer.registerVolumeGuard(reactContext)
+            emitVolumeChanged(vol.percent)
+        }
+    }
+
+    override fun onHostResume() {
+        if (isAutoMaxVolumeEnabled(reactContext)) {
+            val vol = SoundboxAudioPlayer.ensureFullMediaVolume(reactContext, respectAutoToggle = true)
+            emitVolumeChanged(vol.percent)
+        }
+        SoundboxAudioPlayer.registerVolumeGuard(reactContext)
+    }
+
+    override fun onHostPause() {}
+
+    override fun onHostDestroy() {
+        SoundboxAudioPlayer.unregisterVolumeGuard(reactContext)
+    }
+
+    override fun invalidate() {
+        reactContext.removeLifecycleEventListener(this)
+        SoundboxAudioPlayer.unregisterVolumeGuard(reactContext)
+        super.invalidate()
     }
 
     override fun getName(): String = "UpiNotificationListener"
@@ -1403,10 +1785,87 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setAddedQrConfig(
+        onlyAddedQr: Boolean,
+        vpa: String?,
+        businessName: String?,
+        accountLast4: String?,
+        allowedPackages: ReadableArray?,
+        promise: Promise
+    ) {
+        val nextPackages = mutableSetOf<String>()
+        if (allowedPackages != null) {
+            for (i in 0 until allowedPackages.size()) {
+                allowedPackages.getString(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { nextPackages.add(it) }
+            }
+        }
+        val cleanLast4 = (accountLast4 ?: "").filter { it.isDigit() }.takeLast(4)
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean(KEY_ONLY_ADDED_QR, onlyAddedQr)
+            .putString(KEY_ADDED_QR_VPA, (vpa ?: "").trim())
+            .putString(KEY_ADDED_QR_NAME, (businessName ?: "").trim())
+            .putString(KEY_ADDED_QR_ACCOUNT_LAST4, cleanLast4)
+            .putStringSet(KEY_ADDED_QR_PACKAGES, nextPackages)
+            .apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
     fun setSoundboxActive(active: Boolean, promise: Promise) {
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_SOUNDBOX_ACTIVE, active).apply()
         promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun setAutoMaxVolume(enabled: Boolean, promise: Promise) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_AUTO_MAX_VOLUME, enabled).apply()
+        if (enabled) {
+            val res = SoundboxAudioPlayer.ensureFullMediaVolume(reactContext, respectAutoToggle = false)
+            emitVolumeChanged(res.percent)
+        }
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun ensureMaxVolume(force: Boolean, promise: Promise) {
+        val res = SoundboxAudioPlayer.ensureFullMediaVolume(reactContext, respectAutoToggle = !force)
+        emitVolumeChanged(res.percent)
+        val map = Arguments.createMap().apply {
+            putInt("percent", res.percent)
+            putInt("current", res.current)
+            putInt("max", res.max)
+            putBoolean("isFixed", res.isFixed)
+            putBoolean("dndBlocked", res.dndBlocked)
+        }
+        promise.resolve(map)
+    }
+
+    @ReactMethod
+    fun isNotificationPolicyAccessGranted(promise: Promise) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            promise.resolve(true)
+            return
+        }
+        val nm = reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        promise.resolve(nm.isNotificationPolicyAccessGranted)
+    }
+
+    @ReactMethod
+    fun openNotificationPolicySettings(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactContext.startActivity(intent)
+            }
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DND_SETTINGS_ERROR", e.message, e)
+        }
     }
 
     @ReactMethod
@@ -1629,6 +2088,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_UNIVERSAL_LISTEN = "universal_listen"
         const val KEY_VOICE_LANG = "voice_language"
         const val KEY_SOUNDBOX_ACTIVE = "soundbox_active"
+        const val KEY_AUTO_MAX_VOLUME = "auto_max_volume"
         const val KEY_BUSINESS_NAME = "business_name"
         const val KEY_BACKEND_URL = "backend_url"
         const val KEY_MERCHANT_ID = "merchant_id"
@@ -1639,6 +2099,30 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_PLAY_CHIME = "play_chime"
         const val KEY_ANNOUNCE_APP_NAME = "announce_app_name"
         const val KEY_ANNOUNCE_PAYER_NAME = "announce_payer_name"
+        const val KEY_ONLY_ADDED_QR = "only_added_qr"
+        const val KEY_ADDED_QR_VPA = "added_qr_vpa"
+        const val KEY_ADDED_QR_NAME = "added_qr_name"
+        const val KEY_ADDED_QR_ACCOUNT_LAST4 = "added_qr_account_last4"
+        const val KEY_ADDED_QR_PACKAGES = "added_qr_packages"
+
+        data class NativeAddedQrConfig(
+            val onlyAddedQr: Boolean,
+            val vpa: String,
+            val businessName: String,
+            val accountLast4: String,
+            val allowedPackages: Set<String>
+        )
+
+        fun getAddedQrConfig(context: Context): NativeAddedQrConfig {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return NativeAddedQrConfig(
+                onlyAddedQr = prefs.getBoolean(KEY_ONLY_ADDED_QR, true),
+                vpa = prefs.getString(KEY_ADDED_QR_VPA, "") ?: "",
+                businessName = prefs.getString(KEY_ADDED_QR_NAME, "") ?: "",
+                accountLast4 = prefs.getString(KEY_ADDED_QR_ACCOUNT_LAST4, "") ?: "",
+                allowedPackages = prefs.getStringSet(KEY_ADDED_QR_PACKAGES, emptySet()) ?: emptySet()
+            )
+        }
 
         data class NativeBackendConfig(
             val backendUrl: String,
@@ -1681,6 +2165,11 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         fun isSoundboxActive(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getBoolean(KEY_SOUNDBOX_ACTIVE, true)
+        }
+
+        fun isAutoMaxVolumeEnabled(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_AUTO_MAX_VOLUME, true)
         }
 
         fun isUniversalListenAllApps(context: Context): Boolean {
@@ -1731,6 +2220,16 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             if (!ctx.hasActiveReactInstance()) return
             ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("onSoundboxForegroundStopped", Arguments.createMap())
+        }
+
+        fun emitVolumeChanged(percent: Int) {
+            val ctx = activeContext ?: return
+            if (!ctx.hasActiveReactInstance()) return
+            val map = Arguments.createMap().apply {
+                putInt("percent", percent)
+            }
+            ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("onSoundboxVolumeChanged", map)
         }
     }
 }
@@ -1784,6 +2283,7 @@ module.exports = function withUpiNotificationListener(config) {
       'android.permission.WAKE_LOCK',
       'android.permission.RECEIVE_BOOT_COMPLETED',
       'android.permission.RECEIVE_SMS',
+      'android.permission.ACCESS_NOTIFICATION_POLICY',
     ];
     for (const perm of requiredPerms) {
       if (!manifest['uses-permission'].some((p) => p.$?.['android:name'] === perm)) {

@@ -24,7 +24,12 @@ import {
   formatINR,
   tabularNumsStyle,
 } from '@/src/constants/theme';
-import { buildUpiQrUri, parseUpiQrUri } from '@/src/utils/upiParser';
+import {
+  QR_PROVIDER_APP_GROUPS,
+  buildUpiQrUri,
+  inferQrProviderFromVpa,
+  parseUpiQrUri,
+} from '@/src/utils/upiParser';
 import { normalizeBaseUrl } from '@/src/services/soundboxApi';
 import { QrScannerModal } from '@/src/components/QrScannerModal';
 
@@ -52,7 +57,26 @@ export default function QrStandeeScreen() {
   const [draftVpa, setDraftVpa] = useState(merchant.vpa);
   const [draftMc, setDraftMc] = useState(merchant.merchantCode || '');
   const [draftRawQrUri, setDraftRawQrUri] = useState<string | undefined>(merchant.rawQrUri);
+  const [draftLast4, setDraftLast4] = useState(merchant.linkedAccountLast4 || '');
+  const [draftAllowedPackages, setDraftAllowedPackages] = useState<string[] | undefined>(
+    merchant.qrAllowedPackages
+  );
   const [importUri, setImportUri] = useState('');
+
+  const activeProviderLabel = useMemo(() => {
+    if (merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0) {
+      const match = QR_PROVIDER_APP_GROUPS.find(
+        (g) => g.packages.join(',') === merchant.qrAllowedPackages?.join(',')
+      );
+      if (match) return match.label;
+    }
+    return inferQrProviderFromVpa(merchant.vpa).label;
+  }, [merchant.vpa, merchant.qrAllowedPackages]);
+
+  const draftInferredProvider = useMemo(
+    () => inferQrProviderFromVpa(draftVpa),
+    [draftVpa]
+  );
 
   const parsedAmount = Number(fixedAmount);
 
@@ -143,6 +167,7 @@ export default function QrStandeeScreen() {
     if (parsed.businessName) setDraftName(parsed.businessName);
     setDraftMc(parsed.merchantCode || '');
     setDraftRawQrUri(parsed.rawQrUri);
+    setDraftAllowedPackages(undefined);
     setImportUri('');
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
       () => {}
@@ -160,6 +185,8 @@ export default function QrStandeeScreen() {
       vpa: draftVpa.trim(),
       merchantCode: draftMc.trim(),
       rawQrUri: draftRawQrUri,
+      linkedAccountLast4: draftLast4.replace(/\D/g, '').slice(-4),
+      qrAllowedPackages: draftAllowedPackages,
     });
     setShowEditModal(false);
     showToast('Shop QR updated', 'success');
@@ -197,6 +224,8 @@ export default function QrStandeeScreen() {
             setDraftVpa(merchant.vpa);
             setDraftMc(merchant.merchantCode || '');
             setDraftRawQrUri(merchant.rawQrUri);
+            setDraftLast4(merchant.linkedAccountLast4 || '');
+            setDraftAllowedPackages(merchant.qrAllowedPackages);
             setShowEditModal(true);
           }}
           style={[styles.editPill, { backgroundColor: theme.surface }]}
@@ -316,6 +345,33 @@ export default function QrStandeeScreen() {
           </Text>
         </Pressable>
       ) : null}
+
+      <View
+        style={[
+          styles.isolationCard,
+          { backgroundColor: theme.surface },
+        ]}
+      >
+        <MaterialCommunityIcons
+          name={settings.onlyAddedQrAlerts ? 'shield-check' : 'shield-off-outline'}
+          size={18}
+          color={settings.onlyAddedQrAlerts ? theme.success : theme.textMuted}
+        />
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.isolationTitle, { color: theme.text }]}>
+            {settings.onlyAddedQrAlerts
+              ? `Only Added QR Mode Active (${activeProviderLabel})`
+              : 'Listening to All QRs & Apps'}
+          </Text>
+          <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
+            {settings.onlyAddedQrAlerts
+              ? merchant.linkedAccountLast4
+                ? `Blocks other UPI apps and Bank SMS not ending in **${merchant.linkedAccountLast4}`
+                : `Ignores payments received on other UPI apps. Tap Edit / Scan to add Bank A/c last 4 for Bank SMS.`
+              : 'All incoming UPI & Bank SMS alerts will announce'}
+          </Text>
+        </View>
+      </View>
 
       {/* Soundbox Desk / Kiosk Mode Modal (QR + Live Payment Flash) */}
       <Modal
@@ -455,117 +511,194 @@ export default function QrStandeeScreen() {
           onPress={() => setShowEditModal(false)}
         >
           <Pressable
-            style={[styles.sheet, { backgroundColor: theme.surface }]}
+            style={[styles.sheet, { backgroundColor: theme.surface, maxHeight: '88%' }]}
             onPress={() => {}}
           >
             <View style={[styles.handle, { backgroundColor: theme.border }]} />
-            <Text style={[styles.sheetTitle, { color: theme.text }]}>
-              Merchant UPI Details
-            </Text>
-
-            <Pressable
-              onPress={() => setShowScanner(true)}
-              style={[styles.scanCta, { backgroundColor: theme.primaryLight }]}
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
             >
-              <MaterialCommunityIcons
-                name="qrcode-scan"
-                size={18}
-                color={theme.primaryAccent}
-              />
-              <Text style={[styles.scanCtaText, { color: theme.primaryAccent }]}>
-                Scan Existing Shop QR Sticker
+              <Text style={[styles.sheetTitle, { color: theme.text }]}>
+                Merchant UPI Details
               </Text>
-            </Pressable>
 
-            <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-              Shop Display Name
-            </Text>
-            <TextInput
-              value={draftName}
-              onChangeText={setDraftName}
-              placeholder="Your Shop Name"
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.textInput,
-                { backgroundColor: theme.background, color: theme.text },
-              ]}
-            />
+              <Pressable
+                onPress={() => setShowScanner(true)}
+                style={[styles.scanCta, { backgroundColor: theme.primaryLight }]}
+              >
+                <MaterialCommunityIcons
+                  name="qrcode-scan"
+                  size={18}
+                  color={theme.primaryAccent}
+                />
+                <Text style={[styles.scanCtaText, { color: theme.primaryAccent }]}>
+                  Scan Existing Shop QR Sticker
+                </Text>
+              </Pressable>
 
-            <Text
-              style={[
-                styles.fieldLabel,
-                { color: theme.textMuted, marginTop: 12 },
-              ]}
-            >
-              Universal UPI ID (VPA)
-            </Text>
-            <TextInput
-              value={draftVpa}
-              onChangeText={(val) => {
-                setDraftVpa(val);
-                setDraftRawQrUri(undefined);
-              }}
-              autoCapitalize="none"
-              placeholder="merchant@ybl / @okaxis / @paytm"
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.textInput,
-                { backgroundColor: theme.background, color: theme.text },
-              ]}
-            />
-
-            <Text
-              style={[
-                styles.fieldLabel,
-                { color: theme.textMuted, marginTop: 14 },
-              ]}
-            >
-              Or Paste UPI QR Link
-            </Text>
-            <View style={styles.importRow}>
+              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                Shop Display Name
+              </Text>
               <TextInput
-                value={importUri}
-                onChangeText={setImportUri}
-                autoCapitalize="none"
-                placeholder="Paste upi://pay?pa=..."
+                value={draftName}
+                onChangeText={setDraftName}
+                placeholder="Your Shop Name"
                 placeholderTextColor={theme.textMuted}
                 style={[
                   styles.textInput,
-                  {
-                    flex: 1,
-                    backgroundColor: theme.background,
-                    color: theme.text,
-                  },
+                  { backgroundColor: theme.background, color: theme.text },
                 ]}
               />
-              <Pressable
-                onPress={handleImportUpiUri}
+
+              <Text
                 style={[
-                  styles.importBtn,
-                  { backgroundColor: theme.primaryLight },
+                  styles.fieldLabel,
+                  { color: theme.textMuted, marginTop: 12 },
                 ]}
               >
-                <Text
-                  style={[styles.importBtnText, { color: theme.primaryAccent }]}
-                >
-                  Import
-                </Text>
-              </Pressable>
-            </View>
+                Universal UPI ID (VPA)
+              </Text>
+              <TextInput
+                value={draftVpa}
+                onChangeText={(val) => {
+                  setDraftVpa(val);
+                  setDraftRawQrUri(undefined);
+                  setDraftAllowedPackages(undefined);
+                }}
+                autoCapitalize="none"
+                placeholder="merchant@ybl / @okaxis / @paytm"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.textInput,
+                  { backgroundColor: theme.background, color: theme.text },
+                ]}
+              />
 
-            <Pressable
-              onPress={handleSaveProfile}
-              style={[
-                styles.primaryBtn,
-                {
-                  marginTop: 18,
-                  flex: undefined,
-                  backgroundColor: theme.primary,
-                },
-              ]}
-            >
-              <Text style={styles.primaryBtnText}>Save QR Details</Text>
-            </Pressable>
+              <Text
+                style={[
+                  styles.fieldLabel,
+                  { color: theme.textMuted, marginTop: 12 },
+                ]}
+              >
+                QR Receiving App ({draftInferredProvider.label})
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 4 }}
+              >
+                <View style={styles.chipRow}>
+                  {QR_PROVIDER_APP_GROUPS.map((grp) => {
+                    const active =
+                      (draftAllowedPackages &&
+                        draftAllowedPackages.join(',') === grp.packages.join(',')) ||
+                      (!draftAllowedPackages &&
+                        draftInferredProvider.packages.join(',') ===
+                          grp.packages.join(','));
+                    return (
+                      <Pressable
+                        key={grp.id}
+                        onPress={() => setDraftAllowedPackages(grp.packages)}
+                        style={[
+                          styles.providerChip,
+                          {
+                            backgroundColor: active
+                              ? theme.primary
+                              : theme.background,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.providerChipText,
+                            { color: active ? '#FFFFFF' : theme.textSecondary },
+                          ]}
+                        >
+                          {grp.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+
+              <Text
+                style={[
+                  styles.fieldLabel,
+                  { color: theme.textMuted, marginTop: 12 },
+                ]}
+              >
+                Linked Bank A/c Last 4 Digits (Bank SMS Filter)
+              </Text>
+              <TextInput
+                value={draftLast4}
+                onChangeText={(val) =>
+                  setDraftLast4(val.replace(/\D/g, '').slice(0, 4))
+                }
+                keyboardType="number-pad"
+                maxLength={4}
+                placeholder="e.g. 4812 (optional, blocks other bank accounts)"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.textInput,
+                  { backgroundColor: theme.background, color: theme.text },
+                ]}
+              />
+
+              <Text
+                style={[
+                  styles.fieldLabel,
+                  { color: theme.textMuted, marginTop: 14 },
+                ]}
+              >
+                Or Paste UPI QR Link
+              </Text>
+              <View style={styles.importRow}>
+                <TextInput
+                  value={importUri}
+                  onChangeText={setImportUri}
+                  autoCapitalize="none"
+                  placeholder="Paste upi://pay?pa=..."
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.textInput,
+                    {
+                      flex: 1,
+                      backgroundColor: theme.background,
+                      color: theme.text,
+                    },
+                  ]}
+                />
+                <Pressable
+                  onPress={handleImportUpiUri}
+                  style={[
+                    styles.importBtn,
+                    { backgroundColor: theme.primaryLight },
+                  ]}
+                >
+                  <Text
+                    style={[styles.importBtnText, { color: theme.primaryAccent }]}
+                  >
+                    Import
+                  </Text>
+                </Pressable>
+              </View>
+
+              <Pressable
+                onPress={handleSaveProfile}
+                style={[
+                  styles.primaryBtn,
+                  {
+                    marginTop: 18,
+                    flex: undefined,
+                    backgroundColor: theme.primary,
+                  },
+                ]}
+              >
+                <Text style={styles.primaryBtnText}>Save QR Details</Text>
+              </Pressable>
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>
@@ -578,6 +711,7 @@ export default function QrStandeeScreen() {
           if (result.businessName) setDraftName(result.businessName);
           setDraftMc(result.merchantCode || '');
           setDraftRawQrUri(result.rawQrUri);
+          setDraftAllowedPackages(undefined);
           showToast(`Imported ${result.vpa}`, 'success');
         }}
       />
@@ -959,5 +1093,37 @@ const styles = StyleSheet.create({
   importBtnText: {
     fontSize: 13,
     fontFamily: FontFamily.bold,
+  },
+  isolationCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    borderRadius: 14,
+    padding: 12,
+    marginTop: 10,
+  },
+  isolationTitle: {
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
+  },
+  isolationSub: {
+    fontSize: 11,
+    fontFamily: FontFamily.regular,
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  providerChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  providerChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
   },
 });

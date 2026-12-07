@@ -18,7 +18,11 @@ import {
   cardShadowStyle,
 } from '@/src/constants/theme';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
-import { WATCHED_UPI_APPS } from '@/src/utils/upiParser';
+import {
+  QR_PROVIDER_APP_GROUPS,
+  WATCHED_UPI_APPS,
+  inferQrProviderFromVpa,
+} from '@/src/utils/upiParser';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
 
 type ActiveSheet = 'voice' | 'devices' | 'reliability' | 'developer' | null;
@@ -71,9 +75,20 @@ export default function SettingsScreen() {
   const [phoneInput, setPhoneInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
   const [otpSentInfo, setOtpSentInfo] = useState<string | null>(null);
+  const [accountLast4Input, setAccountLast4Input] = useState(
+    merchant.linkedAccountLast4 || ''
+  );
   const [sampleNotification, setSampleNotification] = useState(
     'CRED - Received Rs. 450 from Priya Nair via UPI. UTR 412398765432'
   );
+
+  const inferredProvider = inferQrProviderFromVpa(merchant.vpa);
+  const activeQrProviderLabel =
+    (merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0
+      ? QR_PROVIDER_APP_GROUPS.find(
+          (g) => g.packages.join(',') === merchant.qrAllowedPackages?.join(',')
+        )?.label || 'Custom App'
+      : inferredProvider.label) || 'Added QR';
 
   const currentLangObj = VOICE_LANGUAGES.find((l) => l.code === settings.language);
 
@@ -282,14 +297,21 @@ export default function SettingsScreen() {
         <MenuRow
           theme={theme}
           icon="shield-check-outline"
-          title="Background & Universal UPI"
+          title="Background & Added QR Filter"
           subtitle={
-            settings.universalListenAllApps
-              ? 'All UPI Apps • ' + (reliabilityHealthy ? 'Healthy' : 'Check Needed')
-              : 'Selected Apps Only'
+            (settings.onlyAddedQrAlerts
+              ? `Only Added QR (${activeQrProviderLabel})`
+              : settings.universalListenAllApps
+                ? 'All UPI Apps'
+                : 'Selected Apps') +
+            ' • ' +
+            (reliabilityHealthy ? 'Healthy' : 'Check Needed')
           }
           badge={!reliabilityHealthy ? 'Action' : undefined}
-          onPress={() => setActiveSheet('reliability')}
+          onPress={() => {
+            setAccountLast4Input(merchant.linkedAccountLast4 || '');
+            setActiveSheet('reliability');
+          }}
           showDivider
         />
         <MenuRow
@@ -363,6 +385,13 @@ export default function SettingsScreen() {
                 })}
               </View>
 
+              <ToggleRow
+                theme={theme}
+                label="Always Keep Volume at 100%"
+                sub="Auto-maximizes media volume when opening app & before every alert"
+                value={settings.autoMaxVolume}
+                onValueChange={(v) => updateSettings({ autoMaxVolume: v })}
+              />
               <ToggleRow
                 theme={theme}
                 label="Play Chime Before Voice"
@@ -653,7 +682,7 @@ export default function SettingsScreen() {
           <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
             <SheetHeader
               theme={theme}
-              title="Background & Universal UPI"
+              title="Added QR & Background UPI"
               onClose={() => setActiveSheet(null)}
             />
             <ScrollView showsVerticalScrollIndicator={false}>
@@ -674,8 +703,131 @@ export default function SettingsScreen() {
 
               <ToggleRow
                 theme={theme}
+                label="Only Added QR Alerts (Ignore Other QRs)"
+                sub={`Only rings for ${merchant.vpa}'s app (${activeQrProviderLabel})${
+                  merchant.linkedAccountLast4
+                    ? ` & Bank A/c **${merchant.linkedAccountLast4}`
+                    : ''
+                }. Payments on other QR apps stay silent.`}
+                value={settings.onlyAddedQrAlerts}
+                onValueChange={(v) =>
+                  updateSettings({ onlyAddedQrAlerts: v })
+                }
+              />
+
+              {settings.onlyAddedQrAlerts ? (
+                <View
+                  style={[
+                    styles.qrFilterCard,
+                    { backgroundColor: theme.background },
+                  ]}
+                >
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0 }]}>
+                    QR Receiving App ({activeQrProviderLabel})
+                  </Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ marginBottom: 10 }}
+                  >
+                    <View style={styles.chipRow}>
+                      {QR_PROVIDER_APP_GROUPS.map((grp) => {
+                        const active =
+                          (merchant.qrAllowedPackages &&
+                            merchant.qrAllowedPackages.length > 0 &&
+                            merchant.qrAllowedPackages.join(',') ===
+                              grp.packages.join(',')) ||
+                          ((!merchant.qrAllowedPackages ||
+                            merchant.qrAllowedPackages.length === 0) &&
+                            inferredProvider.packages.join(',') ===
+                              grp.packages.join(','));
+                        return (
+                          <Pressable
+                            key={grp.id}
+                            onPress={() => {
+                              void saveMerchantProfile({
+                                qrAllowedPackages: grp.packages,
+                              });
+                              showToast(`Receiving app set to ${grp.label}`, 'success');
+                            }}
+                            style={[
+                              styles.providerChip,
+                              {
+                                backgroundColor: active
+                                  ? theme.primary
+                                  : theme.surface,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.providerChipText,
+                                {
+                                  color: active ? '#FFFFFF' : theme.textSecondary,
+                                },
+                              ]}
+                            >
+                              {grp.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 2 }]}>
+                    Linked Bank A/c Last 4 Digits (Bank SMS Filter)
+                  </Text>
+                  <View style={styles.inlineRow}>
+                    <TextInput
+                      value={accountLast4Input}
+                      onChangeText={(txt) =>
+                        setAccountLast4Input(txt.replace(/\D/g, '').slice(0, 4))
+                      }
+                      keyboardType="number-pad"
+                      maxLength={4}
+                      placeholder="e.g. 4812"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.surface,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={() => {
+                        const clean4 = accountLast4Input.replace(/\D/g, '').slice(-4);
+                        setAccountLast4Input(clean4);
+                        void saveMerchantProfile({ linkedAccountLast4: clean4 });
+                        showToast(
+                          clean4.length === 4
+                            ? `Bank SMS locked to A/c **${clean4}`
+                            : 'Cleared Bank A/c SMS filter',
+                          'success'
+                        );
+                      }}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Save</Text>
+                    </Pressable>
+                  </View>
+
+                  <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
+                    UPI push alerts do not contain your QR ID. Filtering isolates payments by the Added QR&apos;s UPI app and Linked Bank A/c last 4 digits (for SMS). Two different QRs on the exact same app and same bank account cannot be distinguished from OS notifications alone.
+                  </Text>
+                </View>
+              ) : null}
+
+              <ToggleRow
+                theme={theme}
                 label="Universal Mode (All UPI Apps)"
-                sub="Detects PhonePe, GPay, Paytm, BHIM, Amazon Pay, CRED, WhatsApp Pay & Bank SMS automatically"
+                sub="Captures all installed payment & SMS notifications before applying the Added-QR filter"
                 value={settings.universalListenAllApps}
                 onValueChange={(v) =>
                   updateSettings({ universalListenAllApps: v })
@@ -1483,5 +1635,30 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     marginBottom: 10,
     textAlign: 'center',
+  },
+  qrFilterCard: {
+    borderRadius: 14,
+    padding: 12,
+    marginTop: 8,
+    marginBottom: 6,
+  },
+  chipRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  providerChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  providerChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+  },
+  qrLimitNote: {
+    fontSize: 11,
+    fontFamily: FontFamily.regular,
+    lineHeight: 15,
+    marginTop: 8,
   },
 });

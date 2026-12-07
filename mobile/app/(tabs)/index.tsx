@@ -27,6 +27,10 @@ import { TransactionRow } from '@/src/components/TransactionRow';
 import { ReceiptModal } from '@/src/components/ReceiptModal';
 import { SkeletonList } from '@/src/components/SkeletonList';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
+import {
+  QR_PROVIDER_APP_GROUPS,
+  inferQrProviderFromVpa,
+} from '@/src/utils/upiParser';
 import { PaymentTransaction } from '@/src/types/soundbox';
 
 const TEST_APPS = ['PhonePe', 'Google Pay', 'Paytm', 'BHIM', 'Amazon Pay', 'CRED'];
@@ -49,6 +53,7 @@ export default function SoundboxHomeScreen() {
     recentNotificationsLog,
     ttsLanguageAvailable,
     mediaVolumePercent,
+    volumeDndBlocked,
     isSpeaking,
     speakingQueueCount,
     lastSpokenText,
@@ -63,6 +68,8 @@ export default function SoundboxHomeScreen() {
     openAppInfoSettings,
     requestSmsBackupAccess,
     rebindAndroidListener,
+    maximizeVolumeNow,
+    openDndPolicyAccess,
     openTtsVoiceInstall,
   } = useSoundbox();
 
@@ -153,7 +160,18 @@ export default function SoundboxHomeScreen() {
                     : needsAndroidPermission
                       ? 'Notification Access Needed'
                       : androidListenerStatus === 'authorized'
-                        ? `Listening • Real UPI Ready`
+                        ? settings.onlyAddedQrAlerts
+                          ? `Listening • Only ${
+                              (merchant.qrAllowedPackages?.length
+                                ? QR_PROVIDER_APP_GROUPS.find(
+                                    (g) =>
+                                      g.packages.join(',') ===
+                                      merchant.qrAllowedPackages?.join(',')
+                                  )?.label
+                                : undefined) ||
+                              inferQrProviderFromVpa(merchant.vpa).label
+                            }`
+                          : `Listening • All QRs`
                         : isListening
                           ? `Listening • ${Math.max(1, connectedDevices.length)} device${
                               connectedDevices.length > 1 ? 's' : ''
@@ -499,7 +517,22 @@ export default function SoundboxHomeScreen() {
               <Text style={[styles.liveDiagBadge, { color: smsPermissionGranted ? theme.success : theme.textMuted }]}>
                 ● Bank SMS: {smsPermissionGranted ? 'Active' : 'Off'}
               </Text>
+              <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent >= 90 ? theme.success : theme.danger }]}>
+                ● Vol: {mediaVolumePercent}%
+              </Text>
             </View>
+            <Text
+              style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
+              numberOfLines={1}
+            >
+              {settings.onlyAddedQrAlerts
+                ? `QR Filter: ${merchant.vpa}${
+                    merchant.linkedAccountLast4
+                      ? ` • Bank A/c **${merchant.linkedAccountLast4}`
+                      : ' (App-matched)'
+                  }`
+                : 'QR Filter: Off (Announcing all UPI & Bank alerts)'}
+            </Text>
             <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
               {latestDiag
                 ? `Last signal: ${latestDiag.outcome} (${latestDiag.pkg})`
@@ -528,8 +561,8 @@ export default function SoundboxHomeScreen() {
           </Pressable>
         ) : null}
 
-        {/* Low Media Volume Guard with Interactive Test Chime */}
-        {mediaVolumePercent < 25 ? (
+        {/* Media Volume Guard (keeps counter volume at 100%) */}
+        {mediaVolumePercent < 95 ? (
           <View
             style={[
               styles.alertStrip,
@@ -542,13 +575,19 @@ export default function SoundboxHomeScreen() {
               color={theme.danger}
             />
             <Text style={[styles.alertText, { color: theme.danger }]}>
-              Media volume is {mediaVolumePercent}%. Raise volume for alerts.
+              {volumeDndBlocked
+                ? `Volume at ${mediaVolumePercent}% (blocked by Do Not Disturb).`
+                : `Media volume is ${mediaVolumePercent}% (recommend 100% for shop alerts).`}
             </Text>
             <Pressable
-              onPress={() => void playChimeTest()}
+              onPress={() =>
+                volumeDndBlocked ? void openDndPolicyAccess() : void maximizeVolumeNow()
+              }
               style={[styles.chimeCheckBtn, { backgroundColor: theme.danger }]}
             >
-              <Text style={styles.chimeCheckText}>Chime</Text>
+              <Text style={styles.chimeCheckText}>
+                {volumeDndBlocked ? 'Allow DND' : 'Set 100%'}
+              </Text>
             </Pressable>
           </View>
         ) : null}

@@ -24,7 +24,12 @@ import {
   SoundboxSettings,
 } from '../types/soundbox';
 import { ThemePalette, getThemePalette } from '../constants/theme';
-import { WATCHED_UPI_APPS, parseUpiNotification } from '../utils/upiParser';
+import {
+  WATCHED_UPI_APPS,
+  inferQrProviderFromVpa,
+  matchesAddedQrFilter,
+  parseUpiNotification,
+} from '../utils/upiParser';
 import { buildAnnouncementText } from '../utils/voiceTemplates';
 import { soundboxAudio } from '../services/soundboxAudio';
 import {
@@ -34,6 +39,7 @@ import {
 import {
   checkTtsLanguageAvailable,
   drainPendingNativeTransactions,
+  ensureMaxMediaVolume,
   getAndroidListenerStatus,
   getAndroidSmsPermissionGranted,
   getHasSeenSensitiveRedaction,
@@ -43,6 +49,7 @@ import {
   isBatteryOptimizationIgnored,
   isNativeAndroidListenerAvailable,
   openAndroidAppInfoSettings,
+  openDndPolicySettings,
   openTtsVoiceInstallSettings,
   requestAndroidListenerRebind,
   requestAndroidNotificationAccess,
@@ -52,7 +59,10 @@ import {
   stopAndroidForegroundService,
   subscribeToAndroidUpiNotifications,
   subscribeToForegroundStopped,
+  subscribeToVolumeChanged,
   syncAudioPrefsToNative,
+  syncAddedQrConfigToNative,
+  syncAutoMaxVolumeToNative,
   syncBackendConfigToNative,
   syncSoundboxActiveToNative,
   syncUniversalListenToNative,
@@ -109,12 +119,14 @@ const DEFAULT_SETTINGS: SoundboxSettings = {
   language: 'hi-IN',
   speechRate: 0.95,
   speechPitch: 1.0,
+  autoMaxVolume: true,
   keepScreenAwake: true,
   backendUrl: getDefaultBackendUrl(),
   deviceName: Platform.OS === 'ios' ? 'Counter iPhone' : 'Counter Android',
   deviceRole: 'owner',
   androidListenerEnabled: true,
   universalListenAllApps: true,
+  onlyAddedQrAlerts: true,
   foregroundServiceEnabled: true,
   hasCompletedOnboarding: false,
   themePreference: 'system',
@@ -209,6 +221,7 @@ interface SoundboxContextValue {
   ttsLanguageAvailable: boolean;
   batteryOptimizedOff: boolean;
   mediaVolumePercent: number;
+  volumeDndBlocked: boolean;
   pendingSyncCount: number;
   isSpeaking: boolean;
   speakingQueueCount: number;
@@ -247,6 +260,8 @@ interface SoundboxContextValue {
   requestSmsBackupAccess: () => Promise<boolean>;
   rebindAndroidListener: () => Promise<void>;
   requestBatteryWhitelist: () => Promise<void>;
+  maximizeVolumeNow: () => Promise<void>;
+  openDndPolicyAccess: () => Promise<void>;
   openTtsVoiceInstall: () => Promise<void>;
 }
 
@@ -278,6 +293,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const [ttsLanguageAvailable, setTtsLanguageAvailable] = useState(true);
   const [batteryOptimizedOff, setBatteryOptimizedOff] = useState(true);
   const [mediaVolumePercent, setMediaVolumePercent] = useState(100);
+  const [volumeDndBlocked, setVolumeDndBlocked] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speakingQueueCount, setSpeakingQueueCount] = useState(0);
@@ -337,7 +353,17 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           AsyncStorage.getItem(STORAGE_PENDING_INGEST_KEY),
         ]);
         if (mRaw) setMerchant({ ...DEFAULT_MERCHANT, ...JSON.parse(mRaw) });
-        if (sRaw) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(sRaw) });
+        if (sRaw) {
+          const parsedSettings = JSON.parse(sRaw);
+          setSettings({
+            ...DEFAULT_SETTINGS,
+            ...parsedSettings,
+            onlyAddedQrAlerts:
+              typeof parsedSettings.onlyAddedQrAlerts === 'boolean'
+                ? parsedSettings.onlyAddedQrAlerts
+                : true,
+          });
+        }
         if (aRaw) setAuthSession(JSON.parse(aRaw));
         if (pRaw) {
           const queued = JSON.parse(pRaw) as PaymentTransaction[];
@@ -560,13 +586,19 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setSyncError(null);
       setNextCursor(data.nextCursor);
       if (data.merchant) {
-        const preservedRawQr =
-          data.merchant.vpa === merchantRef.current.vpa
-            ? merchantRef.current.rawQrUri
-            : undefined;
-        const mergedMerchant = preservedRawQr
-          ? { ...data.merchant, rawQrUri: preservedRawQr }
-          : data.merchant;
+        const sameVpa = data.merchant.vpa === merchantRef.current.vpa;
+        const mergedMerchant: MerchantProfile = {
+          ...data.merchant,
+          ...(sameVpa && merchantRef.current.rawQrUri
+            ? { rawQrUri: merchantRef.current.rawQrUri }
+            : {}),
+          ...(merchantRef.current.linkedAccountLast4 !== undefined
+            ? { linkedAccountLast4: merchantRef.current.linkedAccountLast4 }
+            : {}),
+          ...(sameVpa && merchantRef.current.qrAllowedPackages !== undefined
+            ? { qrAllowedPackages: merchantRef.current.qrAllowedPackages }
+            : {}),
+        };
         setMerchant(mergedMerchant);
         AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => {});
       }
@@ -801,14 +833,20 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshAndroidDiagnostics = useCallback(async () => {
-    const [status, bound, smsOk, redacted, batteryOff, vol, langAvail, diagLog] =
+    const [status, bound, smsOk, redacted, batteryOff, maxRes, langAvail, diagLog] =
       await Promise.all([
         getAndroidListenerStatus(),
         isAndroidListenerBound(),
         getAndroidSmsPermissionGranted(),
         getHasSeenSensitiveRedaction(),
         isBatteryOptimizationIgnored(),
-        getMediaVolumePercent(),
+        settingsRef.current.autoMaxVolume
+          ? ensureMaxMediaVolume(true)
+          : getMediaVolumePercent().then((pct) => ({
+              percent: pct,
+              isFixed: false,
+              dndBlocked: false,
+            })),
         checkTtsLanguageAvailable(settingsRef.current.language),
         getRecentNotificationsDiagnostic(),
       ]);
@@ -817,7 +855,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     setSmsPermissionGranted(smsOk);
     setSensitiveRedactedSeen(redacted);
     setBatteryOptimizedOff(batteryOff);
-    setMediaVolumePercent(vol);
+    setMediaVolumePercent(maxRes.percent);
+    setVolumeDndBlocked(maxRes.dndBlocked);
     setTtsLanguageAvailable(langAvail);
     setRecentNotificationsLog(diagLog);
 
@@ -853,9 +892,21 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const effectivePackages = settings.universalListenAllApps
       ? []
       : settings.watchedPackages;
+    const resolvedQrPackages =
+      merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0
+        ? merchant.qrAllowedPackages
+        : inferQrProviderFromVpa(merchant.vpa).packages;
     void syncSoundboxActiveToNative(settings.isSoundboxActive);
+    void syncAutoMaxVolumeToNative(settings.autoMaxVolume);
     void syncUniversalListenToNative(settings.universalListenAllApps);
     void syncWatchedPackagesToNative(effectivePackages);
+    void syncAddedQrConfigToNative({
+      onlyAddedQr: settings.onlyAddedQrAlerts,
+      vpa: merchant.vpa,
+      businessName: merchant.businessName,
+      accountLast4: merchant.linkedAccountLast4,
+      allowedPackages: resolvedQrPackages,
+    });
     void syncVoiceLanguageToNative(settings.language);
     void syncAudioPrefsToNative({
       rate: settings.speechRate,
@@ -889,16 +940,34 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       void updateSettings({ isSoundboxActive: false });
     });
 
+    const volSub = subscribeToVolumeChanged((pct) => {
+      setMediaVolumePercent(pct);
+    });
+
     if (!settings.androidListenerEnabled) {
       return () => {
         appSub.remove();
         stopSub();
+        volSub();
       };
     }
 
     const unsub = subscribeToAndroidUpiNotifications(
       effectivePackages,
-      (parsed, alreadyAnnounced) => {
+      (parsed, alreadyAnnounced, packageName) => {
+        if (settingsRef.current.onlyAddedQrAlerts) {
+          const qrMatch = matchesAddedQrFilter({
+            packageName,
+            rawText: parsed.rawText,
+            addedQrVpa: merchantRef.current.vpa,
+            allowedPackages: merchantRef.current.qrAllowedPackages,
+            linkedAccountLast4: merchantRef.current.linkedAccountLast4,
+          });
+          if (!qrMatch.matched) {
+            void refreshDiagnosticLog();
+            return;
+          }
+        }
         const tx: PaymentTransaction = {
           id: `ntf_${Date.now()}`,
           merchantId: merchantRef.current.merchantId,
@@ -922,14 +991,17 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     return () => {
       appSub.remove();
       stopSub();
+      volSub();
       unsub();
     };
   }, [
     hydrated,
     settings.androidListenerEnabled,
     settings.universalListenAllApps,
+    settings.onlyAddedQrAlerts,
     settings.foregroundServiceEnabled,
     settings.isSoundboxActive,
+    settings.autoMaxVolume,
     settings.watchedPackages,
     settings.language,
     settings.speechRate,
@@ -941,6 +1013,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     settings.deviceRole,
     merchant.merchantId,
     merchant.businessName,
+    merchant.vpa,
+    merchant.linkedAccountLast4,
+    merchant.qrAllowedPackages,
     authSession.token,
     refreshAndroidDiagnostics,
     refreshDiagnosticLog,
@@ -962,6 +1037,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             : updates.vpa && updates.vpa !== merchantRef.current.vpa
               ? undefined
               : merchantRef.current.rawQrUri,
+        qrAllowedPackages:
+          updates.qrAllowedPackages !== undefined
+            ? updates.qrAllowedPackages
+            : updates.vpa && updates.vpa !== merchantRef.current.vpa
+              ? undefined
+              : merchantRef.current.qrAllowedPackages,
+        linkedAccountLast4:
+          updates.linkedAccountLast4 !== undefined
+            ? updates.linkedAccountLast4.replace(/\D/g, '').slice(-4)
+            : merchantRef.current.linkedAccountLast4,
       };
       setMerchant(localNext);
       AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => {});
@@ -979,9 +1064,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           },
           authRef.current.token
         );
-        const mergedMerchant = localNext.rawQrUri
-          ? { ...serverMerchant, rawQrUri: localNext.rawQrUri }
-          : serverMerchant;
+        const mergedMerchant: MerchantProfile = {
+          ...serverMerchant,
+          ...(localNext.rawQrUri ? { rawQrUri: localNext.rawQrUri } : {}),
+          ...(localNext.linkedAccountLast4 !== undefined
+            ? { linkedAccountLast4: localNext.linkedAccountLast4 }
+            : {}),
+          ...(localNext.qrAllowedPackages !== undefined
+            ? { qrAllowedPackages: localNext.qrAllowedPackages }
+            : {}),
+        };
         setMerchant(mergedMerchant);
         AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => {});
       } catch {
@@ -1082,6 +1174,21 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       if (!parsed.isPaymentCredit) {
         return { accepted: false, reason: parsed.reason };
       }
+      if (settingsRef.current.onlyAddedQrAlerts) {
+        const qrMatch = matchesAddedQrFilter({
+          packageName: input.packageName,
+          rawText: parsed.rawText,
+          addedQrVpa: merchantRef.current.vpa,
+          allowedPackages: merchantRef.current.qrAllowedPackages,
+          linkedAccountLast4: merchantRef.current.linkedAccountLast4,
+        });
+        if (!qrMatch.matched) {
+          return {
+            accepted: false,
+            reason: `Ignored (Other QR): ${qrMatch.reason || 'Does not match Added QR'}`,
+          };
+        }
+      }
       const tx: PaymentTransaction = {
         id: `test_ntf_${Date.now()}`,
         merchantId: merchantRef.current.merchantId,
@@ -1134,6 +1241,21 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     await requestIgnoreBatteryOptimization();
   }, []);
 
+  const maximizeVolumeNow = useCallback(async () => {
+    const res = await ensureMaxMediaVolume(true);
+    setMediaVolumePercent(res.percent);
+    setVolumeDndBlocked(res.dndBlocked);
+    if (res.dndBlocked) {
+      showToast('Do Not Disturb blocked volume change. Tap Allow DND.', 'info');
+    } else if (res.percent >= 95) {
+      showToast('Volume set to 100%', 'success');
+    }
+  }, [showToast]);
+
+  const openDndPolicyAccess = useCallback(async () => {
+    await openDndPolicySettings();
+  }, []);
+
   const openTtsVoiceInstall = useCallback(async () => {
     await openTtsVoiceInstallSettings();
   }, []);
@@ -1162,6 +1284,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     ttsLanguageAvailable,
     batteryOptimizedOff,
     mediaVolumePercent,
+    volumeDndBlocked,
     pendingSyncCount,
     isSpeaking,
     speakingQueueCount,
@@ -1194,6 +1317,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     requestSmsBackupAccess,
     rebindAndroidListener,
     requestBatteryWhitelist,
+    maximizeVolumeNow,
+    openDndPolicyAccess,
     openTtsVoiceInstall,
   };
 

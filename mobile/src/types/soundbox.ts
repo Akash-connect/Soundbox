@@ -60,6 +60,8 @@ export interface MerchantProfile {
   ownerPhone?: string | null;
   hasOwnerPin?: boolean;
   rawQrUri?: string;
+  linkedAccountLast4?: string;
+  qrAllowedPackages?: string[];
 }
 
 export interface NotificationDiagnosticEntry {
@@ -103,12 +105,14 @@ export interface SoundboxSettings {
   language: VoiceLanguageCode;
   speechRate: number;
   speechPitch: number;
+  autoMaxVolume: boolean;
   keepScreenAwake: boolean;
   backendUrl: string;
   deviceName: string;
   deviceRole: 'owner' | 'cashier';
   androidListenerEnabled: boolean;
   universalListenAllApps: boolean;
+  onlyAddedQrAlerts: boolean;
   foregroundServiceEnabled: boolean;
   hasCompletedOnboarding: boolean;
   themePreference: ThemePreference;

@@ -4,6 +4,9 @@ import {
   parseUpiNotification,
   buildUpiQrUri,
   parseUpiQrUri,
+  inferQrProviderFromVpa,
+  extractAccountLast4Mentions,
+  matchesAddedQrFilter,
 } from '../src/utils/upiParser.ts';
 import { buildAnnouncementText } from '../src/utils/voiceTemplates.ts';
 
@@ -236,4 +239,97 @@ test('builds localized English and Hindi soundbox announcements', () => {
     announceAppName: true,
   });
   assert.equal(hi, 'PhonePe पर 500 रुपये प्राप्त हुए');
+});
+
+test('infers receiving UPI app provider from VPA handle and prefix', () => {
+  const pp = inferQrProviderFromVpa('lakshmi@ybl');
+  assert.equal(pp.label, 'PhonePe');
+  assert.ok(pp.packages.includes('com.phonepe.app.business'));
+
+  const gpayBiz = inferQrProviderFromVpa('shop@okbizaxis');
+  assert.equal(gpayBiz.label, 'Google Pay for Business');
+  assert.ok(gpayBiz.packages.includes('com.google.android.apps.nbu.paisa.merchant'));
+
+  const paytmQr = inferQrProviderFromVpa('paytmqr28100505@ptys');
+  assert.equal(paytmQr.label, 'Paytm Business');
+  assert.ok(paytmQr.packages.includes('com.paytm.business'));
+
+  const bharatPe = inferQrProviderFromVpa('bharatpe.90012345@yesbank');
+  assert.equal(bharatPe.label, 'BharatPe');
+  assert.ok(bharatPe.packages.includes('com.bharatpe.merchant'));
+});
+
+test('extracts masked bank account last 4 without false-matching rupee amounts or UTRs', () => {
+  assert.deepEqual(
+    extractAccountLast4Mentions('Alert: Rs 4812.00 credited to HDFC Bank A/c **9104 by UPI-rahul@okaxis Ref 412398765432'),
+    ['9104']
+  );
+  assert.deepEqual(
+    extractAccountLast4Mentions('Dear UPI user A/C XXXXX4812 is credited by Rs.500.00 Refno 633912345678'),
+    ['4812']
+  );
+  assert.deepEqual(
+    extractAccountLast4Mentions('ICICI Bank Account ending in 7721 credited INR 250'),
+    ['7721']
+  );
+});
+
+test('isolates notifications and Bank SMS strictly to Added QR', () => {
+  // 1. PhonePe Business push matches PhonePe @ybl QR
+  const phonePeMatch = matchesAddedQrFilter({
+    packageName: 'com.phonepe.app.business',
+    rawText: 'Received Rs 500 from Rahul',
+    addedQrVpa: 'myshop@ybl',
+  });
+  assert.equal(phonePeMatch.matched, true);
+
+  // 2. Google Pay push is ignored when Added QR is PhonePe @ybl
+  const otherApp = matchesAddedQrFilter({
+    packageName: 'com.google.android.apps.nbu.paisa.user',
+    rawText: 'Rahul paid you ₹500',
+    addedQrVpa: 'myshop@ybl',
+  });
+  assert.equal(otherApp.matched, false);
+
+  // 3. Matching Bank SMS A/c **4812 accepts even when payer VPA is @okaxis
+  const hdfcSmsMatch = matchesAddedQrFilter({
+    packageName: 'sms.bank',
+    rawText: 'Alert: Rs 500 credited to HDFC Bank A/c **4812 by UPI-john@okaxis Ref 412398765432',
+    addedQrVpa: 'myshop@ybl',
+    linkedAccountLast4: '4812',
+  });
+  assert.equal(hdfcSmsMatch.matched, true);
+
+  // 4. Other Bank account SMS **9104 is rejected
+  const otherBankSms = matchesAddedQrFilter({
+    packageName: 'com.google.android.apps.messaging',
+    rawText: 'ICICI Bank Acct XX9104 credited with Rs 500 Ref 112233445566',
+    addedQrVpa: 'myshop@ybl',
+    linkedAccountLast4: '4812',
+  });
+  assert.equal(otherBankSms.matched, false);
+
+  // 5. Bank SMS without linkedAccountLast4 set is ignored cleanly
+  const unlinkedSms = matchesAddedQrFilter({
+    packageName: 'sms.bank',
+    rawText: 'A/c XX4812 credited by Rs 100 via UPI',
+    addedQrVpa: 'myshop@ybl',
+  });
+  assert.equal(unlinkedSms.matched, false);
+
+  // 6. Explicit receiver VPA mismatch rejects, match accepts
+  const explicitMismatch = matchesAddedQrFilter({
+    packageName: 'sms.bank',
+    rawText: 'Rs 200 credited to vpa other@paytm Ref 112233445566',
+    addedQrVpa: 'myshop@ybl',
+    linkedAccountLast4: '4812',
+  });
+  assert.equal(explicitMismatch.matched, false);
+
+  const explicitMatch = matchesAddedQrFilter({
+    packageName: 'sms.bank',
+    rawText: 'Rs 200 received on vpa myshop@ybl Ref 112233445566',
+    addedQrVpa: 'myshop@ybl',
+  });
+  assert.equal(explicitMatch.matched, true);
 });
