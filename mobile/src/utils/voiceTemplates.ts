@@ -79,8 +79,6 @@ export function buildAnnouncementText(params: {
   language: VoiceLanguageCode;
   announceAppName?: boolean;
   announcePayerName?: boolean;
-  announceThankYou?: boolean;
-  thankYouMessage?: string;
 }): string {
   const {
     amount,
@@ -89,8 +87,6 @@ export function buildAnnouncementText(params: {
     language,
     announceAppName = true,
     announcePayerName = false,
-    announceThankYou = false,
-    thankYouMessage = '',
   } = params;
 
   const rounded = Math.round(amount * 100) / 100;
@@ -103,42 +99,30 @@ export function buildAnnouncementText(params: {
       ? ` from ${payerName}`
       : '';
 
-  let base: string;
   switch (language) {
     case 'hi-IN':
-      base = `${announceAppName ? `${appPrefix} पर ` : ''}${amountText} रुपये प्राप्त हुए${
+      return `${announceAppName ? `${appPrefix} पर ` : ''}${amountText} रुपये प्राप्त हुए${
         announcePayerName && payerName && payerName !== 'Customer'
           ? `, ${payerName} से`
           : ''
       }`;
-      break;
     case 'mr-IN':
-      base = `${announceAppName ? `${appPrefix} वर ` : ''}${amountText} रुपये प्राप्त झाले`;
-      break;
+      return `${announceAppName ? `${appPrefix} वर ` : ''}${amountText} रुपये प्राप्त झाले`;
     case 'ta-IN':
-      base = `${announceAppName ? `${appPrefix} மூலம் ` : ''}${amountText} ரூபாய் பெறப்பட்டது`;
-      break;
+      return `${announceAppName ? `${appPrefix} மூலம் ` : ''}${amountText} ரூபாய் பெறப்பட்டது`;
     case 'te-IN':
-      base = `${announceAppName ? `${appPrefix} ద్వారా ` : ''}${amountText} రూపాయలు వచ్చాయి`;
-      break;
+      return `${announceAppName ? `${appPrefix} ద్వారా ` : ''}${amountText} రూపాయలు వచ్చాయి`;
     case 'kn-IN':
-      base = `${announceAppName ? `${appPrefix} ಮೂಲಕ ` : ''}${amountText} ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ`;
-      break;
+      return `${announceAppName ? `${appPrefix} ಮೂಲಕ ` : ''}${amountText} ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ`;
     case 'bn-IN':
-      base = `${announceAppName ? `${appPrefix}-তে ` : ''}${amountText} টাকা পাওয়া গেছে`;
-      break;
+      return `${announceAppName ? `${appPrefix}-তে ` : ''}${amountText} টাকা পাওয়া গেছে`;
     case 'gu-IN':
-      base = `${announceAppName ? `${appPrefix} પર ` : ''}${amountText} રૂપિયા મળ્યા છે`;
-      break;
+      return `${announceAppName ? `${appPrefix} પર ` : ''}${amountText} રૂપિયા મળ્યા છે`;
     case 'en-IN':
     default: {
       const unitPart = hasPaise ? amountText : `${amountText} rupees`;
       const appPart = announceAppName ? ` on ${appPrefix}` : '';
-      base = `Received ${unitPart}${appPart}${payerSuffix}`;
-      break;
+      return `Received ${unitPart}${appPart}${payerSuffix}`;
     }
   }
-
-  const cleanThankYou = announceThankYou ? String(thankYouMessage || '').trim() : '';
-  return cleanThankYou ? `${base}. ${cleanThankYou}` : base;
 }

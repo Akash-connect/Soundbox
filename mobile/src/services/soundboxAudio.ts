@@ -4,9 +4,6 @@ import { Platform } from 'react-native';
 import { SoundboxSettings, PaymentTransaction } from '../types/soundbox';
 import { buildAnnouncementText } from '../utils/voiceTemplates';
 import {
-  TtsStatusResult,
-  TtsVoiceInfo,
-  getNativeTtsStatusAndVoices,
   isNativeSpeechAvailable,
   playChimeViaNativeAndroid,
   speakViaNativeAndroid,
@@ -22,8 +19,6 @@ interface QueuedAnnouncement {
   rate: number;
   pitch: number;
   playChime: boolean;
-  volume: number;
-  voiceName?: string;
 }
 
 export interface AudioPlaybackState {
@@ -72,41 +67,7 @@ class SoundboxAudioEngine {
     }
   }
 
-  async checkTtsReadiness(languageTag: string): Promise<TtsStatusResult> {
-    if (Platform.OS === 'android') {
-      const nativeStatus = await getNativeTtsStatusAndVoices(languageTag);
-      if (nativeStatus) {
-        return nativeStatus;
-      }
-    }
-    try {
-      const voices = await Speech.getAvailableVoicesAsync();
-      const langPrefix = languageTag.split('-')[0].toLowerCase();
-      const matching: TtsVoiceInfo[] = voices
-        .filter((v) => v.language?.toLowerCase().startsWith(langPrefix))
-        .slice(0, 12)
-        .map((v) => ({
-          name: v.identifier || v.name,
-          locale: v.language,
-          networkRequired: v.quality !== Speech.VoiceQuality.Enhanced && false,
-        }));
-      return {
-        ready: voices.length > 0 || Platform.OS !== 'web',
-        languageAvailable: matching.length > 0 || langPrefix === 'en',
-        defaultEngine: Platform.OS === 'web' ? 'Web Speech API' : 'System TTS',
-        voices: matching,
-      };
-    } catch {
-      return {
-        ready: false,
-        languageAvailable: false,
-        defaultEngine: '',
-        voices: [],
-      };
-    }
-  }
-
-  async playChimeOnly(volume = 1.0) {
+  async playChimeOnly() {
     if (Platform.OS === 'web') return;
     if (isNativeSpeechAvailable()) {
       const ok = await playChimeViaNativeAndroid();
@@ -119,7 +80,7 @@ class SoundboxAudioEngine {
       } else {
         await this.chimePlayer.seekTo(0);
       }
-      this.chimePlayer.volume = Math.min(1, Math.max(0.1, volume));
+      this.chimePlayer.volume = 1.0;
       this.chimePlayer.play();
       await new Promise((resolve) => setTimeout(resolve, 480));
     } catch {
@@ -127,9 +88,7 @@ class SoundboxAudioEngine {
     }
   }
 
-  enqueueAnnouncement(item: QueuedAnnouncement, repeatCount = 1) {
-    const cleanRepeat = repeatCount >= 2 ? 2 : 1;
-    const cleanVol = Math.min(1, Math.max(0.1, item.volume ?? 1.0));
+  enqueueAnnouncement(item: QueuedAnnouncement) {
     if (isNativeSpeechAvailable()) {
       void speakViaNativeAndroid({
         text: item.text,
@@ -138,66 +97,15 @@ class SoundboxAudioEngine {
         rate: item.rate,
         pitch: item.pitch,
         playChime: item.playChime,
-        announcementVolume: cleanVol,
-        repeatCount: cleanRepeat,
-        voiceName: item.voiceName || '',
       });
       return;
     }
 
-    for (let i = 0; i < cleanRepeat; i += 1) {
-      this.queue.push({
-        ...item,
-        playChime: item.playChime && i === 0,
-        volume: cleanVol,
-      });
-    }
+    this.queue.push(item);
     this.emitState();
     if (!this.isSpeaking) {
       void this.drainQueue();
     }
-  }
-
-  async speakCustomPhrase(params: {
-    text: string;
-    fallbackEnglishText?: string;
-    language: string;
-    rate?: number;
-    pitch?: number;
-    playChime?: boolean;
-    volume?: number;
-    repeatAnnouncement?: boolean;
-    voiceName?: string;
-  }): Promise<boolean> {
-    const cleanVol = Math.min(1, Math.max(0.1, params.volume ?? 1.0));
-    const cleanRepeat = params.repeatAnnouncement ? 2 : 1;
-    if (isNativeSpeechAvailable()) {
-      return speakViaNativeAndroid({
-        text: params.text,
-        fallbackEnglishText: params.fallbackEnglishText || params.text,
-        languageTag: params.language,
-        rate: params.rate ?? 0.95,
-        pitch: params.pitch ?? 1.0,
-        playChime: params.playChime ?? true,
-        announcementVolume: cleanVol,
-        repeatCount: cleanRepeat,
-        voiceName: params.voiceName || '',
-      });
-    }
-    this.enqueueAnnouncement(
-      {
-        text: params.text,
-        fallbackEnglishText: params.fallbackEnglishText || params.text,
-        language: params.language,
-        rate: params.rate ?? 0.95,
-        pitch: params.pitch ?? 1.0,
-        playChime: params.playChime ?? true,
-        volume: cleanVol,
-        voiceName: params.voiceName,
-      },
-      cleanRepeat
-    );
-    return true;
   }
 
   announceTransaction(
@@ -211,13 +119,7 @@ class SoundboxAudioEngine {
       | 'speechPitch'
       | 'announceAppName'
       | 'announcePayerName'
-    > & {
-      announcementVolume?: number;
-      repeatAnnouncement?: boolean;
-      voiceName?: string;
-      announceThankYou?: boolean;
-      thankYouMessage?: string;
-    },
+    >,
     force = false
   ) {
     if (!force && !settings.isSoundboxActive) return '';
@@ -229,8 +131,6 @@ class SoundboxAudioEngine {
       language: settings.language,
       announceAppName: settings.announceAppName,
       announcePayerName: settings.announcePayerName,
-      announceThankYou: settings.announceThankYou,
-      thankYouMessage: settings.thankYouMessage,
     });
 
     const fallbackEnglishText = buildAnnouncementText({
@@ -240,23 +140,16 @@ class SoundboxAudioEngine {
       language: 'en-IN',
       announceAppName: settings.announceAppName,
       announcePayerName: settings.announcePayerName,
-      announceThankYou: settings.announceThankYou,
-      thankYouMessage: settings.thankYouMessage,
     });
 
-    this.enqueueAnnouncement(
-      {
-        text,
-        fallbackEnglishText,
-        language: settings.language,
-        rate: settings.speechRate,
-        pitch: settings.speechPitch,
-        playChime: settings.playChime,
-        volume: settings.announcementVolume ?? 1.0,
-        voiceName: settings.voiceName,
-      },
-      settings.repeatAnnouncement ? 2 : 1
-    );
+    this.enqueueAnnouncement({
+      text,
+      fallbackEnglishText,
+      language: settings.language,
+      rate: settings.speechRate,
+      pitch: settings.speechPitch,
+      playChime: settings.playChime,
+    });
 
     return text;
   }
@@ -269,7 +162,7 @@ class SoundboxAudioEngine {
         const next = this.queue.shift()!;
         this.emitState();
         if (next.playChime) {
-          await this.playChimeOnly(next.volume);
+          await this.playChimeOnly();
         }
         await this.speakOnce(next);
       }
@@ -295,8 +188,7 @@ class SoundboxAudioEngine {
           language: item.language,
           rate: item.rate,
           pitch: item.pitch,
-          volume: item.volume,
-          ...(item.voiceName ? { voice: item.voiceName } : {}),
+          volume: 1.0,
           onDone: done,
           onError: done,
           onStopped: done,

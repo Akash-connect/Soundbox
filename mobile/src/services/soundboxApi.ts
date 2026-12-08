@@ -1,6 +1,5 @@
 import { Platform } from 'react-native';
 import {
-  BackgroundCapabilities,
   ConnectedDevice,
   DailySummary,
   MerchantProfile,
@@ -92,20 +91,15 @@ export function toWsUrl(
 
 export async function requestOtpOnServer(
   baseUrl: string,
-  payload: { phone: string; countryCode?: string; merchantId?: string }
-): Promise<{
-  phone: string;
-  expiresInSeconds: number;
-  isExistingAccount?: boolean;
-  devOtpPreview?: string;
-}> {
+  payload: { phone: string; merchantId: string }
+): Promise<{ phone: string; expiresInSeconds: number; devOtpPreview?: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
-  const res = await fetchWithTimeout(`${cleanUrl}/api/auth/otp/request`, {
+  const res = await fetch(`${cleanUrl}/api/auth/otp/request`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Could not send OTP');
   }
@@ -116,31 +110,22 @@ export async function verifyOtpOnServer(
   baseUrl: string,
   payload: {
     phone: string;
-    countryCode?: string;
     otp: string;
-    merchantId?: string;
+    merchantId: string;
     ownerPin?: string;
     deviceName: string;
     deviceId?: string;
-    platform?: string;
   }
-): Promise<{
-  merchant: MerchantProfile;
-  device: RegisteredDevice;
-  token: string;
-  isExistingUser?: boolean;
-}> {
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
-  const res = await fetchWithTimeout(`${cleanUrl}/api/auth/otp/verify`, {
+  const res = await fetch(`${cleanUrl}/api/auth/otp/verify`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json();
   if (!res.ok) {
-    const err = new Error(data.error || 'OTP verification failed') as Error & { status?: number };
-    err.status = res.status;
-    throw err;
+    throw new Error(data.error || 'OTP verification failed');
   }
   return data;
 }
@@ -454,28 +439,4 @@ export async function registerExpoPushToken(
     headers: authHeaders(authToken),
     body: JSON.stringify({ merchantId, token, deviceName }),
   });
-}
-
-export async function sendDeviceTelemetry(
-  baseUrl: string,
-  payload: {
-    merchantId: string;
-    deviceId: string;
-    platform: string;
-    permissionStatus: 'authorized' | 'denied' | 'restricted' | 'unsupported' | 'unknown';
-    backgroundStatus?: 'enabled' | 'restricted' | 'disabled' | 'unknown';
-    backgroundCapabilities?: BackgroundCapabilities;
-    deviceName?: string;
-  },
-  authToken?: string | null
-): Promise<RegisteredDevice | null> {
-  const cleanUrl = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${cleanUrl}/api/devices/telemetry`, {
-    method: 'POST',
-    headers: authHeaders(authToken),
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) return null;
-  return data.device || null;
 }

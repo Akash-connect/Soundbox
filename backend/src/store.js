@@ -3,18 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   deriveFixedPairingCode,
-  derivePhoneMerchantId,
   deriveQrMerchantId,
   findNearDuplicateTransaction,
   normalizeAccountLast4,
   normalizeAllowedPackages,
-  normalizeAudioPrefs,
-  normalizeBackgroundCapabilities,
-  normalizeBackgroundStatus,
-  normalizeOnboardingStep,
   normalizePairingCodeInput,
-  normalizePermissionTelemetryStatus,
-  normalizeSelectedApps,
   normalizeVpa,
   parseValidCustomPairingCode,
 } from './qrHelpers.js';
@@ -54,11 +47,6 @@ function sanitizeMerchant(m) {
   const { ownerPinHash, ...rest } = m;
   return {
     ...rest,
-    businessCategory: m.businessCategory || '',
-    ownerName: m.ownerName || '',
-    businessAddress: m.businessAddress || '',
-    onboardingStep: m.onboardingStep || 'WELCOME',
-    onboardingCompleted: Boolean(m.onboardingCompleted),
     pairingCodeExpiresAt: null,
     hasOwnerPin: Boolean(ownerPinHash),
   };
@@ -151,14 +139,9 @@ export class SoundboxStore {
       this.data.merchants[id] = {
         merchantId: id,
         businessName: deriveDefaultBusinessName(id),
-        businessCategory: '',
-        ownerName: '',
-        businessAddress: '',
         vpa: '',
         merchantCode: '',
         language: 'en-IN',
-        onboardingStep: 'WELCOME',
-        onboardingCompleted: false,
         pairingCode: this._allocateFixedPairingCode(id, id),
         pairingCodeExpiresAt: null,
         ownerPinHash: null,
@@ -189,40 +172,6 @@ export class SoundboxStore {
       if (typeof updates[key] === 'string' && updates[key].trim()) {
         existing[key] = updates[key].trim();
       }
-    }
-    const optionalStringFields = ['businessCategory', 'ownerName', 'businessAddress'];
-    for (const key of optionalStringFields) {
-      if (updates[key] !== undefined) {
-        existing[key] = String(updates[key] || '').trim();
-      }
-    }
-    if (updates.onboardingStep !== undefined) {
-      const normalizedStep = normalizeOnboardingStep(updates.onboardingStep);
-      if (normalizedStep) existing.onboardingStep = normalizedStep;
-    }
-    if (updates.onboardingCompleted !== undefined) {
-      if (updates.onboardingCompleted === true) {
-        const finalName = String(existing.businessName || '').trim();
-        if (!finalName || finalName === 'Soundbox Shop' || finalName.startsWith('mob_')) {
-          const err = new Error('Business name is required before completing onboarding');
-          err.statusCode = 400;
-          throw err;
-        }
-        existing.onboardingCompleted = true;
-        existing.onboardingStep = 'COMPLETED';
-      } else {
-        existing.onboardingCompleted = false;
-      }
-    }
-    if (updates.audioPrefs !== undefined) {
-      const cleanAudio = normalizeAudioPrefs(updates.audioPrefs);
-      if (cleanAudio) {
-        existing.audioPrefs = { ...(existing.audioPrefs || {}), ...cleanAudio };
-      }
-    }
-    if (updates.selectedApps !== undefined) {
-      const cleanApps = normalizeSelectedApps(updates.selectedApps);
-      if (cleanApps) existing.selectedApps = cleanApps;
     }
     if (updates.rawQrUri !== undefined) {
       const cleanRawQr = String(updates.rawQrUri || '').trim();
@@ -267,40 +216,6 @@ export class SoundboxStore {
     existing.updatedAt = new Date().toISOString();
     this._save();
     return sanitizeMerchant(existing);
-  }
-
-  async findMerchantByOwnerPhone(ownerPhone) {
-    const clean = String(ownerPhone || '').trim();
-    if (!clean) return null;
-    const match = Object.values(this.data.merchants).find(
-      (m) => String(m.ownerPhone || '').trim() === clean
-    );
-    return sanitizeMerchant(match || null);
-  }
-
-  async resolveOrCreatePhoneMerchant({ ownerPhone, businessName = '', ownerName = '', merchantId }) {
-    const cleanPhone = String(ownerPhone || '').trim();
-    if (!cleanPhone) {
-      throw new Error('Verified owner phone is required');
-    }
-    const existingByPhone = await this.findMerchantByOwnerPhone(cleanPhone);
-    if (existingByPhone) {
-      return { merchant: existingByPhone, created: false };
-    }
-    const targetId = String(merchantId || '').trim() || derivePhoneMerchantId(cleanPhone);
-    const current = await this.getOrCreateMerchant(targetId);
-    const isFreshPlaceholder =
-      current.businessName === deriveDefaultBusinessName(targetId);
-    if (isFreshPlaceholder) {
-      this.data.merchants[targetId].businessName = '';
-    }
-    const updated = await this.updateMerchant(targetId, {
-      ownerPhone: cleanPhone,
-      businessName: businessName || undefined,
-      ownerName: ownerName || undefined,
-      onboardingStep: current.onboardingCompleted ? 'COMPLETED' : 'BUSINESS_PROFILE',
-    });
-    return { merchant: updated, created: true };
   }
 
   async findMerchantByPairingCode(pairingCode) {
@@ -538,78 +453,19 @@ export class SoundboxStore {
     };
   }
 
-  async registerDevice({
-    deviceId,
-    merchantId,
-    deviceName,
-    role = 'cashier',
-    platform = 'android',
-    permissionStatus,
-    backgroundStatus,
-    backgroundCapabilities,
-  }) {
+  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier' }) {
     const id = deviceId || `dev_${crypto.randomUUID()}`;
-    const prev = this.data.devices[id];
-    const cleanPerm =
-      permissionStatus !== undefined
-        ? normalizePermissionTelemetryStatus(permissionStatus)
-        : prev?.lastPermissionStatus || null;
-    const cleanBg =
-      backgroundStatus !== undefined
-        ? normalizeBackgroundStatus(backgroundStatus)
-        : prev?.backgroundStatus || null;
-    const cleanCaps =
-      backgroundCapabilities !== undefined
-        ? normalizeBackgroundCapabilities(backgroundCapabilities) || null
-        : prev?.backgroundCapabilities || null;
     const record = {
       deviceId: id,
       merchantId,
-      deviceName: deviceName || prev?.deviceName || 'Phone',
+      deviceName: deviceName || 'Phone',
       role,
-      platform: platform || prev?.platform || 'android',
       revoked: false,
-      lastPermissionStatus: cleanPerm,
-      lastPermissionCheckedAt:
-        permissionStatus !== undefined
-          ? new Date().toISOString()
-          : prev?.lastPermissionCheckedAt || null,
-      backgroundStatus: cleanBg,
-      backgroundCapabilities: cleanCaps,
       lastSeenAt: new Date().toISOString(),
     };
     this.data.devices[id] = record;
     this._save();
     return record;
-  }
-
-  async updateDeviceTelemetry(
-    merchantId,
-    deviceId,
-    { platform, permissionStatus, backgroundStatus, backgroundCapabilities, deviceName } = {}
-  ) {
-    const prev = this.data.devices[deviceId];
-    if (!prev || prev.merchantId !== merchantId) return null;
-    if (typeof deviceName === 'string' && deviceName.trim()) {
-      prev.deviceName = deviceName.trim();
-    }
-    if (typeof platform === 'string' && platform.trim()) {
-      prev.platform = platform.trim().toLowerCase();
-    }
-    if (permissionStatus !== undefined) {
-      prev.lastPermissionStatus = normalizePermissionTelemetryStatus(permissionStatus);
-      prev.lastPermissionCheckedAt = new Date().toISOString();
-    }
-    if (backgroundStatus !== undefined) {
-      prev.backgroundStatus = normalizeBackgroundStatus(backgroundStatus);
-    }
-    if (backgroundCapabilities !== undefined) {
-      prev.backgroundCapabilities =
-        normalizeBackgroundCapabilities(backgroundCapabilities) || null;
-    }
-    prev.lastSeenAt = new Date().toISOString();
-    this._save();
-    return prev;
   }
 
   async listDevices(merchantId) {

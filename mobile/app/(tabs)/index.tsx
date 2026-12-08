@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -7,6 +8,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -27,9 +29,14 @@ import { SkeletonList } from '@/src/components/SkeletonList';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
 import {
   QR_PROVIDER_APP_GROUPS,
+  WATCHED_UPI_APPS,
   inferQrProviderFromVpa,
 } from '@/src/utils/upiParser';
 import { PaymentTransaction } from '@/src/types/soundbox';
+
+const SIM_APPS = Array.from(
+  new Set(WATCHED_UPI_APPS.slice(0, 8).map((a) => a.label.replace(' Business', '')))
+).slice(0, 6);
 
 export default function SoundboxHomeScreen() {
   const router = useRouter();
@@ -47,6 +54,7 @@ export default function SoundboxHomeScreen() {
     isListenerBound,
     smsPermissionGranted,
     sensitiveRedactedSeen,
+    recentNotificationsLog,
     ttsLanguageAvailable,
     mediaVolumePercent,
     volumeDndBlocked,
@@ -56,8 +64,10 @@ export default function SoundboxHomeScreen() {
     syncError,
     updateSettings,
     refreshFromServer,
+    simulatePayment,
     replayTransactionVoice,
     stopVoiceAlerts,
+    playChimeTest,
     testSampleAnnouncement,
     openAndroidNotificationSettings,
     openAppInfoSettings,
@@ -70,6 +80,12 @@ export default function SoundboxHomeScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
+  const [showSimModal, setShowSimModal] = useState(false);
+  const [simAmount, setSimAmount] = useState('100');
+  const [simPayerName, setSimPayerName] = useState('');
+  const [simApp, setSimApp] = useState(
+    () => inferQrProviderFromVpa(merchant.vpa).label || SIM_APPS[0] || 'UPI'
+  );
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -99,6 +115,8 @@ export default function SoundboxHomeScreen() {
         (androidListenerStatus === 'authorized' ||
           smsPermissionGranted ||
           socketState === 'connected'));
+
+  const latestDiag = recentNotificationsLog[0] || null;
 
   const appBreakdownEntries = useMemo(() => {
     const entries = Object.entries(summary.byApp).sort((a, b) => b[1] - a[1]);
@@ -341,6 +359,28 @@ export default function SoundboxHomeScreen() {
               <Text style={styles.primaryPillText}>Test Voice</Text>
             </Pressable>
 
+            {!isCashier ? (
+              <Pressable
+                onPress={() => setShowSimModal(true)}
+                style={({ pressed }) => [
+                  styles.secondaryPill,
+                  { backgroundColor: theme.primaryLight },
+                  pressed && { opacity: 0.75 },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="flash-outline"
+                  size={16}
+                  color={theme.primaryAccent}
+                />
+                <Text
+                  style={[styles.secondaryPillText, { color: theme.primaryAccent }]}
+                >
+                  Simulate Pay
+                </Text>
+              </Pressable>
+            ) : null}
+
             <Pressable
               onPress={() => router.push('/qr')}
               style={({ pressed }) => [
@@ -492,6 +532,78 @@ export default function SoundboxHomeScreen() {
           </View>
         ) : null}
 
+        {/* Live Capture / Cashier Sync Status Strip on Android */}
+        {Platform.OS === 'android' ? (
+          <View
+            style={[
+              styles.liveDiagCard,
+              cardShadowStyle,
+              { backgroundColor: theme.surface },
+            ]}
+          >
+            {isCashier ? (
+              <>
+                <View style={styles.liveDiagRow}>
+                  <Text style={[styles.liveDiagBadge, { color: theme.primaryAccent }]}>
+                    ● Mode: Cashier (Read-only)
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent > 0 ? theme.success : theme.danger }]}>
+                    ● Vol: {mediaVolumePercent}%
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
+                    ● Sync: {socketState === 'connected' ? 'Live Cloud Alerts' : socketState}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
+                  numberOfLines={1}
+                >
+                  Connected QR: {merchant.vpa || merchant.businessName || 'Shop Account'}
+                </Text>
+                <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
+                  Real-time payment alerts sync automatically when admin phone receives UPI payments.
+                </Text>
+              </>
+            ) : (
+              <>
+                <View style={styles.liveDiagRow}>
+                  <Text style={[styles.liveDiagBadge, { color: isListenerBound ? theme.success : theme.warning }]}>
+                    ● Listener: {androidListenerStatus === 'denied' ? 'Denied' : isListenerBound ? 'Connected' : 'Reconnecting'}
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: smsPermissionGranted ? theme.success : theme.textMuted }]}>
+                    ● Bank SMS: {smsPermissionGranted ? 'Active' : 'Off'}
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent > 0 ? theme.success : theme.danger }]}>
+                    ● Vol: {mediaVolumePercent}%
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
+                    ● Sync: {socketState === 'connected' ? `${Math.max(1, connectedDevices.length)} Live` : socketState}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
+                  numberOfLines={1}
+                >
+                  {settings.onlyAddedQrAlerts
+                    ? merchant.vpa
+                      ? `QR Filter: ${merchant.vpa}${
+                          merchant.linkedAccountLast4
+                            ? ` • Bank A/c **${merchant.linkedAccountLast4}`
+                            : ' (App-matched)'
+                        }`
+                      : 'QR Filter: Sign in with your Shop QR'
+                    : 'QR Filter: Off (Announcing all UPI & Bank alerts)'}
+                </Text>
+                <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
+                  {latestDiag
+                    ? `Last signal: ${latestDiag.outcome} (${latestDiag.pkg})`
+                    : 'Waiting for incoming UPI notification or bank credit SMS...'}
+                </Text>
+              </>
+            )}
+          </View>
+        ) : null}
+
         {!isSignedIn ? (
           <View
             style={[
@@ -627,7 +739,7 @@ export default function SoundboxHomeScreen() {
               Ready for payments
             </Text>
             <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
-              Payments received on your UPI QR will appear and speak here automatically.
+              Display your universal UPI QR or tap Simulate Pay to test voice alerts across any UPI app.
             </Text>
           </View>
         ) : (
@@ -657,6 +769,130 @@ export default function SoundboxHomeScreen() {
         onClose={() => setSelectedTx(null)}
         onReplay={replayTransactionVoice}
       />
+
+      {/* Custom Payment Simulator Modal */}
+      <Modal
+        visible={showSimModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSimModal(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setShowSimModal(false)}
+        >
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: theme.surface }]}
+            onPress={() => {}}
+          >
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              Simulate Universal UPI Payment
+            </Text>
+            <Text style={[styles.modalSub, { color: theme.textSecondary }]}>
+              Test voice announcement and multi-device cashier sync
+            </Text>
+
+            <View
+              style={[styles.simInputWrap, { backgroundColor: theme.background }]}
+            >
+              <Text style={[styles.rupee, { color: theme.primaryAccent }]}>₹</Text>
+              <TextInput
+                value={simAmount}
+                onChangeText={setSimAmount}
+                keyboardType="numeric"
+                style={[styles.simInput, tabularNumsStyle, { color: theme.text }]}
+                placeholder="100"
+                placeholderTextColor={theme.textMuted}
+              />
+            </View>
+
+            <View style={styles.simChips}>
+              {['50', '100', '250', '500', '1250'].map((amt) => (
+                <Pressable
+                  key={amt}
+                  onPress={() => setSimAmount(amt)}
+                  style={[
+                    styles.simChip,
+                    { backgroundColor: theme.surfaceAlt },
+                    simAmount === amt && { backgroundColor: theme.primaryLight },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.simChipText,
+                      { color: theme.textSecondary },
+                      simAmount === amt && { color: theme.primaryAccent },
+                    ]}
+                  >
+                    ₹{amt}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={[styles.appPickLabel, { color: theme.textMuted }]}>
+              CUSTOMER NAME (OPTIONAL)
+            </Text>
+            <TextInput
+              value={simPayerName}
+              onChangeText={setSimPayerName}
+              placeholder="Customer name"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.simInputWrap,
+                {
+                  backgroundColor: theme.background,
+                  color: theme.text,
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  fontSize: 15,
+                  fontFamily: FontFamily.semiBold,
+                  marginBottom: 14,
+                },
+              ]}
+            />
+
+            <Text style={[styles.appPickLabel, { color: theme.textMuted }]}>
+              UPI APP
+            </Text>
+            <View style={styles.simApps}>
+              {SIM_APPS.map((app) => (
+                <Pressable
+                  key={app}
+                  onPress={() => setSimApp(app)}
+                  style={[
+                    styles.simAppBtn,
+                    { backgroundColor: theme.surfaceAlt },
+                    simApp === app && { backgroundColor: theme.primary },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.simAppText,
+                      { color: theme.textSecondary },
+                      simApp === app && { color: '#FFFFFF' },
+                    ]}
+                  >
+                    {app}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Pressable
+              onPress={() => {
+                const amt = Number(simAmount) || 100;
+                const payer = simPayerName.trim() || 'Customer';
+                setShowSimModal(false);
+                void simulatePayment(amt, simApp, payer);
+              }}
+              style={[styles.simSubmitBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.simSubmitText}>Trigger Payment Alert</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -922,6 +1158,90 @@ const styles = StyleSheet.create({
     marginTop: 6,
     lineHeight: 19,
   },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(10, 15, 24, 0.52)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 24,
+    padding: 20,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontFamily: FontFamily.extraBold,
+  },
+  modalSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  simInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  rupee: {
+    fontSize: 24,
+    fontFamily: FontFamily.extraBold,
+    marginRight: 8,
+  },
+  simInput: {
+    flex: 1,
+    fontSize: 24,
+    fontFamily: FontFamily.extraBold,
+  },
+  simChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  simChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  simChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  appPickLabel: {
+    fontSize: 10,
+    fontFamily: FontFamily.extraBold,
+    marginTop: 14,
+    marginBottom: 8,
+    letterSpacing: 0.6,
+  },
+  simApps: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 18,
+  },
+  simAppBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  simAppText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  simSubmitBtn: {
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+  simSubmitText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
   permGuardCard: {
     marginHorizontal: 16,
     marginTop: 12,
@@ -969,5 +1289,27 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 12,
     fontFamily: FontFamily.bold,
+  },
+  liveDiagCard: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  liveDiagRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  liveDiagBadge: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+  },
+  liveDiagPreview: {
+    fontSize: 11,
+    fontFamily: FontFamily.regular,
+    lineHeight: 15,
   },
 });

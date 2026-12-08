@@ -468,8 +468,8 @@ export default function QrStandeeScreen() {
                   : 'All incoming UPI & Bank SMS alerts will announce'}
               </Text>
               <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
-                Multi-Device Sync: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} linked)` : socketState}
-                {merchant.pairingCode ? ` • Pairing Code: ${merchant.pairingCode}` : ''}
+                Multi-Device Sync: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} linked to ${merchant.vpa})` : `Channel ${merchant.merchantId} • ${socketState}`}
+                {merchant.pairingCode ? ` • Fixed Code: ${merchant.pairingCode}` : ''}
                 {merchant.hasOwnerPin ? ' • PIN Protected' : ''}
               </Text>
             </>

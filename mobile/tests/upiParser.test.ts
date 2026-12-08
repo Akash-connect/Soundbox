@@ -241,16 +241,6 @@ test('builds localized English and Hindi soundbox announcements', () => {
     announceAppName: true,
   });
   assert.equal(hi, 'PhonePe पर 500 रुपये प्राप्त हुए');
-
-  const withThankYou = buildAnnouncementText({
-    amount: 250,
-    appName: 'Google Pay',
-    language: 'en-IN',
-    announceAppName: true,
-    announceThankYou: true,
-    thankYouMessage: 'Thank you, visit again',
-  });
-  assert.equal(withThankYou, 'Received 250 rupees on Google Pay. Thank you, visit again');
 });
 
 test('infers receiving UPI app provider from VPA handle and prefix', () => {

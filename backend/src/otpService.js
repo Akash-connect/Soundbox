@@ -4,30 +4,12 @@ import { logger } from './logger.js';
 const OTP_TTL_SECONDS = 300;
 const MAX_ATTEMPTS = 5;
 
-export function normalizePhoneNumber(phone, countryCode = '+91') {
-  const raw = String(phone || '').trim();
-  if (!raw) return null;
-  if (raw.startsWith('+')) {
-    const digits = raw.replace(/\D/g, '');
-    if (digits.length >= 10 && digits.length <= 15) return `+${digits}`;
-    return null;
-  }
-  const ccDigits = String(countryCode || '+91').replace(/\D/g, '') || '91';
-  const digits = raw.replace(/\D/g, '');
-  if (ccDigits === '91') {
-    if (digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
-    if (digits.length === 10) return `+91${digits}`;
-    if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
-    return null;
-  }
-  if (digits.length >= 7 && digits.length <= 14) {
-    return `+${ccDigits}${digits}`;
-  }
-  return null;
-}
-
 export function normalizeIndianPhone(phone) {
-  return normalizePhoneNumber(phone, '+91');
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  if (digits.length >= 10 && digits.length <= 15) return `+${digits}`;
+  return null;
 }
 
 export class OtpService {
@@ -46,11 +28,13 @@ export class OtpService {
     return crypto.createHash('sha256').update(`${phone}:${otp}`).digest('hex');
   }
 
-  async requestOtp({ phone, countryCode = '+91', merchantId = 'phone-auth' }) {
-    const scope = String(merchantId || 'phone-auth').trim() || 'phone-auth';
-    const normalized = normalizePhoneNumber(phone, countryCode);
+  async requestOtp({ phone, merchantId }) {
+    if (!merchantId) {
+      throw new Error('merchantId is required');
+    }
+    const normalized = normalizeIndianPhone(phone);
     if (!normalized) {
-      throw new Error('Enter a valid mobile number');
+      throw new Error('Enter a valid 10-digit mobile number');
     }
 
     const otp = String(crypto.randomInt(100000, 999999));
@@ -60,7 +44,7 @@ export class OtpService {
       expiresAt: Date.now() + OTP_TTL_SECONDS * 1000,
     };
 
-    const key = this._key(normalized, scope);
+    const key = this._key(normalized, merchantId);
     if (this.redis) {
       await this.redis.set(key, JSON.stringify(record), 'EX', OTP_TTL_SECONDS);
     } else {
@@ -82,7 +66,7 @@ export class OtpService {
         logger.warn({ err: err.message }, 'MSG91 SMS delivery failed');
       });
     } else {
-      logger.info({ phone: normalized, merchantId: scope }, 'OTP generated (dev SMS provider)');
+      logger.info({ phone: normalized, merchantId }, 'OTP generated (dev SMS provider)');
     }
 
     return {
@@ -92,14 +76,16 @@ export class OtpService {
     };
   }
 
-  async verifyOtp({ phone, countryCode = '+91', otp, merchantId = 'phone-auth' }) {
-    const scope = String(merchantId || 'phone-auth').trim() || 'phone-auth';
-    const normalized = normalizePhoneNumber(phone, countryCode);
+  async verifyOtp({ phone, otp, merchantId }) {
+    if (!merchantId) {
+      return { valid: false, reason: 'merchantId is required' };
+    }
+    const normalized = normalizeIndianPhone(phone);
     if (!normalized || !otp) {
       return { valid: false, reason: 'Phone and OTP are required' };
     }
 
-    const key = this._key(normalized, scope);
+    const key = this._key(normalized, merchantId);
     let record = null;
     if (this.redis) {
       const raw = await this.redis.get(key);

@@ -39,12 +39,7 @@ interface NativeUpiListenerModule {
     pitch: number,
     playChime: boolean,
     announceAppName: boolean,
-    announcePayerName: boolean,
-    announcementVolume: number,
-    repeatAnnouncement: boolean,
-    voiceName: string,
-    announceThankYou: boolean,
-    thankYouMessage: string
+    announcePayerName: boolean
   ) => Promise<void>;
   speakAnnouncement?: (
     text: string,
@@ -52,10 +47,7 @@ interface NativeUpiListenerModule {
     languageTag: string,
     rate: number,
     pitch: number,
-    playChime: boolean,
-    announcementVolume: number,
-    repeatCount: number,
-    voiceName: string
+    playChime: boolean
   ) => Promise<boolean>;
   playChimeOnly?: () => Promise<boolean>;
   stopSpeaking?: () => Promise<boolean>;
@@ -76,35 +68,11 @@ interface NativeUpiListenerModule {
     payerName?: string
   ) => Promise<boolean>;
   isTtsLanguageAvailable?: (languageTag: string) => Promise<boolean>;
-  getInstalledPaymentApps?: (packages: string[]) => Promise<Record<string, boolean>>;
-  getTtsStatusAndVoices?: (languageTag: string) => Promise<{
-    ready: boolean;
-    languageAvailable: boolean;
-    defaultEngine: string;
-    voices: Array<{ name: string; locale: string; networkRequired: boolean }>;
-  }>;
   openTtsInstallSettings?: () => Promise<boolean>;
-  openSystemTtsSettings?: () => Promise<boolean>;
-  setUseSystemTtsDefaults?: (enabled: boolean) => Promise<void>;
   startForegroundService?: (businessName: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
   isBatteryOptimizationIgnored?: () => Promise<boolean>;
   requestIgnoreBatteryOptimization?: () => Promise<boolean>;
-  isAppNotificationsGranted?: () => Promise<boolean>;
-  openAppNotificationSettings?: () => Promise<boolean>;
-  isOverlayPermissionGranted?: () => Promise<boolean>;
-  openOverlaySettings?: () => Promise<boolean>;
-  getPermissionSnapshot?: () => Promise<{
-    notificationAccess: boolean;
-    listenerBound: boolean;
-    batteryUnrestricted: boolean;
-    appNotificationsGranted: boolean;
-    overlayGranted: boolean;
-    foregroundServiceRunning: boolean;
-    smsGranted: boolean;
-    manufacturer: string;
-    sdkInt: number;
-  }>;
   getMediaVolumePercent?: () => Promise<number>;
   drainPendingNativeTransactions?: () => Promise<string>;
   getRecentNotificationsDiagnostic?: () => Promise<string>;
@@ -177,10 +145,6 @@ export async function requestAndroidSmsPermission(): Promise<boolean> {
       buttonPositive: 'Allow',
       buttonNegative: 'Cancel',
     });
-    if (res === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-      await openAndroidAppInfoSettings();
-      return false;
-    }
     return res === PermissionsAndroid.RESULTS.GRANTED;
   } catch {
     return false;
@@ -311,52 +275,12 @@ export async function syncVoiceLanguageToNative(languageTag: string): Promise<vo
   }
 }
 
-export interface TtsVoiceInfo {
-  name: string;
-  locale: string;
-  networkRequired: boolean;
-}
-
-export interface TtsStatusResult {
-  ready: boolean;
-  languageAvailable: boolean;
-  defaultEngine: string;
-  voices: TtsVoiceInfo[];
-}
-
-export async function getInstalledPaymentApps(
-  packages: string[]
-): Promise<Record<string, boolean>> {
-  if (!nativeModule?.getInstalledPaymentApps) return {};
-  try {
-    return await nativeModule.getInstalledPaymentApps(packages);
-  } catch {
-    return {};
-  }
-}
-
-export async function getNativeTtsStatusAndVoices(
-  languageTag: string
-): Promise<TtsStatusResult | null> {
-  if (!nativeModule?.getTtsStatusAndVoices) return null;
-  try {
-    return await nativeModule.getTtsStatusAndVoices(languageTag);
-  } catch {
-    return null;
-  }
-}
-
 export async function syncAudioPrefsToNative(prefs: {
   rate: number;
   pitch: number;
   playChime: boolean;
   announceAppName: boolean;
   announcePayerName: boolean;
-  announcementVolume?: number;
-  repeatAnnouncement?: boolean;
-  voiceName?: string;
-  announceThankYou?: boolean;
-  thankYouMessage?: string;
 }): Promise<void> {
   if (!nativeModule?.setAudioPrefs) return;
   try {
@@ -365,12 +289,7 @@ export async function syncAudioPrefsToNative(prefs: {
       prefs.pitch,
       prefs.playChime,
       prefs.announceAppName,
-      prefs.announcePayerName,
-      prefs.announcementVolume ?? 1.0,
-      Boolean(prefs.repeatAnnouncement),
-      prefs.voiceName ?? '',
-      Boolean(prefs.announceThankYou),
-      prefs.thankYouMessage ?? ''
+      prefs.announcePayerName
     );
   } catch {
     // Ignore
@@ -384,9 +303,6 @@ export async function speakViaNativeAndroid(params: {
   rate: number;
   pitch: number;
   playChime: boolean;
-  announcementVolume?: number;
-  repeatCount?: number;
-  voiceName?: string;
 }): Promise<boolean> {
   if (!nativeModule?.speakAnnouncement) return false;
   try {
@@ -396,10 +312,7 @@ export async function speakViaNativeAndroid(params: {
       params.languageTag,
       params.rate,
       params.pitch,
-      params.playChime,
-      params.announcementVolume ?? 1.0,
-      params.repeatCount ?? 1,
-      params.voiceName ?? ''
+      params.playChime
     );
   } catch {
     return false;
@@ -481,27 +394,11 @@ export async function checkTtsLanguageAvailable(languageTag: string): Promise<bo
 }
 
 export async function openTtsVoiceInstallSettings(): Promise<boolean> {
-  if (nativeModule?.openSystemTtsSettings) {
-    try {
-      return await nativeModule.openSystemTtsSettings();
-    } catch {
-      // Fallback below
-    }
-  }
   if (!nativeModule?.openTtsInstallSettings) return false;
   try {
     return await nativeModule.openTtsInstallSettings();
   } catch {
     return false;
-  }
-}
-
-export async function syncUseSystemTtsDefaultsToNative(enabled: boolean): Promise<void> {
-  if (!nativeModule?.setUseSystemTtsDefaults) return;
-  try {
-    await nativeModule.setUseSystemTtsDefaults(enabled);
-  } catch {
-    // Ignore
   }
 }
 
@@ -540,99 +437,6 @@ export async function requestIgnoreBatteryOptimization(): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export interface AndroidPermissionSnapshot {
-  notificationAccess: boolean;
-  listenerBound: boolean;
-  batteryUnrestricted: boolean;
-  appNotificationsGranted: boolean;
-  overlayGranted: boolean;
-  foregroundServiceRunning: boolean;
-  smsGranted: boolean;
-  manufacturer: string;
-  sdkInt: number;
-}
-
-export async function getAndroidPermissionSnapshot(): Promise<AndroidPermissionSnapshot | null> {
-  if (Platform.OS !== 'android' || !nativeModule?.getPermissionSnapshot) return null;
-  try {
-    return await nativeModule.getPermissionSnapshot();
-  } catch {
-    return null;
-  }
-}
-
-export async function isAppNotificationsPermissionGranted(): Promise<boolean> {
-  if (Platform.OS !== 'android') return true;
-  if (!nativeModule?.isAppNotificationsGranted) {
-    if (Number(Platform.Version) < 33) return true;
-    try {
-      return await PermissionsAndroid.check('android.permission.POST_NOTIFICATIONS' as any);
-    } catch {
-      return false;
-    }
-  }
-  try {
-    return await nativeModule.isAppNotificationsGranted();
-  } catch {
-    return false;
-  }
-}
-
-export async function requestAppNotificationsPermission(): Promise<boolean> {
-  if (Platform.OS !== 'android') return true;
-  if (Number(Platform.Version) < 33) {
-    const granted = await isAppNotificationsPermissionGranted();
-    if (!granted && nativeModule?.openAppNotificationSettings) {
-      await nativeModule.openAppNotificationSettings().catch(() => false);
-    }
-    return granted;
-  }
-  try {
-    const res = await PermissionsAndroid.request(
-      'android.permission.POST_NOTIFICATIONS' as any,
-      {
-        title: 'Soundbox Service Notification',
-        message:
-          'Allows Android to display Soundbox Pay active background status. This never controls reading GPay, PhonePe, or Paytm notifications.',
-        buttonPositive: 'Allow',
-        buttonNegative: 'Cancel',
-      }
-    );
-    if (res === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN && nativeModule?.openAppNotificationSettings) {
-      await nativeModule.openAppNotificationSettings().catch(() => false);
-      return false;
-    }
-    return res === PermissionsAndroid.RESULTS.GRANTED;
-  } catch {
-    if (nativeModule?.openAppNotificationSettings) {
-      await nativeModule.openAppNotificationSettings().catch(() => false);
-    }
-    return false;
-  }
-}
-
-export async function openAppNotificationSettings(): Promise<boolean> {
-  if (nativeModule?.openAppNotificationSettings) {
-    try {
-      return await nativeModule.openAppNotificationSettings();
-    } catch {
-      // Fallback below
-    }
-  }
-  return openAndroidAppInfoSettings();
-}
-
-export async function openOverlayPermissionSettings(): Promise<boolean> {
-  if (nativeModule?.openOverlaySettings) {
-    try {
-      return await nativeModule.openOverlaySettings();
-    } catch {
-      // Fallback below
-    }
-  }
-  return openAndroidAppInfoSettings();
 }
 
 export async function getMediaVolumePercent(): Promise<number> {
