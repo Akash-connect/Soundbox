@@ -2,10 +2,18 @@ import crypto from 'node:crypto';
 import pg from 'pg';
 import {
   deriveFixedPairingCode,
+  derivePhoneMerchantId,
   deriveQrMerchantId,
+  findNearDuplicateTransaction,
   normalizeAccountLast4,
   normalizeAllowedPackages,
+  normalizeAudioPrefs,
+  normalizeBackgroundCapabilities,
+  normalizeBackgroundStatus,
+  normalizeOnboardingStep,
   normalizePairingCodeInput,
+  normalizePermissionTelemetryStatus,
+  normalizeSelectedApps,
   normalizeVpa,
   parseValidCustomPairingCode,
 } from './qrHelpers.js';
@@ -38,12 +46,23 @@ function mapMerchantRow(row) {
   const parsedPackages = row.qr_allowed_packages
     ? normalizeAllowedPackages(row.qr_allowed_packages)
     : undefined;
+  const parsedAudioPrefs = row.audio_prefs_json
+    ? normalizeAudioPrefs(row.audio_prefs_json)
+    : undefined;
+  const parsedSelectedApps = row.selected_apps_json
+    ? normalizeSelectedApps(row.selected_apps_json)
+    : undefined;
   return {
     merchantId: row.merchant_id,
     businessName: row.business_name,
+    businessCategory: row.business_category || '',
+    ownerName: row.owner_name || '',
+    businessAddress: row.business_address || '',
     vpa: row.vpa,
     merchantCode: row.merchant_code,
     language: row.language,
+    onboardingStep: row.onboarding_step || 'WELCOME',
+    onboardingCompleted: Boolean(row.onboarding_completed),
     pairingCode: row.pairing_code,
     pairingCodeExpiresAt: null,
     ownerPhone: row.owner_phone || null,
@@ -51,6 +70,8 @@ function mapMerchantRow(row) {
     ...(row.raw_qr_uri ? { rawQrUri: row.raw_qr_uri } : {}),
     ...(row.linked_account_last4 ? { linkedAccountLast4: row.linked_account_last4 } : {}),
     ...(parsedPackages && parsedPackages.length > 0 ? { qrAllowedPackages: parsedPackages } : {}),
+    ...(parsedAudioPrefs ? { audioPrefs: parsedAudioPrefs } : {}),
+    ...(parsedSelectedApps ? { selectedApps: parsedSelectedApps } : {}),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -87,6 +108,19 @@ export class PostgresSoundboxStore {
       connectionTimeoutMillis: 15000,
       ssl: needsSsl ? { rejectUnauthorized: true } : undefined,
     });
+    this._merchantWriteLocks = new Map();
+  }
+
+  _withMerchantWriteLock(merchantId, task) {
+    const prev = this._merchantWriteLocks.get(merchantId) || Promise.resolve();
+    const run = prev.catch(() => {}).then(task);
+    const cleanup = run.finally(() => {
+      if (this._merchantWriteLocks.get(merchantId) === cleanup) {
+        this._merchantWriteLocks.delete(merchantId);
+      }
+    });
+    this._merchantWriteLocks.set(merchantId, cleanup);
+    return run;
   }
 
   async ping() {
@@ -121,6 +155,13 @@ export class PostgresSoundboxStore {
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS raw_qr_uri TEXT;
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS linked_account_last4 TEXT;
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS qr_allowed_packages TEXT;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS business_category TEXT NOT NULL DEFAULT '';
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS owner_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS business_address TEXT NOT NULL DEFAULT '';
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS onboarding_step TEXT NOT NULL DEFAULT 'WELCOME';
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS audio_prefs_json TEXT;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS selected_apps_json TEXT;
       ALTER TABLE merchants ALTER COLUMN pairing_code_expires_at DROP NOT NULL;
       ALTER TABLE merchants ALTER COLUMN merchant_code SET DEFAULT '';
 
@@ -155,10 +196,19 @@ export class PostgresSoundboxStore {
         merchant_id TEXT NOT NULL REFERENCES merchants(merchant_id) ON DELETE CASCADE,
         device_name TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'cashier',
+        platform TEXT NOT NULL DEFAULT 'android',
+        last_permission_status TEXT,
+        last_permission_checked_at TIMESTAMPTZ,
         revoked BOOLEAN NOT NULL DEFAULT FALSE,
         last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS platform TEXT NOT NULL DEFAULT 'android';
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_permission_status TEXT;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_permission_checked_at TIMESTAMPTZ;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS background_status TEXT;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS background_capabilities_json TEXT;
 
       CREATE TABLE IF NOT EXISTS push_tokens (
         id SERIAL PRIMARY KEY,
@@ -239,7 +289,7 @@ export class PostgresSoundboxStore {
   }
 
   async updateMerchant(merchantId, updates = {}) {
-    await this.getOrCreateMerchant(merchantId);
+    const existing = await this.getOrCreateMerchant(merchantId);
 
     const fields = [];
     const values = [];
@@ -248,6 +298,9 @@ export class PostgresSoundboxStore {
     if (typeof updates.businessName === 'string' && updates.businessName.trim()) {
       fields.push(`business_name = $${idx++}`);
       values.push(updates.businessName.trim());
+    } else if (updates.clearPlaceholderBusinessName) {
+      fields.push(`business_name = $${idx++}`);
+      values.push('');
     }
     if (typeof updates.vpa === 'string' && updates.vpa.trim()) {
       fields.push(`vpa = $${idx++}`);
@@ -260,6 +313,61 @@ export class PostgresSoundboxStore {
     if (typeof updates.language === 'string' && updates.language.trim()) {
       fields.push(`language = $${idx++}`);
       values.push(updates.language.trim());
+    }
+    if (updates.businessCategory !== undefined) {
+      fields.push(`business_category = $${idx++}`);
+      values.push(String(updates.businessCategory || '').trim());
+    }
+    if (updates.ownerName !== undefined) {
+      fields.push(`owner_name = $${idx++}`);
+      values.push(String(updates.ownerName || '').trim());
+    }
+    if (updates.businessAddress !== undefined) {
+      fields.push(`business_address = $${idx++}`);
+      values.push(String(updates.businessAddress || '').trim());
+    }
+    if (updates.onboardingStep !== undefined) {
+      const normalizedStep = normalizeOnboardingStep(updates.onboardingStep);
+      if (normalizedStep) {
+        fields.push(`onboarding_step = $${idx++}`);
+        values.push(normalizedStep);
+      }
+    }
+    if (updates.onboardingCompleted !== undefined) {
+      if (updates.onboardingCompleted === true) {
+        const effectiveName = String(
+          (typeof updates.businessName === 'string' && updates.businessName.trim())
+            ? updates.businessName
+            : existing.businessName || ''
+        ).trim();
+        if (!effectiveName || effectiveName === 'Soundbox Shop' || effectiveName.startsWith('mob_')) {
+          const err = new Error('Business name is required before completing onboarding');
+          err.statusCode = 400;
+          throw err;
+        }
+        fields.push(`onboarding_completed = $${idx++}`);
+        values.push(true);
+        fields.push(`onboarding_step = $${idx++}`);
+        values.push('COMPLETED');
+      } else {
+        fields.push(`onboarding_completed = $${idx++}`);
+        values.push(false);
+      }
+    }
+    if (updates.audioPrefs !== undefined) {
+      const cleanAudio = normalizeAudioPrefs(updates.audioPrefs);
+      if (cleanAudio) {
+        const mergedAudio = { ...(existing.audioPrefs || {}), ...cleanAudio };
+        fields.push(`audio_prefs_json = $${idx++}`);
+        values.push(JSON.stringify(mergedAudio));
+      }
+    }
+    if (updates.selectedApps !== undefined) {
+      const cleanApps = normalizeSelectedApps(updates.selectedApps);
+      if (cleanApps) {
+        fields.push(`selected_apps_json = $${idx++}`);
+        values.push(JSON.stringify(cleanApps));
+      }
     }
     if (updates.rawQrUri !== undefined) {
       const cleanRawQr = String(updates.rawQrUri || '').trim();
@@ -309,6 +417,39 @@ export class PostgresSoundboxStore {
       values
     );
     return mapMerchantRow(res.rows[0]);
+  }
+
+  async findMerchantByOwnerPhone(ownerPhone) {
+    const clean = String(ownerPhone || '').trim();
+    if (!clean) return null;
+    const res = await this.pool.query(
+      `SELECT * FROM merchants WHERE owner_phone = $1 ORDER BY updated_at DESC LIMIT 1`,
+      [clean]
+    );
+    return mapMerchantRow(res.rows[0]);
+  }
+
+  async resolveOrCreatePhoneMerchant({ ownerPhone, businessName = '', ownerName = '', merchantId }) {
+    const cleanPhone = String(ownerPhone || '').trim();
+    if (!cleanPhone) {
+      throw new Error('Verified owner phone is required');
+    }
+    const existingByPhone = await this.findMerchantByOwnerPhone(cleanPhone);
+    if (existingByPhone) {
+      return { merchant: existingByPhone, created: false };
+    }
+    const targetId = String(merchantId || '').trim() || derivePhoneMerchantId(cleanPhone);
+    const current = await this.getOrCreateMerchant(targetId);
+    const isFreshPlaceholder =
+      current.businessName === deriveDefaultBusinessName(targetId);
+    const updated = await this.updateMerchant(targetId, {
+      ownerPhone: cleanPhone,
+      businessName: businessName || undefined,
+      clearPlaceholderBusinessName: !businessName && isFreshPlaceholder,
+      ownerName: ownerName || undefined,
+      onboardingStep: current.onboardingCompleted ? 'COMPLETED' : 'BUSINESS_PROFILE',
+    });
+    return { merchant: updated, created: true };
   }
 
   async findMerchantByPairingCode(pairingCode) {
@@ -424,53 +565,80 @@ export class PostgresSoundboxStore {
       ? String(input.utr)
       : `UTR${Date.now().toString().slice(-10)}${crypto.randomInt(10, 99)}`;
 
-    const dup = await this.pool.query(
-      `SELECT * FROM transactions
-       WHERE merchant_id = $1
-         AND (utr = $2 OR ($3::text IS NOT NULL AND external_id = $3))
-       LIMIT 1`,
-      [merchantId, utr, externalId]
-    );
-
-    if (dup.rows[0]) {
-      return { transaction: mapTransactionRow(dup.rows[0]), isDuplicate: true };
-    }
-
-    const id = `tx_${crypto.randomUUID()}`;
-    const createdAt = input.createdAt ? new Date(input.createdAt) : new Date();
-
-    const inserted = await this.pool.query(
-      `INSERT INTO transactions (
-        id, merchant_id, amount, currency, payer_name, payer_vpa, app_name,
-        source, utr, external_id, status, raw_text, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SUCCESS',$11,$12)
-      ON CONFLICT DO NOTHING
-      RETURNING *`,
-      [
-        id,
-        merchantId,
-        roundedAmount,
-        input.currency || 'INR',
-        input.payerName || 'Customer',
-        input.payerVpa || '',
-        input.appName || 'UPI',
-        input.source || 'webhook',
-        utr,
-        externalId,
-        input.rawText || '',
-        createdAt,
-      ]
-    );
-
-    if (!inserted.rows[0]) {
-      const existing = await this.pool.query(
-        `SELECT * FROM transactions WHERE merchant_id = $1 AND utr = $2 LIMIT 1`,
-        [merchantId, utr]
+    return this._withMerchantWriteLock(merchantId, async () => {
+      const dup = await this.pool.query(
+        `SELECT * FROM transactions
+         WHERE merchant_id = $1
+           AND (utr = $2 OR ($3::text IS NOT NULL AND external_id = $3))
+         LIMIT 1`,
+        [merchantId, utr, externalId]
       );
-      return { transaction: mapTransactionRow(existing.rows[0]), isDuplicate: true };
-    }
 
-    return { transaction: mapTransactionRow(inserted.rows[0]), isDuplicate: false };
+      if (dup.rows[0]) {
+        return { transaction: mapTransactionRow(dup.rows[0]), isDuplicate: true };
+      }
+
+      const recentRes = await this.pool.query(
+        `SELECT * FROM transactions
+         WHERE merchant_id = $1
+           AND created_at >= NOW() - INTERVAL '90 seconds'
+         ORDER BY created_at DESC, id DESC
+         LIMIT 25`,
+        [merchantId]
+      );
+      const nearDup = findNearDuplicateTransaction(
+        recentRes.rows.map(mapTransactionRow),
+        {
+          amount: roundedAmount,
+          utr,
+          externalId,
+          source: input.source || 'webhook',
+          appName: input.appName || 'UPI',
+          payerName: input.payerName || 'Customer',
+          rawText: input.rawText || '',
+          createdAt: input.createdAt,
+        }
+      );
+      if (nearDup) {
+        return { transaction: nearDup, isDuplicate: true };
+      }
+
+      const id = `tx_${crypto.randomUUID()}`;
+      const createdAt = input.createdAt ? new Date(input.createdAt) : new Date();
+
+      const inserted = await this.pool.query(
+        `INSERT INTO transactions (
+          id, merchant_id, amount, currency, payer_name, payer_vpa, app_name,
+          source, utr, external_id, status, raw_text, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SUCCESS',$11,$12)
+        ON CONFLICT DO NOTHING
+        RETURNING *`,
+        [
+          id,
+          merchantId,
+          roundedAmount,
+          input.currency || 'INR',
+          input.payerName || 'Customer',
+          input.payerVpa || '',
+          input.appName || 'UPI',
+          input.source || 'webhook',
+          utr,
+          externalId,
+          input.rawText || '',
+          createdAt,
+        ]
+      );
+
+      if (!inserted.rows[0]) {
+        const existing = await this.pool.query(
+          `SELECT * FROM transactions WHERE merchant_id = $1 AND utr = $2 LIMIT 1`,
+          [merchantId, utr]
+        );
+        return { transaction: mapTransactionRow(existing.rows[0]), isDuplicate: true };
+      }
+
+      return { transaction: mapTransactionRow(inserted.rows[0]), isDuplicate: false };
+    });
   }
 
   async getTransactions(
@@ -603,17 +771,52 @@ export class PostgresSoundboxStore {
     };
   }
 
-  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier' }) {
+  async registerDevice({
+    deviceId,
+    merchantId,
+    deviceName,
+    role = 'cashier',
+    platform = 'android',
+    permissionStatus,
+    backgroundStatus,
+    backgroundCapabilities,
+  }) {
     const id = deviceId || `dev_${crypto.randomUUID()}`;
+    const cleanPerm =
+      permissionStatus !== undefined
+        ? normalizePermissionTelemetryStatus(permissionStatus)
+        : null;
+    const cleanBg =
+      backgroundStatus !== undefined
+        ? normalizeBackgroundStatus(backgroundStatus)
+        : null;
+    const cleanCaps = normalizeBackgroundCapabilities(backgroundCapabilities);
+    const capsJson = cleanCaps ? JSON.stringify(cleanCaps) : null;
     const res = await this.pool.query(
-      `INSERT INTO devices (device_id, merchant_id, device_name, role, revoked, last_seen_at)
-       VALUES ($1, $2, $3, $4, FALSE, NOW())
+      `INSERT INTO devices (
+         device_id, merchant_id, device_name, role, platform,
+         last_permission_status, last_permission_checked_at,
+         background_status, background_capabilities_json, revoked, last_seen_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6,
+         CASE WHEN $6 IS NOT NULL THEN NOW() ELSE NULL END,
+         $7, $8, FALSE, NOW()
+       )
        ON CONFLICT (device_id) DO UPDATE SET
          device_name = EXCLUDED.device_name,
          role = EXCLUDED.role,
+         platform = EXCLUDED.platform,
+         last_permission_status = COALESCE(EXCLUDED.last_permission_status, devices.last_permission_status),
+         last_permission_checked_at = CASE
+           WHEN EXCLUDED.last_permission_status IS NOT NULL THEN NOW()
+           ELSE devices.last_permission_checked_at
+         END,
+         background_status = COALESCE(EXCLUDED.background_status, devices.background_status),
+         background_capabilities_json = COALESCE(EXCLUDED.background_capabilities_json, devices.background_capabilities_json),
          last_seen_at = NOW()
        RETURNING *`,
-      [id, merchantId, deviceName || 'Phone', role]
+      [id, merchantId, deviceName || 'Phone', role, platform || 'android', cleanPerm, cleanBg, capsJson]
     );
     const row = res.rows[0];
     return {
@@ -621,7 +824,74 @@ export class PostgresSoundboxStore {
       merchantId: row.merchant_id,
       deviceName: row.device_name,
       role: row.role,
+      platform: row.platform || 'android',
       revoked: row.revoked,
+      lastPermissionStatus: row.last_permission_status || null,
+      lastPermissionCheckedAt: row.last_permission_checked_at
+        ? new Date(row.last_permission_checked_at).toISOString()
+        : null,
+      backgroundStatus: row.background_status || null,
+      backgroundCapabilities: row.background_capabilities_json
+        ? normalizeBackgroundCapabilities(row.background_capabilities_json) || null
+        : null,
+      lastSeenAt: new Date(row.last_seen_at).toISOString(),
+    };
+  }
+
+  async updateDeviceTelemetry(
+    merchantId,
+    deviceId,
+    { platform, permissionStatus, backgroundStatus, backgroundCapabilities, deviceName } = {}
+  ) {
+    const fields = ['last_seen_at = NOW()'];
+    const values = [];
+    let idx = 1;
+    if (typeof deviceName === 'string' && deviceName.trim()) {
+      fields.push(`device_name = $${idx++}`);
+      values.push(deviceName.trim());
+    }
+    if (typeof platform === 'string' && platform.trim()) {
+      fields.push(`platform = $${idx++}`);
+      values.push(platform.trim().toLowerCase());
+    }
+    if (permissionStatus !== undefined) {
+      fields.push(`last_permission_status = $${idx++}`);
+      values.push(normalizePermissionTelemetryStatus(permissionStatus));
+      fields.push(`last_permission_checked_at = NOW()`);
+    }
+    if (backgroundStatus !== undefined) {
+      fields.push(`background_status = $${idx++}`);
+      values.push(normalizeBackgroundStatus(backgroundStatus));
+    }
+    if (backgroundCapabilities !== undefined) {
+      const normalizedCaps = normalizeBackgroundCapabilities(backgroundCapabilities);
+      fields.push(`background_capabilities_json = $${idx++}`);
+      values.push(normalizedCaps ? JSON.stringify(normalizedCaps) : null);
+    }
+    values.push(merchantId, deviceId);
+    const res = await this.pool.query(
+      `UPDATE devices SET ${fields.join(', ')}
+       WHERE merchant_id = $${idx++} AND device_id = $${idx}
+       RETURNING *`,
+      values
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      deviceId: row.device_id,
+      merchantId: row.merchant_id,
+      deviceName: row.device_name,
+      role: row.role,
+      platform: row.platform || 'android',
+      revoked: row.revoked,
+      lastPermissionStatus: row.last_permission_status || null,
+      lastPermissionCheckedAt: row.last_permission_checked_at
+        ? new Date(row.last_permission_checked_at).toISOString()
+        : null,
+      backgroundStatus: row.background_status || null,
+      backgroundCapabilities: row.background_capabilities_json
+        ? normalizeBackgroundCapabilities(row.background_capabilities_json) || null
+        : null,
       lastSeenAt: new Date(row.last_seen_at).toISOString(),
     };
   }
@@ -636,7 +906,16 @@ export class PostgresSoundboxStore {
       merchantId: row.merchant_id,
       deviceName: row.device_name,
       role: row.role,
+      platform: row.platform || 'android',
       revoked: row.revoked,
+      lastPermissionStatus: row.last_permission_status || null,
+      lastPermissionCheckedAt: row.last_permission_checked_at
+        ? new Date(row.last_permission_checked_at).toISOString()
+        : null,
+      backgroundStatus: row.background_status || null,
+      backgroundCapabilities: row.background_capabilities_json
+        ? normalizeBackgroundCapabilities(row.background_capabilities_json) || null
+        : null,
       lastSeenAt: new Date(row.last_seen_at).toISOString(),
     }));
   }

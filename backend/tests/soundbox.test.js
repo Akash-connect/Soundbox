@@ -619,3 +619,327 @@ test('Fixed non-expiring pairing code shares full QR profile across accounts in 
     await srv.close();
   }
 });
+
+test('Single UPI payment collapses duplicate fallback UTR & companion Bank SMS while allowing distinct payments', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    const ownerRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'singlepay@okicici',
+        businessName: 'Single Pay Shop',
+        deviceName: 'Admin Phone',
+      }),
+    });
+    assert.equal(ownerRes.status, 200);
+    const owner = await ownerRes.json();
+
+    const pairRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: owner.merchant.pairingCode,
+        deviceName: 'Cashier Phone',
+      }),
+    });
+    assert.equal(pairRes.status, 200);
+    const cashier = await pairRes.json();
+
+    const wsCashier = new WebSocket(
+      `${srv.wsUrl}?merchantId=${cashier.merchant.merchantId}&deviceId=${cashier.device.deviceId}&token=${encodeURIComponent(cashier.token)}`
+    );
+    await new Promise((r) => wsCashier.once('open', r));
+
+    const cashierAlerts = [];
+    wsCashier.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'PAYMENT_RECEIVED') cashierAlerts.push(m.transaction);
+    });
+
+    const now = Date.now();
+    // 1a. Native PhonePe Push arrives without explicit UTR
+    const first = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        amount: 250,
+        payerName: 'Rohan',
+        appName: 'PhonePe',
+        utr: `NTF${String(now).slice(-10)}`,
+        createdAt: new Date(now).toISOString(),
+      }),
+    });
+    assert.equal(first.status, 201);
+
+    // 1b. Companion duplicate signal with another synthetic UTR 1s later -> collapsed!
+    const dupSynthetic = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        amount: 250,
+        payerName: 'Rohan',
+        appName: 'PhonePe',
+        utr: `NTF${String(now + 999).slice(-10)}`,
+        createdAt: new Date(now + 1000).toISOString(),
+      }),
+    });
+    assert.equal(dupSynthetic.status, 200);
+    assert.equal((await dupSynthetic.json()).isDuplicate, true);
+
+    // 1c. Companion Bank SMS with real 12-digit UTR arriving 15s later -> ALSO collapsed!
+    const dupBankSms = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        amount: 250,
+        payerName: 'Customer',
+        appName: 'Bank SMS',
+        utr: '612345678901',
+        createdAt: new Date(now + 15_000).toISOString(),
+      }),
+    });
+    assert.equal(dupBankSms.status, 200);
+    assert.equal((await dupBankSms.json()).isDuplicate, true);
+
+    // 2. Two genuinely separate ₹100 payments with distinct explicit UTRs must BOTH succeed!
+    const real1 = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        amount: 100,
+        payerName: 'Customer',
+        appName: 'PhonePe',
+        utr: '700000000001',
+        createdAt: new Date(now + 20_000).toISOString(),
+      }),
+    });
+    assert.equal(real1.status, 201);
+
+    const real2 = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        amount: 100,
+        payerName: 'Customer',
+        appName: 'PhonePe',
+        utr: '700000000002',
+        createdAt: new Date(now + 25_000).toISOString(),
+      }),
+    });
+    assert.equal(real2.status, 201);
+
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Cashier received strictly 3 alerts (250 once + 100 #1 + 100 #2), NOT 5!
+    assert.equal(cashierAlerts.length, 3);
+
+    const histRes = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${owner.merchant.merchantId}`,
+      { headers: { Authorization: `Bearer ${cashier.token}` } }
+    );
+    const hist = await histRes.json();
+    assert.equal(hist.transactions.length, 3);
+
+    wsCashier.close();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Phone-first merchant onboarding: OTP auth, profile, audio prefs, completion guard, login resume, and per-device permission telemetry', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    // 1. Request OTP with phone only (no merchantId needed upfront)
+    const otpReq = await fetch(`${srv.baseUrl}/api/auth/otp/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234', countryCode: '+91' }),
+    });
+    assert.equal(otpReq.status, 200);
+    const otpReqJson = await otpReq.json();
+    assert.equal(otpReqJson.phone, '+919876501234');
+    assert.equal(otpReqJson.isExistingAccount, false);
+    assert.ok(otpReqJson.devOtpPreview);
+
+    // Wrong OTP fails cleanly with 401
+    const badOtp = await fetch(`${srv.baseUrl}/api/auth/otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234', countryCode: '+91', otp: '000000' }),
+    });
+    assert.equal(badOtp.status, 401);
+
+    // Valid OTP creates phone-bound merchant account
+    const verifyRes = await fetch(`${srv.baseUrl}/api/auth/otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '9876501234',
+        countryCode: '+91',
+        otp: otpReqJson.devOtpPreview,
+        deviceName: 'Owner Pixel',
+        platform: 'android',
+      }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const session = await verifyRes.json();
+    assert.equal(session.isExistingUser, false);
+    assert.equal(session.device.role, 'owner');
+    assert.ok(session.merchant.merchantId.startsWith('mob_'));
+    assert.equal(session.merchant.onboardingCompleted, false);
+
+    // Cannot mark onboarding complete before setting businessName
+    const blockedComplete = await fetch(`${srv.baseUrl}/api/merchants/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: session.merchant.merchantId,
+        onboardingCompleted: true,
+      }),
+    });
+    assert.equal(blockedComplete.status, 400);
+
+    // Save business profile, language, payment apps, audio prefs & mark onboarding complete
+    const saveRes = await fetch(`${srv.baseUrl}/api/merchants/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: session.merchant.merchantId,
+        businessName: 'Patel Super Mart',
+        businessCategory: 'Grocery / Kirana',
+        ownerName: 'Ramesh Patel',
+        businessAddress: 'MG Road, Pune',
+        language: 'mr-IN',
+        selectedApps: ['com.google.android.apps.nbu.paisa.user', 'com.phonepe.app'],
+        audioPrefs: {
+          speechRate: 1.15,
+          announcementVolume: 0.85,
+          repeatAnnouncement: true,
+          playChime: true,
+          announceThankYou: true,
+          thankYouMessage: 'धन्यवाद',
+        },
+        onboardingStep: 'COMPLETED',
+        onboardingCompleted: true,
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saved = (await saveRes.json()).merchant;
+    assert.equal(saved.businessName, 'Patel Super Mart');
+    assert.equal(saved.businessCategory, 'Grocery / Kirana');
+    assert.equal(saved.language, 'mr-IN');
+    assert.equal(saved.onboardingCompleted, true);
+    assert.equal(saved.audioPrefs.announcementVolume, 0.85);
+    assert.equal(saved.audioPrefs.repeatAnnouncement, true);
+    assert.equal(saved.audioPrefs.announceThankYou, true);
+    assert.equal(saved.audioPrefs.thankYouMessage, 'धन्यवाद');
+
+    // Device 1 reports Notification Access granted; Device 2 (fresh login) reports denied -> strictly per-device!
+    const tel1 = await fetch(`${srv.baseUrl}/api/devices/telemetry`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: session.merchant.merchantId,
+        deviceId: session.device.deviceId,
+        platform: 'android',
+        permissionStatus: 'authorized',
+        backgroundStatus: 'enabled',
+        backgroundCapabilities: {
+          batteryUnrestricted: true,
+          appNotificationsGranted: true,
+          overlayGranted: false,
+          listenerBound: true,
+          foregroundServiceRunning: true,
+          smsBackupGranted: true,
+        },
+      }),
+    });
+    assert.equal(tel1.status, 200);
+    const tel1Device = (await tel1.json()).device;
+    assert.equal(tel1Device.lastPermissionStatus, 'authorized');
+    assert.equal(tel1Device.backgroundStatus, 'enabled');
+    assert.equal(tel1Device.backgroundCapabilities.batteryUnrestricted, true);
+
+    // Existing merchant logs in on Second Phone with same mobile number
+    const req2 = await fetch(`${srv.baseUrl}/api/auth/otp/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234', countryCode: '+91' }),
+    });
+    const req2Json = await req2.json();
+    assert.equal(req2Json.isExistingAccount, true);
+
+    const ver2 = await fetch(`${srv.baseUrl}/api/auth/otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '9876501234',
+        countryCode: '+91',
+        otp: req2Json.devOtpPreview,
+        deviceName: 'Owner Second Phone',
+        platform: 'android',
+      }),
+    });
+    assert.equal(ver2.status, 200);
+    const session2 = await ver2.json();
+    assert.equal(session2.isExistingUser, true);
+    assert.equal(session2.merchant.merchantId, session.merchant.merchantId);
+    assert.equal(session2.merchant.onboardingCompleted, true);
+
+    await fetch(`${srv.baseUrl}/api/devices/telemetry`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session2.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: session2.merchant.merchantId,
+        deviceId: session2.device.deviceId,
+        platform: 'android',
+        permissionStatus: 'denied',
+      }),
+    });
+
+    const devsRes = await fetch(
+      `${srv.baseUrl}/api/devices?merchantId=${session.merchant.merchantId}`,
+      { headers: { Authorization: `Bearer ${session.token}` } }
+    );
+    const { devices } = await devsRes.json();
+    const d1 = devices.find((d) => d.deviceId === session.device.deviceId);
+    const d2 = devices.find((d) => d.deviceId === session2.device.deviceId);
+    assert.equal(d1.lastPermissionStatus, 'authorized');
+    assert.equal(d2.lastPermissionStatus, 'denied');
+  } finally {
+    await srv.close();
+  }
+});

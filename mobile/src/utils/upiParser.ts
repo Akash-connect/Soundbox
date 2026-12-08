@@ -763,3 +763,88 @@ export function matchesAddedQrFilter(input: AddedQrFilterInput): AddedQrFilterRe
     reason: `Select receiving app or add Bank A/c last 4 for ${addedVpa || 'this QR'}`,
   };
 }
+
+export function isSyntheticTransactionUtr(utr?: string): boolean {
+  const u = String(utr || '').trim().toUpperCase();
+  if (!u) return true;
+  return /^(NTF\d{8,}|FCM\d{8,}|UTR\d{10,}|SIM\d{6,}|LOC\d{6,})/.test(u);
+}
+
+export interface DedupCandidate {
+  id?: string;
+  amount: number;
+  utr?: string;
+  appName?: string;
+  payerName?: string;
+  source?: string;
+  rawText?: string;
+  createdAt?: string | number;
+}
+
+function isListenerSource(source?: string): boolean {
+  const s = String(source || '').trim().toLowerCase();
+  return s === 'android-listener' || s === 'fcm-push' || s === 'cloud-sync';
+}
+
+export function isNearDuplicatePayment(
+  a: DedupCandidate,
+  b: DedupCandidate,
+  windowMs = 45_000
+): boolean {
+  if (a.id && b.id && a.id === b.id) return true;
+  const utrA = String(a.utr || '').trim();
+  const utrB = String(b.utr || '').trim();
+  if (utrA && utrB && utrA === utrB) return true;
+
+  if (!isListenerSource(a.source) && !isListenerSource(b.source)) {
+    return false;
+  }
+
+  const centsA = Math.round(Number(a.amount) * 100);
+  const centsB = Math.round(Number(b.amount) * 100);
+  if (!Number.isFinite(centsA) || !Number.isFinite(centsB) || centsA <= 0 || centsA !== centsB) {
+    return false;
+  }
+
+  const msA = typeof a.createdAt === 'number' ? a.createdAt : a.createdAt ? new Date(a.createdAt).getTime() : NaN;
+  const msB = typeof b.createdAt === 'number' ? b.createdAt : b.createdAt ? new Date(b.createdAt).getTime() : NaN;
+  if (!Number.isFinite(msA) || !Number.isFinite(msB) || Math.abs(msA - msB) > windowMs) {
+    return false;
+  }
+
+  const rawA = String(a.rawText || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const rawB = String(b.rawText || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (rawA && rawB && rawA === rawB) return true;
+
+  const expA = !isSyntheticTransactionUtr(utrA);
+  const expB = !isSyntheticTransactionUtr(utrB);
+  if (expA && expB && utrA !== utrB) {
+    return false;
+  }
+
+  const appA = String(a.appName || '').trim().toLowerCase();
+  const appB = String(b.appName || '').trim().toLowerCase();
+  const payerA = String(a.payerName || '').trim().toLowerCase();
+  const payerB = String(b.payerName || '').trim().toLowerCase();
+  const distinctNamedPayers =
+    appA !== 'bank sms' &&
+    appB !== 'bank sms' &&
+    payerA.length > 0 &&
+    payerB.length > 0 &&
+    payerA !== 'customer' &&
+    payerB !== 'customer' &&
+    payerA !== payerB;
+
+  return !distinctNamedPayers;
+}
+
+export function dedupeTransactionsList<T extends DedupCandidate>(items: T[]): T[] {
+  const result: T[] = [];
+  for (const item of items) {
+    if (result.some((existing) => isNearDuplicatePayment(existing, item))) {
+      continue;
+    }
+    result.push(item);
+  }
+  return result;
+}

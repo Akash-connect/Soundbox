@@ -73,14 +73,11 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
   }
 
   if (expoTokens.length > 0) {
+    // Silent data-only wakeup so background audio speaks without posting user-visible notifications
     const messages = expoTokens.map((to) => ({
       to,
-      sound: 'default',
       priority: 'high',
-      mutableContent: true,
       _contentAvailable: true,
-      title: `Received ₹${transaction.amount} via ${transaction.appName}`,
-      body: `From ${transaction.payerName} • UTR ${transaction.utr}`,
       data: { type: 'PAYMENT_RECEIVED', transaction },
     }));
 
@@ -125,9 +122,7 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
                   headers: { 'apns-priority': '10' },
                   payload: {
                     aps: {
-                      'mutable-content': 1,
                       'content-available': 1,
-                      sound: 'default',
                     },
                   },
                 },

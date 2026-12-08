@@ -155,13 +155,20 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
   app.post('/api/auth/otp/request', authLimiter, async (req, res) => {
     try {
-      const { phone, merchantId } = req.body || {};
+      const { phone, countryCode = '+91', merchantId } = req.body || {};
       const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
-      if (!cleanMerchantId) {
-        return res.status(400).json({ error: 'merchantId is required' });
-      }
-      const result = await otp.requestOtp({ phone, merchantId: cleanMerchantId });
-      res.json(result);
+      const result = await otp.requestOtp({
+        phone,
+        countryCode,
+        merchantId: cleanMerchantId || 'phone-auth',
+      });
+      const existingMerchant = cleanMerchantId
+        ? null
+        : await store.findMerchantByOwnerPhone(result.phone);
+      res.json({
+        ...result,
+        isExistingAccount: Boolean(existingMerchant),
+      });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -171,57 +178,72 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     try {
       const {
         phone,
+        countryCode = '+91',
         otp: code,
         merchantId,
         ownerPin,
         deviceName = 'Owner Phone',
         deviceId,
+        platform = 'android',
       } = req.body || {};
 
       const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
-      if (!cleanMerchantId) {
-        return res.status(400).json({ error: 'merchantId is required' });
-      }
       const verified = await otp.verifyOtp({
         phone,
+        countryCode,
         otp: code,
-        merchantId: cleanMerchantId,
+        merchantId: cleanMerchantId || 'phone-auth',
       });
       if (!verified.valid) {
-        return res.status(401).json({ error: verified.reason });
+        const status = verified.reason?.includes('Too many') ? 429 : 401;
+        return res.status(status).json({ error: verified.reason });
       }
 
-      const authRec = await store.getMerchantAuthRecord(cleanMerchantId);
-      if (authRec?.owner_phone && authRec.owner_phone !== verified.phone) {
-        return res.status(403).json({
-          error: 'This merchant ID is bound to a different owner mobile number',
+      let merchant;
+      let isExistingUser = false;
+
+      if (cleanMerchantId) {
+        const authRec = await store.getMerchantAuthRecord(cleanMerchantId);
+        if (authRec?.owner_phone && authRec.owner_phone !== verified.phone) {
+          return res.status(403).json({
+            error: 'This merchant ID is bound to a different owner mobile number',
+          });
+        }
+
+        const updates = { ownerPhone: verified.phone };
+        if (ownerPin && String(ownerPin).length >= 4) {
+          updates.ownerPinHash = hashPin(ownerPin);
+        }
+
+        merchant = await store.updateMerchant(cleanMerchantId, updates);
+        isExistingUser = Boolean(authRec?.owner_phone);
+      } else {
+        const resolved = await store.resolveOrCreatePhoneMerchant({
+          ownerPhone: verified.phone,
         });
+        merchant = resolved.merchant;
+        isExistingUser = !resolved.created;
       }
 
-      const updates = { ownerPhone: verified.phone };
-      if (ownerPin && String(ownerPin).length >= 4) {
-        updates.ownerPinHash = hashPin(ownerPin);
-      }
-
-      const merchant = await store.updateMerchant(cleanMerchantId, updates);
       const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
         deviceId: assignedDeviceId,
-        merchantId: cleanMerchantId,
+        merchantId: merchant.merchantId,
         deviceName,
         role: 'owner',
+        platform,
       });
 
       const token = signJwt(
         {
-          merchantId: cleanMerchantId,
+          merchantId: merchant.merchantId,
           deviceId: device.deviceId,
           role: 'owner',
         },
         jwtSecret
       );
 
-      res.json({ merchant, device, token });
+      res.json({ merchant, device, token, isExistingUser });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -298,9 +320,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const {
       merchantId,
       businessName,
+      businessCategory,
+      ownerName,
+      businessAddress,
       vpa,
       merchantCode,
       language,
+      onboardingStep,
+      onboardingCompleted,
+      audioPrefs,
+      selectedApps,
       regeneratePairingCode,
       pairingCode,
       ownerPin,
@@ -318,9 +347,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     try {
       const merchant = await store.updateMerchant(cleanMerchantId, {
         businessName,
+        businessCategory,
+        ownerName,
+        businessAddress,
         vpa,
         merchantCode,
         language,
+        onboardingStep,
+        onboardingCompleted,
+        audioPrefs,
+        selectedApps,
         regeneratePairingCode,
         pairingCode,
         rawQrUri,
@@ -471,6 +507,47 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const devices = await store.listDevices(merchantId);
     const connectedDevices = wsHub ? wsHub.getConnectedDevices(merchantId) : [];
     res.json({ devices, connectedDevices });
+  });
+
+  // Per-device observed permission & runtime telemetry (never treated as global permission truth)
+  app.post('/api/devices/telemetry', async (req, res) => {
+    const {
+      merchantId,
+      deviceId,
+      platform = 'android',
+      permissionStatus,
+      backgroundStatus,
+      backgroundCapabilities,
+      deviceName,
+    } = req.body || {};
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    const cleanDeviceId = String(deviceId || req.auth?.deviceId || '').trim();
+    if (!cleanMerchantId || !cleanDeviceId) {
+      return res.status(400).json({ error: 'merchantId and deviceId are required' });
+    }
+    if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
+
+    const updated = await store.updateDeviceTelemetry(cleanMerchantId, cleanDeviceId, {
+      platform,
+      permissionStatus,
+      backgroundStatus,
+      backgroundCapabilities,
+      deviceName,
+    });
+    if (!updated) {
+      const registered = await store.registerDevice({
+        deviceId: cleanDeviceId,
+        merchantId: cleanMerchantId,
+        deviceName: deviceName || 'Phone',
+        role: req.auth?.role || 'cashier',
+        platform,
+        permissionStatus,
+        backgroundStatus,
+        backgroundCapabilities,
+      });
+      return res.json({ device: registered });
+    }
+    res.json({ device: updated });
   });
 
   app.post('/api/devices/:deviceId/revoke', async (req, res) => {

@@ -7,6 +7,8 @@ import {
   inferQrProviderFromVpa,
   extractAccountLast4Mentions,
   matchesAddedQrFilter,
+  isNearDuplicatePayment,
+  dedupeTransactionsList,
 } from '../src/utils/upiParser.ts';
 import { buildAnnouncementText } from '../src/utils/voiceTemplates.ts';
 
@@ -239,6 +241,16 @@ test('builds localized English and Hindi soundbox announcements', () => {
     announceAppName: true,
   });
   assert.equal(hi, 'PhonePe पर 500 रुपये प्राप्त हुए');
+
+  const withThankYou = buildAnnouncementText({
+    amount: 250,
+    appName: 'Google Pay',
+    language: 'en-IN',
+    announceAppName: true,
+    announceThankYou: true,
+    thankYouMessage: 'Thank you, visit again',
+  });
+  assert.equal(withThankYou, 'Received 250 rupees on Google Pay. Thank you, visit again');
 });
 
 test('infers receiving UPI app provider from VPA handle and prefix', () => {
@@ -360,4 +372,62 @@ test('parses real Indian UPI QRs including EMVCo BharatQR TLV, HTTPS wrapper, an
   const plainVpa = parseUpiQrUri('9876543210@paytm');
   assert.ok(plainVpa);
   assert.equal(plainVpa.vpa, '9876543210@paytm');
+});
+
+test('deduplicates companion UPI push + Bank SMS notifications without collapsing distinct real payments', () => {
+  const t0 = Date.now();
+  const pushTx = {
+    id: 'ntf_1',
+    amount: 250,
+    payerName: 'Rohan',
+    appName: 'PhonePe',
+    source: 'android-listener',
+    utr: 'NTF1796725001',
+    createdAt: new Date(t0).toISOString(),
+  };
+  const jsDupTx = {
+    id: 'ntf_2',
+    amount: 250,
+    payerName: 'Rohan',
+    appName: 'PhonePe',
+    source: 'android-listener',
+    utr: 'NTF1796725099',
+    createdAt: new Date(t0 + 500).toISOString(),
+  };
+  const smsCompanionTx = {
+    id: 'tx_sms_1',
+    amount: 250,
+    payerName: 'Customer',
+    appName: 'Bank SMS',
+    source: 'android-listener',
+    utr: '612345678901',
+    createdAt: new Date(t0 + 15_000).toISOString(),
+  };
+
+  assert.equal(isNearDuplicatePayment(pushTx, jsDupTx), true);
+  assert.equal(isNearDuplicatePayment(pushTx, smsCompanionTx), true);
+
+  // Two distinct ₹100 payments with distinct explicit UTRs must BOTH remain
+  const real1 = {
+    id: 'tx_r1',
+    amount: 100,
+    payerName: 'Customer',
+    appName: 'PhonePe',
+    source: 'android-listener',
+    utr: '700000000001',
+    createdAt: new Date(t0 + 20_000).toISOString(),
+  };
+  const real2 = {
+    id: 'tx_r2',
+    amount: 100,
+    payerName: 'Customer',
+    appName: 'PhonePe',
+    source: 'android-listener',
+    utr: '700000000002',
+    createdAt: new Date(t0 + 24_000).toISOString(),
+  };
+  assert.equal(isNearDuplicatePayment(real1, real2), false);
+
+  const deduped = dedupeTransactionsList([pushTx, jsDupTx, smsCompanionTx, real1, real2]);
+  assert.equal(deduped.length, 3);
 });

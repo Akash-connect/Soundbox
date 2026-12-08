@@ -49,12 +49,60 @@ export interface PaymentTransaction {
   createdAt: string;
 }
 
+export type OnboardingStep =
+  | 'WELCOME'
+  | 'MOBILE_REGISTRATION'
+  | 'OTP_VERIFICATION'
+  | 'BUSINESS_PROFILE'
+  | 'LANGUAGE_SELECTION'
+  | 'NOTIFICATION_PERMISSION'
+  | 'PAYMENT_APP_CONFIGURATION'
+  | 'AUDIO_CONFIGURATION'
+  | 'SOUND_TEST'
+  | 'COMPLETED';
+
+export type OnboardingAuthMode = 'register' | 'login' | 'cashier';
+
+export interface OnboardingState {
+  currentStep: OnboardingStep;
+  completedSteps: OnboardingStep[];
+  authMode: OnboardingAuthMode;
+  countryCode: string;
+  phone: string;
+  phoneVerified: boolean;
+  isExistingUser: boolean;
+  notificationPermissionChecked: boolean;
+  audioTested: boolean;
+  soundTestPassed: boolean;
+  updatedAt: string;
+}
+
+export interface AudioPrefsConfig {
+  speechRate?: number;
+  speechPitch?: number;
+  announcementVolume?: number;
+  playChime?: boolean;
+  repeatAnnouncement?: boolean;
+  announceAppName?: boolean;
+  announcePayerName?: boolean;
+  announceThankYou?: boolean;
+  thankYouMessage?: string;
+  voiceName?: string;
+}
+
 export interface MerchantProfile {
   merchantId: string;
   businessName: string;
+  businessCategory?: string;
+  ownerName?: string;
+  businessAddress?: string;
   vpa: string;
   merchantCode: string;
   language: VoiceLanguageCode;
+  onboardingStep?: OnboardingStep;
+  onboardingCompleted?: boolean;
+  audioPrefs?: AudioPrefsConfig;
+  selectedApps?: string[];
   pairingCode: string;
   pairingCodeExpiresAt?: string | null;
   ownerPhone?: string | null;
@@ -79,11 +127,25 @@ export interface ConnectedDevice {
   connectedAt: string;
 }
 
+export interface BackgroundCapabilities {
+  batteryUnrestricted?: boolean;
+  appNotificationsGranted?: boolean;
+  overlayGranted?: boolean;
+  listenerBound?: boolean;
+  foregroundServiceRunning?: boolean;
+  smsBackupGranted?: boolean;
+}
+
 export interface RegisteredDevice {
   deviceId: string;
   merchantId: string;
   deviceName: string;
   role: string;
+  platform?: string;
+  lastPermissionStatus?: string | null;
+  lastPermissionCheckedAt?: string | null;
+  backgroundStatus?: string | null;
+  backgroundCapabilities?: BackgroundCapabilities | null;
   revoked: boolean;
   lastSeenAt: string;
 }
@@ -105,6 +167,12 @@ export interface SoundboxSettings {
   language: VoiceLanguageCode;
   speechRate: number;
   speechPitch: number;
+  announcementVolume: number;
+  repeatAnnouncement: boolean;
+  useSystemTts: boolean;
+  announceThankYou: boolean;
+  thankYouMessage: string;
+  voiceName: string;
   autoMaxVolume: boolean;
   keepScreenAwake: boolean;
   backendUrl: string;

@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import { PaymentTransaction, SoundboxSettings } from '../types/soundbox';
 import { soundboxAudio } from './soundboxAudio';
 import { buildAnnouncementText } from '../utils/voiceTemplates';
+import { isNearDuplicatePayment } from '../utils/upiParser';
 import {
   isNativeAndroidListenerAvailable,
   speakViaNativeAndroid,
@@ -75,14 +76,23 @@ if (Platform.OS !== 'web') {
 
         const existingTx: PaymentTransaction[] = tRaw ? JSON.parse(tRaw) : [];
         const isDuplicate = existingTx.some(
-          (item) => item.id === tx.id || (tx.utr && item.utr === tx.utr)
+          (item) =>
+            item.id === tx.id ||
+            (tx.utr && item.utr === tx.utr) ||
+            isNearDuplicatePayment(item, tx)
         );
         if (isDuplicate) {
           return Notifications.BackgroundNotificationTaskResult.NoData;
         }
 
         if (isNativeAndroidListenerAvailable()) {
-          const claimed = await tryClaimRemotePayment(tx.utr, tx.amount);
+          const claimed = await tryClaimRemotePayment(
+            tx.utr,
+            tx.amount,
+            tx.id,
+            tx.appName,
+            tx.payerName
+          );
           if (!claimed) {
             return Notifications.BackgroundNotificationTaskResult.NoData;
           }
