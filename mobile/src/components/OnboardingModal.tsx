@@ -51,6 +51,7 @@ export function OnboardingOverlay() {
   const [allowedPackages, setAllowedPackages] = useState<string[] | undefined>(undefined);
   const [ownerPin, setOwnerPin] = useState('');
   const [pairingCodeInput, setPairingCodeInput] = useState('');
+  const [joinOwnerPin, setJoinOwnerPin] = useState('');
   const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
   const [importLink, setImportLink] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -72,6 +73,7 @@ export function OnboardingOverlay() {
       setAllowedPackages(undefined);
       setOwnerPin('');
       setPairingCodeInput('');
+      setJoinOwnerPin('');
       setPinRequiredMsg(null);
       setShowScanner(false);
     } else if (!settings.hasCompletedOnboarding) {
@@ -145,7 +147,7 @@ export function OnboardingOverlay() {
       showToast('Scan or enter a valid UPI ID (e.g. store@ybl)', 'error');
       return;
     }
-    const cleanName = shopName.trim() || cleanVpa.split('@')[0] || 'My Shop';
+    const cleanName = shopName.trim() || cleanVpa.split('@')[0] || 'Merchant';
     const cleanPin = ownerPin.trim();
     if (cleanPin.length > 0 && cleanPin.length < 4) {
       showToast('Owner PIN must be at least 4 digits', 'error');
@@ -157,7 +159,7 @@ export function OnboardingOverlay() {
       await saveMerchantProfile({
         businessName: cleanName,
         vpa: cleanVpa,
-        merchantCode: merchantCode.trim() || '5411',
+        merchantCode: merchantCode.trim(),
         rawQrUri,
         linkedAccountLast4: accountLast4.replace(/\D/g, '').slice(-4),
         qrAllowedPackages: allowedPackages,
@@ -181,17 +183,21 @@ export function OnboardingOverlay() {
   };
 
   const handleJoinByCode = async () => {
-    const cleanCode = pairingCodeInput.trim();
-    if (cleanCode.length < 4) {
-      showToast('Enter the 6-digit pairing code from owner phone', 'error');
+    const cleanCode = pairingCodeInput.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      showToast('Enter the 6-digit fixed pairing code from owner phone', 'error');
       return;
     }
+    const cleanPin = joinOwnerPin.replace(/\D/g, '').trim();
     setSubmitting(true);
     try {
-      const paired = await pairWithMerchantCode(cleanCode);
-      showToast(`Signed in to ${paired.businessName}`, 'success');
+      const paired = await pairWithMerchantCode(
+        cleanCode,
+        cleanPin.length >= 4 ? cleanPin : undefined
+      );
+      showToast(`Signed in to ${paired.businessName} (${paired.vpa})`, 'success');
     } catch (err: any) {
-      showToast(err?.message || 'Invalid or expired pairing code', 'error');
+      showToast(err?.message || 'Invalid pairing code', 'error');
     } finally {
       setSubmitting(false);
     }
@@ -329,7 +335,7 @@ export function OnboardingOverlay() {
                     ]}
                   >
                     <Text style={[styles.label, { color: theme.textMuted }]}>
-                      6-Digit Pairing Code (From Owner Device)
+                      Fixed 6-Digit Pairing Code (From Owner Account)
                     </Text>
                     <TextInput
                       value={pairingCodeInput}
@@ -338,25 +344,46 @@ export function OnboardingOverlay() {
                       }
                       keyboardType="number-pad"
                       maxLength={6}
-                      placeholder="e.g. 482910"
+                      placeholder="Enter 6-digit pairing code"
                       placeholderTextColor={theme.textMuted}
                       style={[
                         styles.input,
                         { backgroundColor: theme.background, color: theme.text },
                       ]}
                     />
+                    <Text style={[styles.label, { color: theme.textMuted, marginTop: 12 }]}>
+                      Owner PIN (Optional — for Co-Owner Access)
+                    </Text>
+                    <TextInput
+                      value={joinOwnerPin}
+                      onChangeText={(t) =>
+                        setJoinOwnerPin(t.replace(/\D/g, '').slice(0, 6))
+                      }
+                      keyboardType="number-pad"
+                      secureTextEntry
+                      maxLength={6}
+                      placeholder="Leave blank for counter / display QR access"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        { backgroundColor: theme.background, color: theme.text },
+                      ]}
+                    />
+                    <Text style={[styles.sub, { color: theme.textMuted, marginTop: 10, marginBottom: 4, fontSize: 12 }]}>
+                      Another phone entering this fixed pairing code displays the exact same Shop QR and rings simultaneously on every payment.
+                    </Text>
                     <Pressable
                       disabled={submitting}
                       onPress={() => void handleJoinByCode()}
                       style={[
                         styles.primaryBtn,
-                        { marginTop: 14, backgroundColor: theme.primary },
+                        { marginTop: 10, backgroundColor: theme.primary },
                       ]}
                     >
                       {submitting ? (
                         <ActivityIndicator color="#FFFFFF" />
                       ) : (
-                        <Text style={styles.primaryBtnText}>Sign In as Counter Device</Text>
+                        <Text style={styles.primaryBtnText}>Sign In with Pairing Code</Text>
                       )}
                     </Pressable>
                   </View>
@@ -399,7 +426,7 @@ export function OnboardingOverlay() {
                       <TextInput
                         value={shopName}
                         onChangeText={setShopName}
-                        placeholder="e.g. Your Shop Name"
+                        placeholder="Enter shop or business name"
                         placeholderTextColor={theme.textMuted}
                         style={[
                           styles.input,
@@ -416,7 +443,7 @@ export function OnboardingOverlay() {
                         value={vpa}
                         onChangeText={handleVpaTextChange}
                         autoCapitalize="none"
-                        placeholder="e.g. yourname@ybl / @okaxis / @paytm"
+                        placeholder="Enter UPI ID (name@bank)"
                         placeholderTextColor={theme.textMuted}
                         style={[
                           styles.input,
@@ -511,7 +538,7 @@ export function OnboardingOverlay() {
                   }
                   keyboardType="number-pad"
                   maxLength={4}
-                  placeholder="e.g. 4812 (ignores other bank accounts)"
+                  placeholder="Last 4 digits (ignores other bank accounts)"
                   placeholderTextColor={theme.textMuted}
                   style={[
                     styles.input,

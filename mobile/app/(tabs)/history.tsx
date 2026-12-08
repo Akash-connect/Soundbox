@@ -24,14 +24,11 @@ import { TransactionRow } from '@/src/components/TransactionRow';
 import { ReceiptModal } from '@/src/components/ReceiptModal';
 import { PaymentTransaction } from '@/src/types/soundbox';
 
-const APP_FILTERS = [
-  'ALL',
+const DEFAULT_APP_FILTERS = [
   'PhonePe',
   'Google Pay',
   'Paytm',
   'BHIM',
-  'Amazon Pay',
-  'CRED',
   'Bank SMS',
   'UPI',
 ];
@@ -97,6 +94,14 @@ export default function HistoryScreen() {
   const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
 
   const dateRange = useMemo(() => getDateRange(datePreset), [datePreset]);
+
+  const dynamicAppFilters = useMemo(() => {
+    const apps = new Set<string>(DEFAULT_APP_FILTERS);
+    for (const tx of transactions) {
+      if (tx.appName?.trim()) apps.add(tx.appName.trim());
+    }
+    return Array.from(apps);
+  }, [transactions]);
 
   // Build 7-day trend chart & Today vs Yesterday delta
   const sevenDayStats = useMemo(() => {
@@ -278,7 +283,7 @@ export default function HistoryScreen() {
                       ? '7 Days'
                       : 'All Time',
             })),
-            ...APP_FILTERS.filter((a) => a !== 'ALL').map((a) => ({
+            ...dynamicAppFilters.map((a) => ({
               kind: 'app' as const,
               key: a,
               label: a,

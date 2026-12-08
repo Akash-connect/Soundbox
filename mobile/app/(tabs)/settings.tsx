@@ -25,6 +25,7 @@ import {
   WATCHED_UPI_APPS,
   inferQrProviderFromVpa,
 } from '@/src/utils/upiParser';
+import { getDefaultBackendUrl } from '@/src/services/soundboxApi';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
 
 type ActiveSheet = 'voice' | 'devices' | 'reliability' | 'developer' | null;
@@ -75,6 +76,8 @@ export default function SettingsScreen() {
   const [backendInput, setBackendInput] = useState(settings.backendUrl);
   const [deviceNameInput, setDeviceNameInput] = useState(settings.deviceName);
   const [pairingInput, setPairingInput] = useState('');
+  const [joinPinInput, setJoinPinInput] = useState('');
+  const [fixedCodeInput, setFixedCodeInput] = useState('');
   const [ownerPinInput, setOwnerPinInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
@@ -82,9 +85,13 @@ export default function SettingsScreen() {
   const [accountLast4Input, setAccountLast4Input] = useState(
     merchant.linkedAccountLast4 || ''
   );
-  const [sampleNotification, setSampleNotification] = useState(
-    'CRED - Received Rs. 450 from Priya Nair via UPI. UTR 412398765432'
-  );
+  const [samplePkg, setSamplePkg] = useState<string>('');
+  const [sampleNotification, setSampleNotification] = useState(() => {
+    const provider = inferQrProviderFromVpa(merchant.vpa);
+    const label = provider.label && provider.label !== 'Not configured' ? provider.label : 'UPI';
+    const ref = String(Date.now()).slice(-12);
+    return `${label} - Received Rs. 250 from Customer via UPI. UTR ${ref}`;
+  });
 
   const inferredProvider = inferQrProviderFromVpa(merchant.vpa);
   const activeQrProviderLabel =
@@ -111,13 +118,37 @@ export default function SettingsScreen() {
   };
 
   const handlePairShop = async () => {
-    if (!pairingInput.trim()) return;
+    const cleanCode = pairingInput.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      showToast('Enter a 6-digit pairing code', 'error');
+      return;
+    }
+    const cleanPin = joinPinInput.replace(/\D/g, '').trim();
     try {
-      const paired = await pairWithMerchantCode(pairingInput.trim());
+      const paired = await pairWithMerchantCode(
+        cleanCode,
+        cleanPin.length >= 4 ? cleanPin : undefined
+      );
       setPairingInput('');
-      showToast(`Cashier synced to ${paired.businessName}`, 'success');
+      setJoinPinInput('');
+      showToast(`Synced to same QR: ${paired.businessName} (${paired.vpa})`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'Invalid pairing code', 'error');
+    }
+  };
+
+  const handleSetFixedPairingCode = async () => {
+    const cleanCode = fixedCodeInput.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      showToast('Fixed pairing code must be exactly 6 digits', 'error');
+      return;
+    }
+    try {
+      await saveMerchantProfile({ pairingCode: cleanCode });
+      setFixedCodeInput('');
+      showToast(`Fixed pairing code set to ${cleanCode}`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not update fixed pairing code', 'error');
     }
   };
 
@@ -172,8 +203,13 @@ export default function SettingsScreen() {
   };
 
   const handleTestParser = () => {
+    const fallbackPkg =
+      samplePkg ||
+      merchant.qrAllowedPackages?.[0] ||
+      inferredProvider.packages?.[0] ||
+      WATCHED_UPI_APPS[0].packageName;
     const result = ingestLocalNotificationTest({
-      packageName: 'com.dreamplug.androidapp',
+      packageName: fallbackPkg,
       title: 'Payment Received',
       body: sampleNotification,
     });
@@ -480,7 +516,7 @@ export default function SettingsScreen() {
               <ToggleRow
                 theme={theme}
                 label="Boost Soundbox Pay App Volume"
-                sub="Amplifies only Soundbox Pay chime & voice (+12 dB) without raising system volume"
+                sub="Amplifies only Soundbox Pay (+18 dB) and uses alert audio if media is muted (0%), without changing system sliders"
                 value={settings.autoMaxVolume}
                 onValueChange={(v) => updateSettings({ autoMaxVolume: v })}
               />
@@ -568,19 +604,20 @@ export default function SettingsScreen() {
                   <Text
                     style={[styles.pairingLabel, { color: theme.primaryAccent }]}
                   >
-                    PAIRING CODE (15M TTL)
+                    FIXED PAIRING CODE (SAME QR • NO EXPIRY)
                   </Text>
                   <Text
                     style={[styles.pairingCode, { color: theme.primaryAccent }]}
                   >
-                    {merchant.pairingCode}
+                    {merchant.pairingCode || '------'}
                   </Text>
                 </View>
                 <View style={{ flexDirection: 'row', gap: 6 }}>
                   <Pressable
                     onPress={async () => {
+                      if (!merchant.pairingCode) return;
                       await Clipboard.setStringAsync(merchant.pairingCode);
-                      showToast('Pairing code copied', 'success');
+                      showToast('Fixed pairing code copied', 'success');
                     }}
                     style={[styles.copyChip, { backgroundColor: theme.surface }]}
                   >
@@ -593,7 +630,9 @@ export default function SettingsScreen() {
                   {settings.deviceRole === 'owner' ? (
                     <Pressable
                       onPress={() =>
-                        void saveMerchantProfile({ regeneratePairingCode: true })
+                        void saveMerchantProfile({ regeneratePairingCode: true }).catch((err: any) =>
+                          showToast(err?.message || 'Could not rotate pairing code', 'error')
+                        )
                       }
                       style={[styles.copyChip, { backgroundColor: theme.surface }]}
                     >
@@ -606,6 +645,43 @@ export default function SettingsScreen() {
                   ) : null}
                 </View>
               </View>
+
+              {settings.deviceRole === 'owner' ? (
+                <>
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                    Set Custom Fixed Pairing Code (Optional)
+                  </Text>
+                  <View style={styles.inlineRow}>
+                    <TextInput
+                      value={fixedCodeInput}
+                      onChangeText={(t) =>
+                        setFixedCodeInput(t.replace(/\D/g, '').slice(0, 6))
+                      }
+                      keyboardType="number-pad"
+                      maxLength={6}
+                      placeholder="Set 6-digit fixed code"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.background,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={() => void handleSetFixedPairingCode()}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Set Code</Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : null}
 
               {registeredDevices
                 .filter((d) => !d.revoked && d.deviceId !== authSession.deviceId)
@@ -638,14 +714,17 @@ export default function SettingsScreen() {
                 ))}
 
               <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Join Shop as Cashier
+                Join Another Account / Same QR via Pairing Code
               </Text>
               <View style={styles.inlineRow}>
                 <TextInput
                   value={pairingInput}
-                  onChangeText={setPairingInput}
+                  onChangeText={(t) =>
+                    setPairingInput(t.replace(/\D/g, '').slice(0, 6))
+                  }
                   keyboardType="number-pad"
-                  placeholder="6-digit pairing code"
+                  maxLength={6}
+                  placeholder="6-digit fixed pairing code"
                   placeholderTextColor={theme.textMuted}
                   style={[
                     styles.input,
@@ -666,6 +745,25 @@ export default function SettingsScreen() {
                   <Text style={styles.smallPrimaryBtnText}>Pair</Text>
                 </Pressable>
               </View>
+              <TextInput
+                value={joinPinInput}
+                onChangeText={(t) =>
+                  setJoinPinInput(t.replace(/\D/g, '').slice(0, 6))
+                }
+                keyboardType="number-pad"
+                secureTextEntry
+                maxLength={6}
+                placeholder="Optional Owner PIN (for Co-Owner permissions)"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    marginTop: 8,
+                    backgroundColor: theme.background,
+                    color: theme.text,
+                  },
+                ]}
+              />
 
               <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
                 Phone OTP Verification
@@ -886,7 +984,7 @@ export default function SettingsScreen() {
                       }
                       keyboardType="number-pad"
                       maxLength={4}
-                      placeholder="e.g. 4812"
+                      placeholder="Last 4 digits (optional)"
                       placeholderTextColor={theme.textMuted}
                       style={[
                         styles.input,
@@ -1107,29 +1205,51 @@ export default function SettingsScreen() {
                 ]}
               />
 
-              <Pressable
-                onPress={async () => {
-                  await updateSettings({
-                    backendUrl: backendInput,
-                    deviceName: deviceNameInput.trim() || settings.deviceName,
-                  });
-                  showToast('Reconnecting to server...', 'info');
-                  setTimeout(() => void refreshFromServer(), 150);
-                }}
-                style={[
-                  styles.fullPrimaryBtn,
-                  { marginTop: 12, backgroundColor: theme.primary },
-                ]}
-              >
-                <Text style={styles.fullPrimaryBtnText}>Save & Reconnect</Text>
-              </Pressable>
+              <View style={[styles.inlineRow, { marginTop: 12 }]}>
+                <Pressable
+                  onPress={async () => {
+                    await updateSettings({
+                      backendUrl: backendInput,
+                      deviceName: deviceNameInput.trim() || settings.deviceName,
+                    });
+                    showToast('Reconnecting to server...', 'info');
+                    setTimeout(() => void refreshFromServer(), 150);
+                  }}
+                  style={[
+                    styles.smallPrimaryBtn,
+                    { flex: 1, alignItems: 'center', backgroundColor: theme.primary },
+                  ]}
+                >
+                  <Text style={styles.smallPrimaryBtnText}>Save & Reconnect</Text>
+                </Pressable>
+                <Pressable
+                  onPress={async () => {
+                    const defaultUrl = getDefaultBackendUrl();
+                    setBackendInput(defaultUrl);
+                    await updateSettings({ backendUrl: defaultUrl });
+                    showToast('Reset to default cloud URL', 'info');
+                    setTimeout(() => void refreshFromServer(), 150);
+                  }}
+                  style={[
+                    styles.secondaryBtn,
+                    { backgroundColor: theme.primaryLight },
+                  ]}
+                >
+                  <Text style={[styles.secondaryBtnText, { color: theme.primaryAccent }]}>
+                    Default URL
+                  </Text>
+                </Pressable>
+              </View>
 
               <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
                 Universal Notification Parser Tester
               </Text>
               <TextInput
                 value={sampleNotification}
-                onChangeText={setSampleNotification}
+                onChangeText={(t) => {
+                  setSamplePkg('');
+                  setSampleNotification(t);
+                }}
                 multiline
                 placeholderTextColor={theme.textMuted}
                 style={[
@@ -1144,11 +1264,14 @@ export default function SettingsScreen() {
               />
               <View style={[styles.inlineRow, { marginTop: 10 }]}>
                 <Pressable
-                  onPress={() =>
+                  onPress={() => {
+                    const digits = merchant.linkedAccountLast4 || '1234';
+                    const ref = String(Date.now()).slice(-12);
+                    setSamplePkg('sms.bank');
                     setSampleNotification(
-                      'HDFC Bank - Your A/c XX4812 is credited with INR 750.00 on 04-12-26 via UPI/CR/433912345678'
-                    )
-                  }
+                      `Bank Alert - Your A/c XX${digits} is credited with INR 500.00 via UPI/CR/${ref}`
+                    );
+                  }}
                   style={[
                     styles.secondaryBtn,
                     { flex: 1, backgroundColor: theme.primaryLight },

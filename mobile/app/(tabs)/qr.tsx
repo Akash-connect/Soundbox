@@ -179,10 +179,10 @@ export default function QrStandeeScreen() {
   const handleSaveProfile = async () => {
     const cleanVpa = draftVpa.trim();
     if (!cleanVpa.includes('@')) {
-      showToast('Enter a valid UPI ID (e.g. store@ybl)', 'error');
+      showToast('Enter a valid UPI ID (name@bank)', 'error');
       return;
     }
-    const cleanName = draftName.trim() || cleanVpa.split('@')[0] || 'My Shop';
+    const cleanName = draftName.trim() || cleanVpa.split('@')[0] || 'Merchant';
     const cleanPin = draftOwnerPin.trim();
     if (cleanPin.length > 0 && cleanPin.length < 4) {
       showToast('Owner PIN must be at least 4 digits', 'error');
@@ -193,7 +193,7 @@ export default function QrStandeeScreen() {
       await saveMerchantProfile({
         businessName: cleanName,
         vpa: cleanVpa,
-        merchantCode: draftMc.trim() || '5411',
+        merchantCode: draftMc.trim(),
         rawQrUri: draftRawQrUri,
         linkedAccountLast4: draftLast4.replace(/\D/g, '').slice(-4),
         qrAllowedPackages: draftAllowedPackages,
@@ -309,7 +309,9 @@ export default function QrStandeeScreen() {
             <Text style={styles.standeeKicker}>
               UNIVERSAL UPI • ACCEPTED HERE
             </Text>
-            <Text style={styles.standeeShop}>{merchant.businessName || 'My Shop'}</Text>
+            <Text style={styles.standeeShop}>
+              {merchant.businessName || (merchant.vpa ? merchant.vpa.split('@')[0] : 'Merchant')}
+            </Text>
             {parsedAmount > 0 ? (
               <View style={styles.amountBadge}>
                 <Text style={styles.amountBadgeText}>
@@ -425,6 +427,7 @@ export default function QrStandeeScreen() {
           </Text>
           <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
             Multi-Device Sync: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} linked to ${merchant.vpa})` : `Channel ${merchant.merchantId} • ${socketState}`}
+            {merchant.pairingCode ? ` • Fixed Code: ${merchant.pairingCode}` : ''}
             {merchant.hasOwnerPin ? ' • PIN Protected' : ''}
           </Text>
         </View>
@@ -699,7 +702,7 @@ export default function QrStandeeScreen() {
                 }
                 keyboardType="number-pad"
                 maxLength={4}
-                placeholder="e.g. 4812 (optional, blocks other bank accounts)"
+                placeholder="Last 4 digits of linked bank account (optional)"
                 placeholderTextColor={theme.textMuted}
                 style={[
                   styles.textInput,
@@ -832,9 +835,9 @@ export default function QrStandeeScreen() {
           if (result.businessName) {
             setDraftName(result.businessName);
           } else if (!draftName.trim() || !merchant.businessName) {
-            setDraftName(result.vpa.split('@')[0] || 'My Shop');
+            setDraftName(result.vpa.split('@')[0] || 'Merchant');
           }
-          setDraftMc(result.merchantCode || '5411');
+          setDraftMc(result.merchantCode || '');
           setDraftRawQrUri(result.rawQrUri);
           setDraftAllowedPackages(undefined);
 
@@ -845,9 +848,9 @@ export default function QrStandeeScreen() {
                   result.businessName ||
                   merchant.businessName ||
                   result.vpa.split('@')[0] ||
-                  'My Shop',
+                  'Merchant',
                 vpa: result.vpa,
-                merchantCode: result.merchantCode || '5411',
+                merchantCode: result.merchantCode || '',
                 rawQrUri: result.rawQrUri,
                 linkedAccountLast4: merchant.linkedAccountLast4,
               });

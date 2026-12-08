@@ -123,7 +123,7 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log(`  LAN URL (Expo Go / Phone): http://${ip}:${PORT}`);
     console.log(`  WebSocket URL: ws://${ip}:${PORT}/ws`);
     if (!isProduction || process.env.ENABLE_DEMO_SIMULATOR === 'true') {
-      console.log(`  QR Demo Checkout: http://${ip}:${PORT}/pay/demo-merchant`);
+      console.log(`  Checkout URL pattern: http://${ip}:${PORT}/pay/<merchantId>`);
     }
   }
   console.log('');

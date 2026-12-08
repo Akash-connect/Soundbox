@@ -29,11 +29,14 @@ import { SkeletonList } from '@/src/components/SkeletonList';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
 import {
   QR_PROVIDER_APP_GROUPS,
+  WATCHED_UPI_APPS,
   inferQrProviderFromVpa,
 } from '@/src/utils/upiParser';
 import { PaymentTransaction } from '@/src/types/soundbox';
 
-const TEST_APPS = ['PhonePe', 'Google Pay', 'Paytm', 'BHIM', 'Amazon Pay', 'CRED'];
+const SIM_APPS = Array.from(
+  new Set(WATCHED_UPI_APPS.slice(0, 8).map((a) => a.label.replace(' Business', '')))
+).slice(0, 6);
 
 export default function SoundboxHomeScreen() {
   const router = useRouter();
@@ -78,8 +81,11 @@ export default function SoundboxHomeScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
   const [showSimModal, setShowSimModal] = useState(false);
-  const [simAmount, setSimAmount] = useState('250');
-  const [simApp, setSimApp] = useState('PhonePe');
+  const [simAmount, setSimAmount] = useState('100');
+  const [simPayerName, setSimPayerName] = useState('');
+  const [simApp, setSimApp] = useState(
+    () => inferQrProviderFromVpa(merchant.vpa).label || SIM_APPS[0] || 'UPI'
+  );
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -139,7 +145,7 @@ export default function SoundboxHomeScreen() {
           <View style={styles.headerRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.shopName} numberOfLines={1}>
-                {merchant.businessName || 'Soundbox Pay'}
+                {merchant.businessName || (merchant.vpa ? merchant.vpa.split('@')[0] : 'Soundbox Pay')}
               </Text>
               <View style={styles.statusLine}>
                 <View
@@ -624,8 +630,8 @@ export default function SoundboxHomeScreen() {
           </Pressable>
         ) : null}
 
-        {/* Passive low-volume alert (never overrides system phone volume) */}
-        {mediaVolumePercent <= 10 ? (
+        {/* Passive mute notice (app-only +18 dB boost handles low volumes automatically) */}
+        {mediaVolumePercent <= 0 ? (
           <View
             style={[
               styles.alertStrip,
@@ -785,10 +791,32 @@ export default function SoundboxHomeScreen() {
             </View>
 
             <Text style={[styles.appPickLabel, { color: theme.textMuted }]}>
+              CUSTOMER NAME (OPTIONAL)
+            </Text>
+            <TextInput
+              value={simPayerName}
+              onChangeText={setSimPayerName}
+              placeholder="Customer name"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.simInputWrap,
+                {
+                  backgroundColor: theme.background,
+                  color: theme.text,
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  fontSize: 15,
+                  fontFamily: FontFamily.semiBold,
+                  marginBottom: 14,
+                },
+              ]}
+            />
+
+            <Text style={[styles.appPickLabel, { color: theme.textMuted }]}>
               UPI APP
             </Text>
             <View style={styles.simApps}>
-              {TEST_APPS.map((app) => (
+              {SIM_APPS.map((app) => (
                 <Pressable
                   key={app}
                   onPress={() => setSimApp(app)}
@@ -814,8 +842,9 @@ export default function SoundboxHomeScreen() {
             <Pressable
               onPress={() => {
                 const amt = Number(simAmount) || 100;
+                const payer = simPayerName.trim() || 'Customer';
                 setShowSimModal(false);
-                void simulatePayment(amt, simApp, 'Rahul Sharma');
+                void simulatePayment(amt, simApp, payer);
               }}
               style={[styles.simSubmitBtn, { backgroundColor: theme.primary }]}
             >

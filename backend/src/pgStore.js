@@ -1,22 +1,25 @@
 import crypto from 'node:crypto';
 import pg from 'pg';
+import {
+  deriveFixedPairingCode,
+  deriveQrMerchantId,
+  normalizeAccountLast4,
+  normalizeAllowedPackages,
+  normalizePairingCodeInput,
+  normalizeVpa,
+  parseValidCustomPairingCode,
+} from './qrHelpers.js';
 
 const { Pool } = pg;
 
-const DEFAULT_MERCHANT_ID = 'demo-merchant';
-const PAIRING_TTL_MS = 15 * 60 * 1000;
+function deriveDefaultBusinessName(idOrVpa) {
+  const s = String(idOrVpa || '').trim();
+  if (s.includes('@')) return s.split('@')[0] || 'Soundbox Shop';
+  return 'Soundbox Shop';
+}
 
-function generatePairingCode() {
+function generateRandomPairingCode() {
   return String(crypto.randomInt(100000, 999999));
-}
-
-function normalizeVpa(vpa) {
-  return String(vpa || '').trim().toLowerCase();
-}
-
-function deriveQrMerchantId(vpa) {
-  const clean = normalizeVpa(vpa);
-  return `qr_${crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16)}`;
 }
 
 function escapeCsvCell(val) {
@@ -32,6 +35,9 @@ function escapeCsvCell(val) {
 
 function mapMerchantRow(row) {
   if (!row) return null;
+  const parsedPackages = row.qr_allowed_packages
+    ? normalizeAllowedPackages(row.qr_allowed_packages)
+    : undefined;
   return {
     merchantId: row.merchant_id,
     businessName: row.business_name,
@@ -39,11 +45,12 @@ function mapMerchantRow(row) {
     merchantCode: row.merchant_code,
     language: row.language,
     pairingCode: row.pairing_code,
-    pairingCodeExpiresAt: row.pairing_code_expires_at
-      ? new Date(row.pairing_code_expires_at).toISOString()
-      : null,
+    pairingCodeExpiresAt: null,
     ownerPhone: row.owner_phone || null,
     hasOwnerPin: Boolean(row.owner_pin_hash),
+    ...(row.raw_qr_uri ? { rawQrUri: row.raw_qr_uri } : {}),
+    ...(row.linked_account_last4 ? { linkedAccountLast4: row.linked_account_last4 } : {}),
+    ...(parsedPackages && parsedPackages.length > 0 ? { qrAllowedPackages: parsedPackages } : {}),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -97,17 +104,25 @@ export class PostgresSoundboxStore {
         merchant_id TEXT PRIMARY KEY,
         business_name TEXT NOT NULL,
         vpa TEXT NOT NULL,
-        merchant_code TEXT NOT NULL DEFAULT '5411',
+        merchant_code TEXT NOT NULL DEFAULT '',
         language TEXT NOT NULL DEFAULT 'hi-IN',
         pairing_code TEXT NOT NULL,
-        pairing_code_expires_at TIMESTAMPTZ NOT NULL,
+        pairing_code_expires_at TIMESTAMPTZ,
         owner_pin_hash TEXT,
         owner_phone TEXT,
+        raw_qr_uri TEXT,
+        linked_account_last4 TEXT,
+        qr_allowed_packages TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS owner_phone TEXT;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS raw_qr_uri TEXT;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS linked_account_last4 TEXT;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS qr_allowed_packages TEXT;
+      ALTER TABLE merchants ALTER COLUMN pairing_code_expires_at DROP NOT NULL;
+      ALTER TABLE merchants ALTER COLUMN merchant_code SET DEFAULT '';
 
       CREATE TABLE IF NOT EXISTS transactions (
         id TEXT PRIMARY KEY,
@@ -156,8 +171,41 @@ export class PostgresSoundboxStore {
     `);
   }
 
-  async getOrCreateMerchant(merchantId = DEFAULT_MERCHANT_ID) {
-    const id = String(merchantId || DEFAULT_MERCHANT_ID).trim();
+  async isPairingCodeTaken(code, excludeMerchantId = null) {
+    const res = await this.pool.query(
+      excludeMerchantId
+        ? 'SELECT 1 FROM merchants WHERE pairing_code = $1 AND merchant_id <> $2 LIMIT 1'
+        : 'SELECT 1 FROM merchants WHERE pairing_code = $1 LIMIT 1',
+      excludeMerchantId ? [code, excludeMerchantId] : [code]
+    );
+    return Boolean(res.rows[0]);
+  }
+
+  async allocateFixedPairingCode(seed, excludeMerchantId = null) {
+    for (let i = 0; i < 200; i += 1) {
+      const candidate = deriveFixedPairingCode(seed, i);
+      if (!(await this.isPairingCodeTaken(candidate, excludeMerchantId))) {
+        return candidate;
+      }
+    }
+    return this.allocateRandomFixedPairingCode(excludeMerchantId);
+  }
+
+  async allocateRandomFixedPairingCode(excludeMerchantId = null) {
+    for (let i = 0; i < 200; i += 1) {
+      const candidate = generateRandomPairingCode();
+      if (!(await this.isPairingCodeTaken(candidate, excludeMerchantId))) {
+        return candidate;
+      }
+    }
+    return generateRandomPairingCode();
+  }
+
+  async getOrCreateMerchant(merchantId) {
+    const id = String(merchantId || '').trim();
+    if (!id) {
+      throw new Error('merchantId is required');
+    }
     const existing = await this.pool.query(
       'SELECT * FROM merchants WHERE merchant_id = $1',
       [id]
@@ -166,19 +214,18 @@ export class PostgresSoundboxStore {
       return mapMerchantRow(existing.rows[0]);
     }
 
-    const pairingCode = generatePairingCode();
-    const expiresAt = new Date(Date.now() + PAIRING_TTL_MS);
-    const businessName = 'My Soundbox Store';
-    const vpa = `${id}@upi`;
+    const pairingCode = await this.allocateFixedPairingCode(id, id);
+    const businessName = deriveDefaultBusinessName(id);
+    const vpa = '';
     const language = 'en-IN';
 
     const inserted = await this.pool.query(
       `INSERT INTO merchants (
         merchant_id, business_name, vpa, merchant_code, language, pairing_code, pairing_code_expires_at
-      ) VALUES ($1, $2, $3, '5411', $4, $5, $6)
+      ) VALUES ($1, $2, $3, '', $4, $5, NULL)
       ON CONFLICT (merchant_id) DO UPDATE SET updated_at = merchants.updated_at
       RETURNING *`,
-      [id, businessName, vpa, language, pairingCode, expiresAt]
+      [id, businessName, vpa, language, pairingCode]
     );
     return mapMerchantRow(inserted.rows[0]);
   }
@@ -214,6 +261,21 @@ export class PostgresSoundboxStore {
       fields.push(`language = $${idx++}`);
       values.push(updates.language.trim());
     }
+    if (updates.rawQrUri !== undefined) {
+      const cleanRawQr = String(updates.rawQrUri || '').trim();
+      fields.push(`raw_qr_uri = $${idx++}`);
+      values.push(cleanRawQr || null);
+    }
+    if (updates.linkedAccountLast4 !== undefined) {
+      const cleanLast4 = normalizeAccountLast4(updates.linkedAccountLast4);
+      fields.push(`linked_account_last4 = $${idx++}`);
+      values.push(cleanLast4 || null);
+    }
+    if (updates.qrAllowedPackages !== undefined) {
+      const cleanPkgs = normalizeAllowedPackages(updates.qrAllowedPackages);
+      fields.push(`qr_allowed_packages = $${idx++}`);
+      values.push(cleanPkgs && cleanPkgs.length > 0 ? JSON.stringify(cleanPkgs) : null);
+    }
     if (typeof updates.ownerPinHash === 'string' && updates.ownerPinHash) {
       fields.push(`owner_pin_hash = $${idx++}`);
       values.push(updates.ownerPinHash);
@@ -222,11 +284,21 @@ export class PostgresSoundboxStore {
       fields.push(`owner_phone = $${idx++}`);
       values.push(updates.ownerPhone.trim());
     }
-    if (updates.regeneratePairingCode) {
+    if (updates.pairingCode !== undefined && String(updates.pairingCode).trim() !== '') {
+      const customCode = parseValidCustomPairingCode(updates.pairingCode);
+      if (await this.isPairingCodeTaken(customCode, merchantId)) {
+        const err = new Error('This pairing code is already used by another shop');
+        err.statusCode = 409;
+        throw err;
+      }
       fields.push(`pairing_code = $${idx++}`);
-      values.push(generatePairingCode());
-      fields.push(`pairing_code_expires_at = $${idx++}`);
-      values.push(new Date(Date.now() + PAIRING_TTL_MS));
+      values.push(customCode);
+      fields.push(`pairing_code_expires_at = NULL`);
+    } else if (updates.regeneratePairingCode) {
+      const nextCode = await this.allocateRandomFixedPairingCode(merchantId);
+      fields.push(`pairing_code = $${idx++}`);
+      values.push(nextCode);
+      fields.push(`pairing_code_expires_at = NULL`);
     }
 
     fields.push(`updated_at = NOW()`);
@@ -240,12 +312,12 @@ export class PostgresSoundboxStore {
   }
 
   async findMerchantByPairingCode(pairingCode) {
-    const code = String(pairingCode || '').trim();
+    const code = normalizePairingCodeInput(pairingCode);
     if (!code) return null;
     const res = await this.pool.query(
       `SELECT * FROM merchants
        WHERE pairing_code = $1
-         AND pairing_code_expires_at > NOW()
+       ORDER BY updated_at DESC
        LIMIT 1`,
       [code]
     );
@@ -265,10 +337,10 @@ export class PostgresSoundboxStore {
     }
     const byVpa = await this.pool.query(
       `SELECT * FROM merchants
-       WHERE LOWER(TRIM(vpa)) = $1 AND merchant_id <> $2
+       WHERE LOWER(TRIM(vpa)) = $1
        ORDER BY created_at ASC
        LIMIT 1`,
-      [clean, DEFAULT_MERCHANT_ID]
+      [clean]
     );
     return mapMerchantRow(byVpa.rows[0]);
   }
@@ -276,9 +348,13 @@ export class PostgresSoundboxStore {
   async resolveOrCreateQrMerchant({
     vpa,
     businessName,
-    merchantCode = '5411',
+    merchantCode = '',
     language = 'hi-IN',
     ownerPinHash = null,
+    rawQrUri,
+    linkedAccountLast4,
+    qrAllowedPackages,
+    pairingCode,
   }) {
     const clean = normalizeVpa(vpa);
     if (!clean || !clean.includes('@')) {
@@ -289,28 +365,52 @@ export class PostgresSoundboxStore {
       return { merchant: existing, created: false };
     }
     const merchantId = deriveQrMerchantId(clean);
+    let fixedCode;
+    if (pairingCode !== undefined && String(pairingCode).trim() !== '') {
+      fixedCode = parseValidCustomPairingCode(pairingCode);
+      if (await this.isPairingCodeTaken(fixedCode, merchantId)) {
+        const err = new Error('This pairing code is already used by another shop');
+        err.statusCode = 409;
+        throw err;
+      }
+    } else {
+      fixedCode = await this.allocateFixedPairingCode(clean, merchantId);
+    }
+
+    const cleanRawQr = rawQrUri !== undefined ? String(rawQrUri || '').trim() || null : null;
+    const cleanLast4 = normalizeAccountLast4(linkedAccountLast4) || null;
+    const cleanPkgs = normalizeAllowedPackages(qrAllowedPackages);
+    const pkgsJson = cleanPkgs && cleanPkgs.length > 0 ? JSON.stringify(cleanPkgs) : null;
+
     const inserted = await this.pool.query(
       `INSERT INTO merchants (
-        merchant_id, business_name, vpa, merchant_code, language, pairing_code, pairing_code_expires_at, owner_pin_hash
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        merchant_id, business_name, vpa, merchant_code, language,
+        pairing_code, pairing_code_expires_at, owner_pin_hash,
+        raw_qr_uri, linked_account_last4, qr_allowed_packages
+      ) VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10)
       ON CONFLICT (merchant_id) DO UPDATE SET updated_at = merchants.updated_at
       RETURNING *`,
       [
         merchantId,
-        String(businessName || '').trim() || 'My Soundbox Store',
+        String(businessName || '').trim() || deriveDefaultBusinessName(vpa),
         String(vpa).trim(),
-        String(merchantCode || '5411').trim() || '5411',
+        String(merchantCode || '').trim(),
         String(language || 'hi-IN').trim() || 'hi-IN',
-        generatePairingCode(),
-        new Date(Date.now() + PAIRING_TTL_MS),
+        fixedCode,
         ownerPinHash || null,
+        cleanRawQr,
+        cleanLast4,
+        pkgsJson,
       ]
     );
     return { merchant: mapMerchantRow(inserted.rows[0]), created: true };
   }
 
   async addTransaction(input) {
-    const merchantId = input.merchantId || DEFAULT_MERCHANT_ID;
+    const merchantId = String(input?.merchantId || '').trim();
+    if (!merchantId) {
+      throw new Error('merchantId is required');
+    }
     await this.getOrCreateMerchant(merchantId);
 
     const amount = Number(input.amount);
@@ -374,9 +474,12 @@ export class PostgresSoundboxStore {
   }
 
   async getTransactions(
-    merchantId = DEFAULT_MERCHANT_ID,
+    merchantId,
     { limit = 50, cursor = null, appName, from, to, search } = {}
   ) {
+    if (!String(merchantId || '').trim()) {
+      throw new Error('merchantId is required');
+    }
     const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
     const conditions = ['merchant_id = $1'];
     const params = [merchantId];
@@ -427,7 +530,7 @@ export class PostgresSoundboxStore {
     return { transactions, nextCursor };
   }
 
-  async exportTransactionsCsv(merchantId = DEFAULT_MERCHANT_ID, opts = {}) {
+  async exportTransactionsCsv(merchantId, opts = {}) {
     const { transactions } = await this.getTransactions(merchantId, {
       ...opts,
       limit: 200,
@@ -453,7 +556,7 @@ export class PostgresSoundboxStore {
     return [header, ...lines].join('\n');
   }
 
-  async getDailySummary(merchantId = DEFAULT_MERCHANT_ID, now = new Date()) {
+  async getDailySummary(merchantId, now = new Date()) {
     const startOfDay = new Date(now);
     startOfDay.setHours(0, 0, 0, 0);
 

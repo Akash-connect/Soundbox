@@ -460,3 +460,145 @@ test('Option B auto-syncs multiple devices on same QR VPA and enforces optional 
     await srv.close();
   }
 });
+
+test('Fixed non-expiring pairing code shares full QR profile across accounts in real time', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    // 1. Account 1 adds real QR with rawQrUri, linkedAccountLast4, qrAllowedPackages, and Owner PIN
+    const rawQrUri =
+      'upi://pay?pa=realvendor@okicici&pn=Real%20Vendor%20Mart&mc=5411&mode=02&orgid=159002';
+    const createRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'realvendor@okicici',
+        businessName: 'Real Vendor Mart',
+        ownerPin: '7788',
+        rawQrUri,
+        linkedAccountLast4: '4321',
+        qrAllowedPackages: ['com.google.android.apps.nbu.paisa.user'],
+        deviceName: 'Owner Main Phone',
+      }),
+    });
+    assert.equal(createRes.status, 200);
+    const created = await createRes.json();
+    assert.match(created.merchant.pairingCode, /^\d{6}$/);
+    assert.equal(created.merchant.pairingCodeExpiresAt, null);
+    assert.equal(created.merchant.rawQrUri, rawQrUri);
+    assert.equal(created.merchant.linkedAccountLast4, '4321');
+    assert.deepEqual(created.merchant.qrAllowedPackages, [
+      'com.google.android.apps.nbu.paisa.user',
+    ]);
+
+    // 2. Owner sets custom fixed 6-digit pairing code "654321"
+    const customCodeRes = await fetch(`${srv.baseUrl}/api/merchants/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${created.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: created.merchant.merchantId,
+        pairingCode: '654321',
+      }),
+    });
+    assert.equal(customCodeRes.status, 200);
+    const updatedShop = await customCodeRes.json();
+    assert.equal(updatedShop.merchant.pairingCode, '654321');
+    assert.equal(updatedShop.merchant.pairingCodeExpiresAt, null);
+
+    // Duplicate fixed pairing code on another shop must return 409 Conflict
+    const secondShopRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'othervendor@ybl',
+        businessName: 'Other Vendor',
+        pairingCode: '654321',
+      }),
+    });
+    assert.equal(secondShopRes.status, 409);
+
+    // Simulate old/backdated expires timestamp -> fixed pairing code must NEVER expire
+    srv.store.data.merchants[created.merchant.merchantId].pairingCodeExpiresAt =
+      new Date(Date.now() - 86400_000).toISOString();
+
+    // 3. Another user pairs using fixed pairing code -> gets exact same QR profile & live WS alerts
+    const pairRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: '654321',
+        deviceName: 'Staff Phone 2',
+      }),
+    });
+    assert.equal(pairRes.status, 200);
+    const paired = await pairRes.json();
+    assert.equal(paired.merchant.merchantId, created.merchant.merchantId);
+    assert.equal(paired.merchant.rawQrUri, rawQrUri);
+    assert.equal(paired.merchant.linkedAccountLast4, '4321');
+    assert.deepEqual(paired.merchant.qrAllowedPackages, [
+      'com.google.android.apps.nbu.paisa.user',
+    ]);
+    assert.equal(paired.device.role, 'cashier');
+
+    // Wrong Owner PIN on pair returns 401; valid Owner PIN grants co-owner
+    const badOwnerPair = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: '654321',
+        ownerPin: '1111',
+        deviceName: 'Partner Phone',
+      }),
+    });
+    assert.equal(badOwnerPair.status, 401);
+
+    const coOwnerPair = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: '654321',
+        ownerPin: '7788',
+        deviceName: 'Partner Phone',
+      }),
+    });
+    assert.equal(coOwnerPair.status, 200);
+    const coOwner = await coOwnerPair.json();
+    assert.equal(coOwner.device.role, 'owner');
+    assert.equal(coOwner.merchant.rawQrUri, rawQrUri);
+
+    // 4. Connect paired device on WS -> receives owner ingest payment immediately
+    const wsPaired = new WebSocket(
+      `${srv.wsUrl}?merchantId=${paired.merchant.merchantId}&deviceId=${paired.device.deviceId}&token=${encodeURIComponent(paired.token)}`
+    );
+    await new Promise((r) => wsPaired.once('open', r));
+    const gotPaired = [];
+    wsPaired.on('message', (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === 'PAYMENT_RECEIVED') gotPaired.push(m.transaction);
+    });
+
+    const ingestRes = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${created.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: created.merchant.merchantId,
+        amount: 399,
+        payerName: 'Vikram',
+        appName: 'Google Pay',
+        utr: 'FIXEDPAIR399',
+      }),
+    });
+    assert.equal(ingestRes.status, 201);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(gotPaired.length, 1);
+    assert.equal(gotPaired[0].amount, 399);
+    wsPaired.close();
+  } finally {
+    await srv.close();
+  }
+});

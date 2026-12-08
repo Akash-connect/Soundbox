@@ -28,7 +28,10 @@ export class OtpService {
     return crypto.createHash('sha256').update(`${phone}:${otp}`).digest('hex');
   }
 
-  async requestOtp({ phone, merchantId = 'demo-merchant' }) {
+  async requestOtp({ phone, merchantId }) {
+    if (!merchantId) {
+      throw new Error('merchantId is required');
+    }
     const normalized = normalizeIndianPhone(phone);
     if (!normalized) {
       throw new Error('Enter a valid 10-digit mobile number');
@@ -73,7 +76,10 @@ export class OtpService {
     };
   }
 
-  async verifyOtp({ phone, otp, merchantId = 'demo-merchant' }) {
+  async verifyOtp({ phone, otp, merchantId }) {
+    if (!merchantId) {
+      return { valid: false, reason: 'merchantId is required' };
+    }
     const normalized = normalizeIndianPhone(phone);
     if (!normalized || !otp) {
       return { valid: false, reason: 'Phone and OTP are required' };

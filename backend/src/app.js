@@ -155,8 +155,12 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
   app.post('/api/auth/otp/request', authLimiter, async (req, res) => {
     try {
-      const { phone, merchantId = 'demo-merchant' } = req.body || {};
-      const result = await otp.requestOtp({ phone, merchantId });
+      const { phone, merchantId } = req.body || {};
+      const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+      if (!cleanMerchantId) {
+        return res.status(400).json({ error: 'merchantId is required' });
+      }
+      const result = await otp.requestOtp({ phone, merchantId: cleanMerchantId });
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -168,13 +172,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       const {
         phone,
         otp: code,
-        merchantId = 'demo-merchant',
+        merchantId,
         ownerPin,
         deviceName = 'Owner Phone',
         deviceId,
       } = req.body || {};
 
-      const cleanMerchantId = String(merchantId).trim() || 'demo-merchant';
+      const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+      if (!cleanMerchantId) {
+        return res.status(400).json({ error: 'merchantId is required' });
+      }
       const verified = await otp.verifyOtp({
         phone,
         otp: code,
@@ -223,13 +230,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   app.post('/api/auth/session', authLimiter, async (req, res) => {
     try {
       const {
-        merchantId = 'demo-merchant',
+        merchantId,
         ownerPin,
         deviceName = 'Owner Phone',
         deviceId,
       } = req.body || {};
 
-      const cleanMerchantId = String(merchantId).trim() || 'demo-merchant';
+      const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+      if (!cleanMerchantId) {
+        return res.status(400).json({ error: 'merchantId is required' });
+      }
       const authRec = await store.getMerchantAuthRecord(cleanMerchantId);
 
       if (requireOtpOnboarding && !authRec?.owner_phone) {
@@ -286,26 +296,42 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
   app.post('/api/merchants/register', async (req, res) => {
     const {
-      merchantId = 'demo-merchant',
+      merchantId,
       businessName,
       vpa,
       merchantCode,
       language,
       regeneratePairingCode,
+      pairingCode,
       ownerPin,
+      rawQrUri,
+      linkedAccountLast4,
+      qrAllowedPackages,
     } = req.body || {};
 
-    if (!requireMerchantAccess(req, res, merchantId, { ownerOnly: true })) return;
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    if (!cleanMerchantId) {
+      return res.status(400).json({ error: 'merchantId is required' });
+    }
+    if (!requireMerchantAccess(req, res, cleanMerchantId, { ownerOnly: true })) return;
 
-    const merchant = await store.updateMerchant(merchantId, {
-      businessName,
-      vpa,
-      merchantCode,
-      language,
-      regeneratePairingCode,
-      ownerPinHash: ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : undefined,
-    });
-    res.json({ merchant });
+    try {
+      const merchant = await store.updateMerchant(cleanMerchantId, {
+        businessName,
+        vpa,
+        merchantCode,
+        language,
+        regeneratePairingCode,
+        pairingCode,
+        rawQrUri,
+        linkedAccountLast4,
+        qrAllowedPackages,
+        ownerPinHash: ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : undefined,
+      });
+      res.json({ merchant });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
   });
 
   app.post('/api/merchants/resolve-qr', authLimiter, async (req, res) => {
@@ -313,9 +339,13 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       const {
         vpa,
         businessName,
-        merchantCode = '5411',
+        merchantCode = '',
         language = 'hi-IN',
         ownerPin,
+        pairingCode,
+        rawQrUri,
+        linkedAccountLast4,
+        qrAllowedPackages,
         deviceName = 'Soundbox Phone',
         deviceId,
         updateMetadata = false,
@@ -350,11 +380,15 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           }
         }
 
-        if (alreadyOwnerOnThisMerchant && (updateMetadata || ownerPin)) {
+        if (alreadyOwnerOnThisMerchant && (updateMetadata || ownerPin || pairingCode !== undefined)) {
           merchant = await store.updateMerchant(existing.merchantId, {
             businessName: businessName || undefined,
             merchantCode: merchantCode || undefined,
             language: language || undefined,
+            pairingCode: pairingCode || undefined,
+            rawQrUri,
+            linkedAccountLast4,
+            qrAllowedPackages,
             ownerPinHash:
               ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : undefined,
           });
@@ -367,6 +401,10 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           businessName,
           merchantCode,
           language,
+          pairingCode,
+          rawQrUri,
+          linkedAccountLast4,
+          qrAllowedPackages,
           ownerPinHash:
             ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : null,
         });
@@ -393,29 +431,38 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
       res.json({ merchant, device, token, created });
     } catch (err) {
-      res.status(400).json({ error: err.message });
+      res.status(err.statusCode || 400).json({ error: err.message });
     }
   });
 
   app.post('/api/merchants/pair', authLimiter, async (req, res) => {
-    const { pairingCode, deviceName = 'Cashier Phone', deviceId } = req.body || {};
+    const { pairingCode, deviceName = 'Cashier Phone', deviceId, ownerPin } = req.body || {};
     const merchant = await store.findMerchantByPairingCode(pairingCode);
     if (!merchant) {
-      return res.status(404).json({ error: 'Invalid or expired pairing code' });
+      return res.status(404).json({ error: 'Invalid pairing code' });
+    }
+
+    let assignedRole = 'cashier';
+    if (ownerPin !== undefined && String(ownerPin).trim() !== '') {
+      const authRec = await store.getMerchantAuthRecord(merchant.merchantId);
+      if (!authRec?.owner_pin_hash || !verifyPin(ownerPin, authRec.owner_pin_hash)) {
+        return res.status(401).json({ error: 'Incorrect Owner PIN for this account' });
+      }
+      assignedRole = 'owner';
     }
 
     const device = await store.registerDevice({
       deviceId: deviceId || `dev_${crypto.randomUUID()}`,
       merchantId: merchant.merchantId,
       deviceName,
-      role: 'cashier',
+      role: assignedRole,
     });
 
     const token = signJwt(
       {
         merchantId: merchant.merchantId,
         deviceId: device.deviceId,
-        role: 'cashier',
+        role: assignedRole,
       },
       jwtSecret
     );
@@ -424,7 +471,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.get('/api/devices', async (req, res) => {
-    const merchantId = String(req.query.merchantId || req.auth?.merchantId || 'demo-merchant');
+    const merchantId = String(req.query.merchantId || req.auth?.merchantId || '').trim();
+    if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
     if (!requireMerchantAccess(req, res, merchantId)) return;
 
     const devices = await store.listDevices(merchantId);
@@ -433,7 +481,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.post('/api/devices/:deviceId/revoke', async (req, res) => {
-    const merchantId = String(req.body?.merchantId || req.auth?.merchantId || 'demo-merchant');
+    const merchantId = String(req.body?.merchantId || req.auth?.merchantId || '').trim();
+    if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
     if (!requireMerchantAccess(req, res, merchantId, { ownerOnly: true })) return;
 
     const revoked = await store.revokeDevice(merchantId, req.params.deviceId);
@@ -447,17 +496,20 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.post('/api/devices/push-token', async (req, res) => {
-    const { merchantId = 'demo-merchant', token, deviceName = 'Phone' } = req.body || {};
-    if (!requireMerchantAccess(req, res, merchantId)) return;
+    const { merchantId, token, deviceName = 'Phone' } = req.body || {};
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    if (!cleanMerchantId) return res.status(400).json({ error: 'merchantId is required' });
+    if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
     if (!token) {
       return res.status(400).json({ error: 'token is required' });
     }
-    await store.registerPushToken(merchantId, token, deviceName);
+    await store.registerPushToken(cleanMerchantId, token, deviceName);
     res.json({ ok: true });
   });
 
   app.get('/api/transactions', async (req, res) => {
-    const merchantId = String(req.query.merchantId || req.auth?.merchantId || 'demo-merchant');
+    const merchantId = String(req.query.merchantId || req.auth?.merchantId || '').trim();
+    if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
     if (!requireMerchantAccess(req, res, merchantId)) return;
 
     const limit = Number(req.query.limit || 50);
@@ -483,7 +535,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.get('/api/transactions/export', async (req, res) => {
-    const merchantId = String(req.query.merchantId || req.auth?.merchantId || 'demo-merchant');
+    const merchantId = String(req.query.merchantId || req.auth?.merchantId || '').trim();
+    if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
     if (!requireMerchantAccess(req, res, merchantId)) return;
 
     const appName = req.query.appName ? String(req.query.appName) : 'ALL';
@@ -523,7 +576,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   // Owner-authenticated Android Notification Listener sync -> DB + Cashier broadcast
   app.post('/api/transactions/ingest', async (req, res) => {
     const {
-      merchantId = req.auth?.merchantId || 'demo-merchant',
+      merchantId,
       amount,
       payerName = 'Customer',
       payerVpa = '',
@@ -533,11 +586,13 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       createdAt,
     } = req.body || {};
 
-    if (!requireMerchantAccess(req, res, merchantId, { ownerOnly: true })) return;
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    if (!cleanMerchantId) return res.status(400).json({ error: 'merchantId is required' });
+    if (!requireMerchantAccess(req, res, cleanMerchantId, { ownerOnly: true })) return;
 
     try {
       const result = await processIncomingTransaction({
-        merchantId,
+        merchantId: cleanMerchantId,
         amount: Number(amount),
         payerName,
         payerVpa,
@@ -559,16 +614,21 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     }
     try {
       const {
-        merchantId = 'demo-merchant',
+        merchantId,
         amount = 100,
-        payerName = 'Rahul Sharma',
-        payerVpa = 'rahul@okaxis',
-        appName = 'PhonePe',
+        payerName = 'Customer',
+        payerVpa = '',
+        appName = 'UPI',
         utr,
       } = req.body || {};
 
+      const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+      if (!cleanMerchantId) {
+        return res.status(400).json({ error: 'merchantId is required' });
+      }
+
       const result = await processIncomingTransaction({
-        merchantId,
+        merchantId: cleanMerchantId,
         amount: Number(amount),
         payerName,
         payerVpa,

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { deriveQrMerchantId } from './qrHelpers.js';
 
 function safeEqualHex(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -35,10 +36,15 @@ export function parseRazorpayWebhook(payload) {
   }
 
   const vpa = payment?.vpa || payment?.upi?.vpa || '';
+  const receiverVpa = qr?.upi?.vpa || payment?.notes?.receiverVpa || '';
   const merchantId =
     payment?.notes?.merchantId ||
     qr?.notes?.merchantId ||
-    'demo-merchant';
+    (receiverVpa ? deriveQrMerchantId(receiverVpa) : '');
+
+  if (!merchantId) {
+    return { ignored: true, reason: 'Missing merchantId or receiver VPA' };
+  }
 
   return {
     ignored: false,
@@ -85,10 +91,17 @@ export function parsePhonePeWebhook(body) {
     return { ignored: true, reason: 'Invalid PhonePe amount' };
   }
 
+  const merchantId =
+    decoded?.data?.merchantId ||
+    (decoded?.data?.receiverVpa ? deriveQrMerchantId(decoded.data.receiverVpa) : '');
+  if (!merchantId) {
+    return { ignored: true, reason: 'Missing merchantId in PhonePe webhook' };
+  }
+
   return {
     ignored: false,
     transaction: {
-      merchantId: decoded?.data?.merchantId || 'demo-merchant',
+      merchantId,
       amount,
       currency: 'INR',
       payerName: decoded?.data?.paymentInstrument?.utr ? 'PhonePe Customer' : 'Customer',
@@ -112,10 +125,17 @@ export function parseGenericWebhook(body) {
     return { ignored: true, reason: 'Invalid amount' };
   }
 
+  const merchantId =
+    body?.merchantId ||
+    (body?.receiverVpa ? deriveQrMerchantId(body.receiverVpa) : '');
+  if (!merchantId) {
+    return { ignored: true, reason: 'Missing merchantId in webhook' };
+  }
+
   return {
     ignored: false,
     transaction: {
-      merchantId: body?.merchantId || 'demo-merchant',
+      merchantId,
       amount,
       currency: body?.currency || 'INR',
       payerName: body?.payerName || 'Customer',

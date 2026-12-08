@@ -8,6 +8,29 @@ import {
 } from '../types/soundbox';
 
 const DEFAULT_CLOUD_BACKEND_URL = 'https://soundbox-qeoi.onrender.com';
+const CLOUD_FETCH_TIMEOUT_MS = 45000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = CLOUD_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Server wake-up timed out (Render cold start). Retrying...');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function getDefaultBackendUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
@@ -144,8 +167,8 @@ export async function fetchMerchantAndTransactions(
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const headers = authHeaders(token);
   const [merchantRes, txRes] = await Promise.all([
-    fetch(`${cleanUrl}/api/merchants/${encodeURIComponent(merchantId)}`, { headers }),
-    fetch(
+    fetchWithTimeout(`${cleanUrl}/api/merchants/${encodeURIComponent(merchantId)}`, { headers }),
+    fetchWithTimeout(
       `${cleanUrl}/api/transactions?merchantId=${encodeURIComponent(merchantId)}&limit=50`,
       { headers }
     ),
@@ -242,14 +265,18 @@ export async function ingestAndroidTransaction(
   token?: string | null
 ): Promise<{ transaction: PaymentTransaction; isDuplicate: boolean; deliveredDevices: number }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${cleanUrl}/api/transactions/ingest`, {
+  const res = await fetchWithTimeout(`${cleanUrl}/api/transactions/ingest`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || 'Failed to ingest transaction');
+    const err = new Error(data.error || `Failed to ingest transaction (${res.status})`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -275,6 +302,10 @@ export async function resolveQrChannelOnServer(
     merchantCode?: string;
     language?: string;
     ownerPin?: string;
+    pairingCode?: string;
+    rawQrUri?: string;
+    linkedAccountLast4?: string;
+    qrAllowedPackages?: string[];
     deviceName?: string;
     deviceId?: string;
     updateMetadata?: boolean;
@@ -287,7 +318,7 @@ export async function resolveQrChannelOnServer(
   created?: boolean;
 }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${cleanUrl}/api/merchants/resolve-qr`, {
+  const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/resolve-qr`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(payload),
@@ -300,7 +331,11 @@ export async function resolveQrChannelOnServer(
         { merchantId: data.merchantId, businessName: data.businessName }
       );
     }
-    throw new Error(data.error || 'Failed to sync QR channel with backend');
+    const err = new Error(
+      data.error || `Backend QR sync unavailable (HTTP ${res.status})`
+    ) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -311,14 +346,18 @@ export async function updateMerchantOnServer(
   token?: string | null
 ): Promise<MerchantProfile> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${cleanUrl}/api/merchants/register`, {
+  const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/register`, {
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || 'Failed to save merchant settings');
+    const err = new Error(data.error || `Failed to save merchant settings (${res.status})`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   return data.merchant;
 }
@@ -327,17 +366,23 @@ export async function pairByCodeOnServer(
   baseUrl: string,
   pairingCode: string,
   deviceName = 'Cashier Phone',
-  deviceId?: string
+  deviceId?: string,
+  ownerPin?: string
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${cleanUrl}/api/merchants/pair`, {
+  const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pairingCode, deviceName, deviceId }),
+    body: JSON.stringify({
+      pairingCode,
+      deviceName,
+      deviceId,
+      ...(ownerPin ? { ownerPin } : {}),
+    }),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || 'Invalid or expired pairing code');
+    throw new Error(data.error || 'Invalid pairing code');
   }
   return data;
 }

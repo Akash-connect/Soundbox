@@ -514,6 +514,7 @@ function buildSoundboxAudioPlayerKt(packageName) {
 import android.content.Context
 import android.database.ContentObserver
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -532,7 +533,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 
 object SoundboxAudioPlayer {
-    private const val APP_GAIN_MILLIBELS = 1200
+    private const val APP_GAIN_MILLIBELS = 1800
 
     data class VolumeStatus(
         val percent: Int,
@@ -573,6 +574,8 @@ object SoundboxAudioPlayer {
 
     private var pendingSynthUtteranceId: String? = null
     private var pendingSynthFile: File? = null
+    private var chimeMediaPlayer: MediaPlayer? = null
+    private var chimeEnhancer: LoudnessEnhancer? = null
     private var ttsMediaPlayer: MediaPlayer? = null
     private var ttsEnhancer: LoudnessEnhancer? = null
     private var activeSynthFileForPlayer: File? = null
@@ -681,6 +684,46 @@ object SoundboxAudioPlayer {
         }
     }
 
+    /**
+     * Resolves stream + usage strictly for this app without modifying any OS volume slider.
+     * Uses USAGE_MEDIA + LoudnessEnhancer normally, and falls back to USAGE_ALARM only when
+     * phone speaker media is muted (0%) and not in silent ringer mode or on Bluetooth audio.
+     */
+    private fun resolveAppAudioRouting(ctx: Context): Pair<Int, Int> {
+        return try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val musicVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val alarmVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            val appBoost = UpiNotificationModule.isAutoMaxVolumeEnabled(ctx)
+            val isBtConnected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isBluetoothA2dpOn
+            }
+            val isSilent = am.ringerMode == AudioManager.RINGER_MODE_SILENT
+            if (musicVol <= 0 && appBoost && !isBtConnected && alarmVol > 0 && !isSilent) {
+                Pair(AudioManager.STREAM_ALARM, AudioAttributes.USAGE_ALARM)
+            } else {
+                Pair(AudioManager.STREAM_MUSIC, AudioAttributes.USAGE_MEDIA)
+            }
+        } catch (_: Exception) {
+            Pair(AudioManager.STREAM_MUSIC, AudioAttributes.USAGE_MEDIA)
+        }
+    }
+
+    private fun releaseChimeResourcesLocked() {
+        releaseEnhancer(chimeEnhancer)
+        chimeEnhancer = null
+        try { chimeMediaPlayer?.stop() } catch (_: Exception) {}
+        try { chimeMediaPlayer?.release() } catch (_: Exception) {}
+        chimeMediaPlayer = null
+    }
+
     private fun releaseEnhancer(enhancer: LoudnessEnhancer?) {
         if (enhancer == null) return
         try { enhancer.enabled = false } catch (_: Exception) {}
@@ -722,7 +765,9 @@ object SoundboxAudioPlayer {
         mainHandler.post {
             acquireWakeLock(ctx)
             requestFocus(ctx)
-            playChimeInternal(ctx) {}
+            playChimeInternal(ctx) {
+                releaseAudioFocusAndWakeLock()
+            }
         }
     }
 
@@ -738,6 +783,7 @@ object SoundboxAudioPlayer {
             pendingSynthUtteranceId = null
             try { pendingSynthFile?.delete() } catch (_: Exception) {}
             pendingSynthFile = null
+            releaseChimeResourcesLocked()
             releaseTtsPlayerLocked()
             try {
                 tts?.stop()
@@ -923,25 +969,23 @@ object SoundboxAudioPlayer {
 
     private fun playChimeInternal(ctx: Context, onFinished: () -> Unit) {
         var finished = false
-        var activePlayer: MediaPlayer? = null
-        var activeEnhancer: LoudnessEnhancer? = null
         val completeOnce: () -> Unit = {
             if (!finished) {
                 finished = true
-                releaseEnhancer(activeEnhancer)
-                activeEnhancer = null
+                synchronized(lock) {
+                    releaseChimeResourcesLocked()
+                }
                 onFinished()
             }
         }
 
         val fallbackTimer = Runnable {
-            releaseEnhancer(activeEnhancer)
-            activeEnhancer = null
-            try { activePlayer?.release() } catch (_: Exception) {}
-            activePlayer = null
+            synchronized(lock) {
+                releaseChimeResourcesLocked()
+            }
             completeOnce()
         }
-        mainHandler.postDelayed(fallbackTimer, 1100L)
+        mainHandler.postDelayed(fallbackTimer, 1200L)
 
         try {
             val resId = ctx.resources.getIdentifier("soundbox_chime", "raw", ctx.packageName)
@@ -951,46 +995,51 @@ object SoundboxAudioPlayer {
                 return
             }
 
+            synchronized(lock) {
+                releaseChimeResourcesLocked()
+            }
+            val (_, audioUsage) = resolveAppAudioRouting(ctx)
             val player = MediaPlayer()
-            activePlayer = player
             player.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(audioUsage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            player.setVolume(1.0f, 1.0f)
-            activeEnhancer = attachAppLoudnessBoost(ctx, player.audioSessionId)
             val afd = ctx.resources.openRawResourceFd(resId)
             try {
                 player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             } finally {
                 try { afd.close() } catch (_: Exception) {}
             }
-            player.setOnCompletionListener { mp ->
+            player.setOnCompletionListener {
                 mainHandler.removeCallbacks(fallbackTimer)
-                releaseEnhancer(activeEnhancer)
-                activeEnhancer = null
-                try { mp.release() } catch (_: Exception) {}
-                activePlayer = null
+                synchronized(lock) {
+                    releaseChimeResourcesLocked()
+                }
                 completeOnce()
             }
-            player.setOnErrorListener { mp, _, _ ->
+            player.setOnErrorListener { _, _, _ ->
                 mainHandler.removeCallbacks(fallbackTimer)
-                releaseEnhancer(activeEnhancer)
-                activeEnhancer = null
-                try { mp.release() } catch (_: Exception) {}
-                activePlayer = null
+                synchronized(lock) {
+                    releaseChimeResourcesLocked()
+                }
                 completeOnce()
                 true
             }
             player.prepare()
+            player.setVolume(1.0f, 1.0f)
+            val enhancer = attachAppLoudnessBoost(ctx, player.audioSessionId)
+            synchronized(lock) {
+                chimeMediaPlayer = player
+                chimeEnhancer = enhancer
+            }
             player.start()
         } catch (_: Exception) {
             mainHandler.removeCallbacks(fallbackTimer)
-            releaseEnhancer(activeEnhancer)
-            activeEnhancer = null
-            try { activePlayer?.release() } catch (_: Exception) {}
+            synchronized(lock) {
+                releaseChimeResourcesLocked()
+            }
             completeOnce()
         }
     }
@@ -1146,9 +1195,22 @@ object SoundboxAudioPlayer {
     private fun dispatchDirectSpeak(engine: TextToSpeech, spokenText: String) {
         val utteranceId = "sb_\${System.currentTimeMillis()}"
         scheduleWatchdog(utteranceId)
+        val ctx = appContext
+        val (audioStream, audioUsage) = if (ctx != null) resolveAppAudioRouting(ctx) else Pair(AudioManager.STREAM_MUSIC, AudioAttributes.USAGE_MEDIA)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                engine.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(audioUsage)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+            }
+        } catch (_: Exception) {}
 
         val params = Bundle().apply {
-            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, audioStream)
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
         val res = engine.speak(spokenText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
@@ -1169,14 +1231,14 @@ object SoundboxAudioPlayer {
                 releaseTtsPlayerLocked()
                 activeSynthFileForPlayer = wavFile
             }
+            val (_, audioUsage) = resolveAppAudioRouting(ctx)
             val player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(audioUsage)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                setVolume(1.0f, 1.0f)
                 setDataSource(wavFile.absolutePath)
                 setOnCompletionListener {
                     synchronized(lock) {
@@ -1192,13 +1254,14 @@ object SoundboxAudioPlayer {
                     true
                 }
             }
+            scheduleWatchdog("play_\${System.currentTimeMillis()}")
+            player.prepare()
+            player.setVolume(1.0f, 1.0f)
             val enhancer = attachAppLoudnessBoost(ctx, player.audioSessionId)
             synchronized(lock) {
                 ttsMediaPlayer = player
                 ttsEnhancer = enhancer
             }
-            scheduleWatchdog("play_\${System.currentTimeMillis()}")
-            player.prepare()
             player.start()
         } catch (_: Exception) {
             synchronized(lock) {
@@ -1258,20 +1321,18 @@ object SoundboxAudioPlayer {
     private fun requestFocus(ctx: Context) {
         try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val (_, audioUsage) = resolveAppAudioRouting(ctx)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (activeFocusRequest == null) {
-                    activeFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                        .setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                        .build()
-                }
-                activeFocusRequest?.let { req ->
-                    (req as? AudioFocusRequest)?.let { am.requestAudioFocus(it) }
-                }
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(audioUsage)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                activeFocusRequest = req
+                am.requestAudioFocus(req)
             }
         } catch (_: Exception) {}
     }
@@ -1374,6 +1435,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -1381,17 +1443,30 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class SoundboxForegroundService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val wsLock = Any()
+    private val catchUpExecutor = Executors.newSingleThreadExecutor()
     private var okHttpClient: OkHttpClient? = null
     private var activeWebSocket: WebSocket? = null
     private var currentWsSignature: String = ""
     private var reconnectAttempt: Int = 0
     private var reconnectRunnable: Runnable? = null
     private var isDestroyed: Boolean = false
+    @Volatile
+    private var serviceStartedAtMs: Long = System.currentTimeMillis()
+    @Volatile
+    private var hasOpenedWsOnce: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1407,6 +1482,7 @@ class SoundboxForegroundService : Service() {
         }
 
         isDestroyed = false
+        serviceStartedAtMs = System.currentTimeMillis()
         activeInstance = this
 
         val businessName = intent?.getStringExtra(EXTRA_BUSINESS_NAME) ?: "Soundbox Pay"
@@ -1446,6 +1522,7 @@ class SoundboxForegroundService : Service() {
             activeInstance = null
         }
         closeWebSocket("destroyed")
+        try { catchUpExecutor.shutdownNow() } catch (_: Exception) {}
         SoundboxAudioPlayer.unregisterVolumeGuard(applicationContext)
         super.onDestroy()
     }
@@ -1465,7 +1542,7 @@ class SoundboxForegroundService : Service() {
         if (existing != null) return existing
         val created = OkHttpClient.Builder()
             .pingInterval(25, TimeUnit.SECONDS)
-            .connectTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(40, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .build()
@@ -1522,12 +1599,18 @@ class SoundboxForegroundService : Service() {
             val request = Request.Builder().url(wsUrl).build()
             val socket = getOrCreateClient().newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val isReconnect: Boolean
                     synchronized(wsLock) {
                         if (webSocket !== activeWebSocket) return
                         reconnectAttempt = 0
+                        isReconnect = hasOpenedWsOnce
+                        hasOpenedWsOnce = true
                     }
                     updateWsState("connected")
                     refreshNotificationStatus(connected = true)
+                    if (isReconnect) {
+                        catchUpMissedPaymentsAsync()
+                    }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1617,6 +1700,68 @@ class SoundboxForegroundService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(NOTIFICATION_ID, buildNotification(businessName, connected))
         } catch (_: Exception) {}
+    }
+
+    private fun parseIsoTimestampMs(raw: String): Long {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return 0L
+        val formats = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        for (pattern in formats) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US)
+                sdf.timeZone = TimeZone.getTimeZone("UTC")
+                val parsed = sdf.parse(trimmed)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {}
+        }
+        return 0L
+    }
+
+    private fun catchUpMissedPaymentsAsync() {
+        val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
+        val cleanBase = cfg.backendUrl.trim().trimEnd('/')
+        val cleanMerchant = cfg.merchantId.trim()
+        if (cleanBase.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_")) return
+        if (!UpiNotificationModule.isSoundboxActive(applicationContext)) return
+
+        catchUpExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("\${cleanBase}/api/transactions?merchantId=\${Uri.encode(cleanMerchant)}&limit=5")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 20000
+                    readTimeout = 20000
+                    if (cfg.authToken.isNotBlank()) {
+                        setRequestProperty("Authorization", "Bearer " + cfg.authToken)
+                    }
+                }
+                if (conn.responseCode !in 200..299) return@execute
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val root = JSONObject(body)
+                val list = root.optJSONArray("transactions") ?: return@execute
+                val nowMs = System.currentTimeMillis()
+                val minTimeMs = maxOf(serviceStartedAtMs - 15000L, nowMs - 120000L)
+
+                for (i in (list.length() - 1) downTo 0) {
+                    val tx = list.optJSONObject(i) ?: continue
+                    val createdMs = parseIsoTimestampMs(tx.optString("createdAt", ""))
+                    if (createdMs in minTimeMs..nowMs) {
+                        val syntheticFrame = JSONObject().apply {
+                            put("type", "PAYMENT_RECEIVED")
+                            put("transaction", tx)
+                        }
+                        handleIncomingWsMessage(syntheticFrame.toString())
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
+        }
     }
 
     private fun handleIncomingWsMessage(rawText: String) {
@@ -1804,6 +1949,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -2061,9 +2207,15 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 if (cleanUtr.isNotEmpty() && seen.contains("utr:\$cleanUtr")) {
                     return false
                 }
+                val isSyntheticUtr = cleanUtr.isEmpty() ||
+                    cleanUtr.startsWith("NTF") ||
+                    cleanUtr.startsWith("FCM") ||
+                    cleanUtr.startsWith("UTR") ||
+                    cleanUtr.startsWith("SIM") ||
+                    cleanUtr.startsWith("LOC")
                 val amountKey = "amt:\$amount"
                 val lastAmtTime = recentAmountTimes[amountKey]
-                if (lastAmtTime != null && (now - lastAmtTime) < 8000L) {
+                if (isSyntheticUtr && lastAmtTime != null && (now - lastAmtTime) < 5000L) {
                     if (cleanUtr.isNotEmpty()) {
                         seen.add("utr:\$cleanUtr")
                         prefs.edit().putStringSet(KEY_SEEN_UTRS, seen).apply()
@@ -2108,46 +2260,60 @@ class UpiNotificationListenerService : NotificationListenerService() {
             if (cfg.role != "owner" || cfg.backendUrl.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_")) return
 
             networkExecutor.execute {
-                val body = JSONObject().apply {
-                    put("merchantId", cleanMerchant)
-                    put("amount", tx.amount)
-                    put("payerName", tx.payerName)
-                    put("payerVpa", tx.payerVpa)
-                    put("appName", tx.appName)
-                    put("utr", tx.utr)
-                    put("rawText", tx.rawText)
-                }.toString()
-
-                for (attempt in 0..1) {
-                    var conn: HttpURLConnection? = null
-                    try {
-                        val url = URL(cfg.backendUrl.trimEnd('/') + "/api/transactions/ingest")
-                        conn = (url.openConnection() as HttpURLConnection).apply {
-                            requestMethod = "POST"
-                            connectTimeout = 25000
-                            readTimeout = 30000
-                            doOutput = true
-                            setRequestProperty("Content-Type", "application/json")
-                            if (cfg.authToken.isNotBlank()) {
-                                setRequestProperty("Authorization", "Bearer " + cfg.authToken)
-                            }
-                        }
-
-                        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                            writer.write(body)
-                            writer.flush()
-                        }
-                        val status = conn.responseCode
-                        if (status in 200..299) {
-                            break
-                        }
-                    } catch (_: Exception) {
-                        if (attempt == 0) {
-                            try { Thread.sleep(3000L) } catch (_: Exception) {}
-                        }
-                    } finally {
-                        conn?.disconnect()
+                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val wakeLock: PowerManager.WakeLock? = try {
+                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "soundbox:IngestWakeLock")?.apply {
+                        acquire(70000L)
                     }
+                } catch (_: Exception) {
+                    null
+                }
+                try {
+                    val body = JSONObject().apply {
+                        put("merchantId", cleanMerchant)
+                        put("amount", tx.amount)
+                        put("payerName", tx.payerName)
+                        put("payerVpa", tx.payerVpa)
+                        put("appName", tx.appName)
+                        put("utr", tx.utr)
+                        put("rawText", tx.rawText)
+                    }.toString()
+
+                    for (attempt in 0..2) {
+                        var conn: HttpURLConnection? = null
+                        try {
+                            val url = URL(cfg.backendUrl.trimEnd('/') + "/api/transactions/ingest")
+                            conn = (url.openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                connectTimeout = 45000
+                                readTimeout = 45000
+                                doOutput = true
+                                setRequestProperty("Content-Type", "application/json")
+                                if (cfg.authToken.isNotBlank()) {
+                                    setRequestProperty("Authorization", "Bearer " + cfg.authToken)
+                                }
+                            }
+
+                            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                                writer.write(body)
+                                writer.flush()
+                            }
+                            val status = conn.responseCode
+                            if (status in 200..299 || status in 400..404) {
+                                break
+                            }
+                        } catch (_: Exception) {
+                            if (attempt < 2) {
+                                try { Thread.sleep(3000L * (attempt + 1)) } catch (_: Exception) {}
+                            }
+                        } finally {
+                            conn?.disconnect()
+                        }
+                    }
+                } finally {
+                    try {
+                        if (wakeLock?.isHeld == true) wakeLock.release()
+                    } catch (_: Exception) {}
                 }
             }
         }
@@ -2389,14 +2555,14 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             .putString(KEY_ADDED_QR_NAME, (businessName ?: "").trim())
             .putString(KEY_ADDED_QR_ACCOUNT_LAST4, cleanLast4)
             .putStringSet(KEY_ADDED_QR_PACKAGES, nextPackages)
-            .apply()
+            .commit()
         promise.resolve(null)
     }
 
     @ReactMethod
     fun setSoundboxActive(active: Boolean, promise: Promise) {
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_SOUNDBOX_ACTIVE, active).apply()
+        prefs.edit().putBoolean(KEY_SOUNDBOX_ACTIVE, active).commit()
         promise.resolve(null)
     }
 
@@ -2533,7 +2699,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             .putString(KEY_DEVICE_ROLE, deviceRole)
             .putString(KEY_DEVICE_NAME, (deviceName ?: "Counter Android").ifBlank { "Counter Android" })
             .putString(KEY_DEVICE_ID, deviceId ?: "")
-            .apply()
+            .commit()
         SoundboxForegroundService.reconnectIfRunning(reactContext)
         promise.resolve(null)
     }

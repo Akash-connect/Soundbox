@@ -80,6 +80,7 @@ class SoundboxAudioEngine {
       } else {
         await this.chimePlayer.seekTo(0);
       }
+      this.chimePlayer.volume = 1.0;
       this.chimePlayer.play();
       await new Promise((resolve) => setTimeout(resolve, 480));
     } catch {
@@ -187,6 +188,7 @@ class SoundboxAudioEngine {
           language: item.language,
           rate: item.rate,
           pitch: item.pitch,
+          volume: 1.0,
           onDone: done,
           onError: done,
           onStopped: done,

@@ -42,7 +42,7 @@ export class SoundboxWsHub {
 
     this.wss.on('connection', async (ws, req) => {
       const url = new URL(req.url || '/ws', 'http://localhost');
-      const requestedMerchantId = (url.searchParams.get('merchantId') || 'demo-merchant').trim();
+      const requestedMerchantId = (url.searchParams.get('merchantId') || '').trim();
       const deviceName = (url.searchParams.get('deviceName') || 'Merchant Phone').trim();
       const role = (url.searchParams.get('role') || 'owner').trim();
       const deviceId = (url.searchParams.get('deviceId') || '').trim();
@@ -65,6 +65,12 @@ export class SoundboxWsHub {
         if (auth.merchantId) merchantId = auth.merchantId;
         if (auth.role) resolvedRole = auth.role;
         if (auth.deviceId) resolvedDeviceId = auth.deviceId;
+      }
+
+      if (!merchantId) {
+        this._send(ws, { type: 'ERROR', error: 'merchantId is required' });
+        ws.close(4400, 'merchantId is required');
+        return;
       }
 
       const clientInfo = {

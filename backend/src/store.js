@@ -1,21 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  deriveFixedPairingCode,
+  deriveQrMerchantId,
+  normalizeAccountLast4,
+  normalizeAllowedPackages,
+  normalizePairingCodeInput,
+  normalizeVpa,
+  parseValidCustomPairingCode,
+} from './qrHelpers.js';
 
-const DEFAULT_MERCHANT_ID = 'demo-merchant';
-const PAIRING_TTL_MS = 15 * 60 * 1000;
+function deriveDefaultBusinessName(idOrVpa) {
+  const s = String(idOrVpa || '').trim();
+  if (s.includes('@')) return s.split('@')[0] || 'Soundbox Shop';
+  return 'Soundbox Shop';
+}
 
-function generatePairingCode() {
+function generateRandomPairingCode() {
   return String(crypto.randomInt(100000, 999999));
-}
-
-export function normalizeVpa(vpa) {
-  return String(vpa || '').trim().toLowerCase();
-}
-
-export function deriveQrMerchantId(vpa) {
-  const clean = normalizeVpa(vpa);
-  return `qr_${crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16)}`;
 }
 
 function escapeCsvCell(val) {
@@ -43,6 +46,7 @@ function sanitizeMerchant(m) {
   const { ownerPinHash, ...rest } = m;
   return {
     ...rest,
+    pairingCodeExpiresAt: null,
     hasOwnerPin: Boolean(ownerPinHash),
   };
 }
@@ -99,17 +103,46 @@ export class SoundboxStore {
     fs.renameSync(tmpPath, this.dbPath);
   }
 
-  async getOrCreateMerchant(merchantId = DEFAULT_MERCHANT_ID) {
-    const id = String(merchantId || DEFAULT_MERCHANT_ID).trim();
+  _isPairingCodeTaken(code, excludeMerchantId = null) {
+    return Object.values(this.data.merchants).some(
+      (m) => m.pairingCode === code && m.merchantId !== excludeMerchantId
+    );
+  }
+
+  _allocateFixedPairingCode(seed, excludeMerchantId = null) {
+    for (let i = 0; i < 200; i += 1) {
+      const candidate = deriveFixedPairingCode(seed, i);
+      if (!this._isPairingCodeTaken(candidate, excludeMerchantId)) {
+        return candidate;
+      }
+    }
+    return this._allocateRandomFixedPairingCode(excludeMerchantId);
+  }
+
+  _allocateRandomFixedPairingCode(excludeMerchantId = null) {
+    for (let i = 0; i < 200; i += 1) {
+      const candidate = generateRandomPairingCode();
+      if (!this._isPairingCodeTaken(candidate, excludeMerchantId)) {
+        return candidate;
+      }
+    }
+    return generateRandomPairingCode();
+  }
+
+  async getOrCreateMerchant(merchantId) {
+    const id = String(merchantId || '').trim();
+    if (!id) {
+      throw new Error('merchantId is required');
+    }
     if (!this.data.merchants[id]) {
       this.data.merchants[id] = {
         merchantId: id,
-        businessName: 'My Soundbox Store',
-        vpa: `${id}@upi`,
-        merchantCode: '5411',
+        businessName: deriveDefaultBusinessName(id),
+        vpa: '',
+        merchantCode: '',
         language: 'en-IN',
-        pairingCode: generatePairingCode(),
-        pairingCodeExpiresAt: new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
+        pairingCode: this._allocateFixedPairingCode(id, id),
+        pairingCodeExpiresAt: null,
         ownerPinHash: null,
         ownerPhone: null,
         createdAt: new Date().toISOString(),
@@ -139,12 +172,45 @@ export class SoundboxStore {
         existing[key] = updates[key].trim();
       }
     }
+    if (updates.rawQrUri !== undefined) {
+      const cleanRawQr = String(updates.rawQrUri || '').trim();
+      if (cleanRawQr) {
+        existing.rawQrUri = cleanRawQr;
+      } else {
+        delete existing.rawQrUri;
+      }
+    }
+    if (updates.linkedAccountLast4 !== undefined) {
+      const cleanLast4 = normalizeAccountLast4(updates.linkedAccountLast4);
+      if (cleanLast4) {
+        existing.linkedAccountLast4 = cleanLast4;
+      } else {
+        delete existing.linkedAccountLast4;
+      }
+    }
+    if (updates.qrAllowedPackages !== undefined) {
+      const cleanPkgs = normalizeAllowedPackages(updates.qrAllowedPackages);
+      if (cleanPkgs && cleanPkgs.length > 0) {
+        existing.qrAllowedPackages = cleanPkgs;
+      } else {
+        delete existing.qrAllowedPackages;
+      }
+    }
     if (typeof updates.ownerPinHash === 'string' && updates.ownerPinHash) {
       existing.ownerPinHash = updates.ownerPinHash;
     }
-    if (updates.regeneratePairingCode) {
-      existing.pairingCode = generatePairingCode();
-      existing.pairingCodeExpiresAt = new Date(Date.now() + PAIRING_TTL_MS).toISOString();
+    if (updates.pairingCode !== undefined && String(updates.pairingCode).trim() !== '') {
+      const customCode = parseValidCustomPairingCode(updates.pairingCode);
+      if (this._isPairingCodeTaken(customCode, merchantId)) {
+        const err = new Error('This pairing code is already used by another shop');
+        err.statusCode = 409;
+        throw err;
+      }
+      existing.pairingCode = customCode;
+      existing.pairingCodeExpiresAt = null;
+    } else if (updates.regeneratePairingCode) {
+      existing.pairingCode = this._allocateRandomFixedPairingCode(merchantId);
+      existing.pairingCodeExpiresAt = null;
     }
     existing.updatedAt = new Date().toISOString();
     this._save();
@@ -152,14 +218,9 @@ export class SoundboxStore {
   }
 
   async findMerchantByPairingCode(pairingCode) {
-    const code = String(pairingCode || '').trim();
+    const code = normalizePairingCodeInput(pairingCode);
     if (!code) return null;
-    const now = Date.now();
-    const match = Object.values(this.data.merchants).find(
-      (m) =>
-        m.pairingCode === code &&
-        (!m.pairingCodeExpiresAt || new Date(m.pairingCodeExpiresAt).getTime() > now)
-    );
+    const match = Object.values(this.data.merchants).find((m) => m.pairingCode === code);
     return sanitizeMerchant(match);
   }
 
@@ -171,7 +232,7 @@ export class SoundboxStore {
       return sanitizeMerchant(this.data.merchants[derivedId]);
     }
     const match = Object.values(this.data.merchants).find(
-      (m) => m.merchantId !== DEFAULT_MERCHANT_ID && normalizeVpa(m.vpa) === clean
+      (m) => normalizeVpa(m.vpa) === clean
     );
     return sanitizeMerchant(match || null);
   }
@@ -179,9 +240,13 @@ export class SoundboxStore {
   async resolveOrCreateQrMerchant({
     vpa,
     businessName,
-    merchantCode = '5411',
+    merchantCode = '',
     language = 'hi-IN',
     ownerPinHash = null,
+    rawQrUri,
+    linkedAccountLast4,
+    qrAllowedPackages,
+    pairingCode,
   }) {
     const clean = normalizeVpa(vpa);
     if (!clean || !clean.includes('@')) {
@@ -192,16 +257,35 @@ export class SoundboxStore {
       return { merchant: existing, created: false };
     }
     const merchantId = deriveQrMerchantId(clean);
+    let fixedCode;
+    if (pairingCode !== undefined && String(pairingCode).trim() !== '') {
+      fixedCode = parseValidCustomPairingCode(pairingCode);
+      if (this._isPairingCodeTaken(fixedCode, merchantId)) {
+        const err = new Error('This pairing code is already used by another shop');
+        err.statusCode = 409;
+        throw err;
+      }
+    } else {
+      fixedCode = this._allocateFixedPairingCode(clean, merchantId);
+    }
+
+    const cleanRawQr = rawQrUri !== undefined ? String(rawQrUri || '').trim() : '';
+    const cleanLast4 = normalizeAccountLast4(linkedAccountLast4);
+    const cleanPkgs = normalizeAllowedPackages(qrAllowedPackages);
+
     this.data.merchants[merchantId] = {
       merchantId,
-      businessName: String(businessName || '').trim() || 'My Soundbox Store',
+      businessName: String(businessName || '').trim() || deriveDefaultBusinessName(vpa),
       vpa: String(vpa).trim(),
-      merchantCode: String(merchantCode || '5411').trim() || '5411',
+      merchantCode: String(merchantCode || '').trim(),
       language: String(language || 'hi-IN').trim() || 'hi-IN',
-      pairingCode: generatePairingCode(),
-      pairingCodeExpiresAt: new Date(Date.now() + PAIRING_TTL_MS).toISOString(),
+      pairingCode: fixedCode,
+      pairingCodeExpiresAt: null,
       ownerPinHash: ownerPinHash || null,
       ownerPhone: null,
+      ...(cleanRawQr ? { rawQrUri: cleanRawQr } : {}),
+      ...(cleanLast4 ? { linkedAccountLast4: cleanLast4 } : {}),
+      ...(cleanPkgs && cleanPkgs.length > 0 ? { qrAllowedPackages: cleanPkgs } : {}),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -210,7 +294,10 @@ export class SoundboxStore {
   }
 
   async addTransaction(input) {
-    const merchantId = input.merchantId || DEFAULT_MERCHANT_ID;
+    const merchantId = String(input?.merchantId || '').trim();
+    if (!merchantId) {
+      throw new Error('merchantId is required');
+    }
     await this.getOrCreateMerchant(merchantId);
 
     const amount = Number(input.amount);

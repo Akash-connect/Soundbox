@@ -66,7 +66,7 @@ export function renderCheckoutHtml(merchant) {
       </div>
 
       <label for="payerName">Customer Name</label>
-      <input id="payerName" class="text-input" type="text" value="Rahul Sharma" />
+      <input id="payerName" class="text-input" type="text" placeholder="Enter customer name (optional)" />
 
       <label>Choose Any UPI App</label>
       <div class="apps">

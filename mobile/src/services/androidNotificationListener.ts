@@ -453,6 +453,7 @@ export interface DrainedNativeTx {
   appName: string;
   utr: string;
   rawText: string;
+  source?: string;
   createdAt: number;
 }
 
