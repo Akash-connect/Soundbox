@@ -76,7 +76,6 @@ export default function SettingsScreen() {
   const [backendInput, setBackendInput] = useState(settings.backendUrl);
   const [deviceNameInput, setDeviceNameInput] = useState(settings.deviceName);
   const [pairingInput, setPairingInput] = useState('');
-  const [joinPinInput, setJoinPinInput] = useState('');
   const [fixedCodeInput, setFixedCodeInput] = useState('');
   const [ownerPinInput, setOwnerPinInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
@@ -117,21 +116,18 @@ export default function SettingsScreen() {
     await updateSettings({ watchedPackages: next });
   };
 
+  const isCashier = settings.deviceRole === 'cashier';
+
   const handlePairShop = async () => {
     const cleanCode = pairingInput.replace(/\D/g, '').trim();
     if (cleanCode.length !== 6) {
       showToast('Enter a 6-digit pairing code', 'error');
       return;
     }
-    const cleanPin = joinPinInput.replace(/\D/g, '').trim();
     try {
-      const paired = await pairWithMerchantCode(
-        cleanCode,
-        cleanPin.length >= 4 ? cleanPin : undefined
-      );
+      const paired = await pairWithMerchantCode(cleanCode);
       setPairingInput('');
-      setJoinPinInput('');
-      showToast(`Synced to same QR: ${paired.businessName} (${paired.vpa})`, 'success');
+      showToast(`Connected as Cashier: ${paired.businessName} (${paired.vpa})`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'Invalid pairing code', 'error');
     }
@@ -372,52 +368,62 @@ export default function SettingsScreen() {
         <MenuRow
           theme={theme}
           icon="cellphone-link"
-          title="Shop & Cashier Devices"
-          subtitle={`${Math.max(1, connectedDevices.length)} live • Code ${
-            merchant.pairingCode
-          }`}
+          title={isCashier ? 'Connected Shop (Cashier)' : 'Shop & Cashier Devices'}
+          subtitle={
+            isCashier
+              ? `${merchant.businessName || merchant.vpa || 'Synced'} • ${socketState === 'connected' ? 'Live' : socketState}`
+              : `${Math.max(1, connectedDevices.length)} live • Code ${merchant.pairingCode}`
+          }
           onPress={() => setActiveSheet('devices')}
           showDivider
         />
-        <MenuRow
-          theme={theme}
-          icon="shield-check-outline"
-          title="Background & Added QR Filter"
-          subtitle={
-            (settings.onlyAddedQrAlerts
-              ? `Only Added QR (${activeQrProviderLabel})`
-              : settings.universalListenAllApps
-                ? 'All UPI Apps'
-                : 'Selected Apps') +
-            ' • ' +
-            (reliabilityHealthy ? 'Healthy' : 'Check Needed')
-          }
-          badge={!reliabilityHealthy ? 'Action' : undefined}
-          onPress={() => {
-            setAccountLast4Input(merchant.linkedAccountLast4 || '');
-            setActiveSheet('reliability');
-          }}
-          showDivider
-        />
+        {!isCashier ? (
+          <MenuRow
+            theme={theme}
+            icon="shield-check-outline"
+            title="Background & Added QR Filter"
+            subtitle={
+              (settings.onlyAddedQrAlerts
+                ? `Only Added QR (${activeQrProviderLabel})`
+                : settings.universalListenAllApps
+                  ? 'All UPI Apps'
+                  : 'Selected Apps') +
+              ' • ' +
+              (reliabilityHealthy ? 'Healthy' : 'Check Needed')
+            }
+            badge={!reliabilityHealthy ? 'Action' : undefined}
+            onPress={() => {
+              setAccountLast4Input(merchant.linkedAccountLast4 || '');
+              setActiveSheet('reliability');
+            }}
+            showDivider
+          />
+        ) : null}
         <MenuRow
           theme={theme}
           icon="code-tags"
           title="Developer & Server Tools"
-          subtitle={`${socketState.toUpperCase()} • Parser Tester`}
+          subtitle={
+            isCashier
+              ? `${socketState.toUpperCase()} • Cloud Connection`
+              : `${socketState.toUpperCase()} • Parser Tester`
+          }
           onPress={() => setActiveSheet('developer')}
         />
       </View>
 
       {isSignedIn ? (
         <View style={styles.authFooterRow}>
-          <Pressable
-            onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
-            style={styles.wizardLink}
-          >
-            <Text style={[styles.wizardLinkText, { color: theme.primaryAccent }]}>
-              Switch QR / Voice & Permissions Setup
-            </Text>
-          </Pressable>
+          {!isCashier ? (
+            <Pressable
+              onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
+              style={styles.wizardLink}
+            >
+              <Text style={[styles.wizardLinkText, { color: theme.primaryAccent }]}>
+                Switch QR / Voice & Permissions Setup
+              </Text>
+            </Pressable>
+          ) : null}
 
           <Pressable
             onPress={() => {
@@ -590,64 +596,126 @@ export default function SettingsScreen() {
           <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
             <SheetHeader
               theme={theme}
-              title="Shop & Cashier Devices"
+              title={isCashier ? 'Connected Shop (Cashier)' : 'Shop & Cashier Devices'}
               onClose={() => setActiveSheet(null)}
             />
             <ScrollView showsVerticalScrollIndicator={false}>
-              <View
-                style={[
-                  styles.pairingBox,
-                  { backgroundColor: theme.primaryLight },
-                ]}
-              >
-                <View>
-                  <Text
-                    style={[styles.pairingLabel, { color: theme.primaryAccent }]}
-                  >
-                    FIXED PAIRING CODE (SAME QR • NO EXPIRY)
-                  </Text>
-                  <Text
-                    style={[styles.pairingCode, { color: theme.primaryAccent }]}
-                  >
-                    {merchant.pairingCode || '------'}
-                  </Text>
-                </View>
-                <View style={{ flexDirection: 'row', gap: 6 }}>
-                  <Pressable
-                    onPress={async () => {
-                      if (!merchant.pairingCode) return;
-                      await Clipboard.setStringAsync(merchant.pairingCode);
-                      showToast('Fixed pairing code copied', 'success');
-                    }}
-                    style={[styles.copyChip, { backgroundColor: theme.surface }]}
-                  >
-                    <MaterialCommunityIcons
-                      name="content-copy"
-                      size={15}
-                      color={theme.primaryAccent}
-                    />
-                  </Pressable>
-                  {settings.deviceRole === 'owner' ? (
-                    <Pressable
-                      onPress={() =>
-                        void saveMerchantProfile({ regeneratePairingCode: true }).catch((err: any) =>
-                          showToast(err?.message || 'Could not rotate pairing code', 'error')
-                        )
-                      }
-                      style={[styles.copyChip, { backgroundColor: theme.surface }]}
-                    >
-                      <MaterialCommunityIcons
-                        name="refresh"
-                        size={15}
-                        color={theme.primaryAccent}
-                      />
-                    </Pressable>
-                  ) : null}
-                </View>
-              </View>
-
-              {settings.deviceRole === 'owner' ? (
+              {isCashier ? (
                 <>
+                  <View
+                    style={[
+                      styles.pairingBox,
+                      { backgroundColor: theme.primaryLight },
+                    ]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[styles.pairingLabel, { color: theme.primaryAccent }]}
+                      >
+                        CASHIER MODE • READ-ONLY LIVE SYNC
+                      </Text>
+                      <Text
+                        style={[styles.pairingCode, { color: theme.primaryAccent, fontSize: 18, letterSpacing: 0 }]}
+                      >
+                        {merchant.businessName || 'Connected Shop'}
+                      </Text>
+                      <Text
+                        style={[styles.toggleSub, { color: theme.primaryAccent, marginTop: 2 }]}
+                      >
+                        UPI: {merchant.vpa || 'Synced'} • {socketState === 'connected' ? `${Math.max(1, connectedDevices.length)} live` : socketState}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
+                    You are signed in as a Cashier. Payment alerts and history sync live from the shop admin phone. Only the shop admin can change QR, pairing code, or permissions.
+                  </Text>
+
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                    Connect to a Different Shop Code
+                  </Text>
+                  <View style={styles.inlineRow}>
+                    <TextInput
+                      value={pairingInput}
+                      onChangeText={(t) =>
+                        setPairingInput(t.replace(/\D/g, '').slice(0, 6))
+                      }
+                      keyboardType="number-pad"
+                      maxLength={6}
+                      placeholder="6-digit cashier pairing code"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.background,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handlePairShop}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Pair</Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <View
+                    style={[
+                      styles.pairingBox,
+                      { backgroundColor: theme.primaryLight },
+                    ]}
+                  >
+                    <View>
+                      <Text
+                        style={[styles.pairingLabel, { color: theme.primaryAccent }]}
+                      >
+                        FIXED PAIRING CODE (SAME QR • NO EXPIRY)
+                      </Text>
+                      <Text
+                        style={[styles.pairingCode, { color: theme.primaryAccent }]}
+                      >
+                        {merchant.pairingCode || '------'}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Pressable
+                        onPress={async () => {
+                          if (!merchant.pairingCode) return;
+                          await Clipboard.setStringAsync(merchant.pairingCode);
+                          showToast('Fixed pairing code copied', 'success');
+                        }}
+                        style={[styles.copyChip, { backgroundColor: theme.surface }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="content-copy"
+                          size={15}
+                          color={theme.primaryAccent}
+                        />
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          void saveMerchantProfile({ regeneratePairingCode: true }).catch((err: any) =>
+                            showToast(err?.message || 'Could not rotate pairing code', 'error')
+                          )
+                        }
+                        style={[styles.copyChip, { backgroundColor: theme.surface }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="refresh"
+                          size={15}
+                          color={theme.primaryAccent}
+                        />
+                      </Pressable>
+                    </View>
+                  </View>
+
                   <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
                     Set Custom Fixed Pairing Code (Optional)
                   </Text>
@@ -680,190 +748,167 @@ export default function SettingsScreen() {
                       <Text style={styles.smallPrimaryBtnText}>Set Code</Text>
                     </Pressable>
                   </View>
-                </>
-              ) : null}
 
-              {registeredDevices
-                .filter((d) => !d.revoked && d.deviceId !== authSession.deviceId)
-                .map((d) => (
-                  <View key={d.deviceId} style={styles.deviceRow}>
-                    <MaterialCommunityIcons
-                      name="cellphone-key"
-                      size={18}
-                      color={theme.primaryAccent}
-                    />
-                    <Text style={[styles.deviceName, { color: theme.text }]}>
-                      {d.deviceName} ({d.role})
-                    </Text>
-                    {settings.deviceRole === 'owner' ? (
-                      <Pressable
-                        onPress={() => void revokeRegisteredDevice(d.deviceId)}
-                        style={[
-                          styles.revokeBtn,
-                          { backgroundColor: theme.dangerLight },
-                        ]}
-                      >
-                        <Text
-                          style={[styles.revokeBtnText, { color: theme.danger }]}
-                        >
-                          Revoke
+                  {registeredDevices
+                    .filter((d) => !d.revoked && d.deviceId !== authSession.deviceId)
+                    .map((d) => (
+                      <View key={d.deviceId} style={styles.deviceRow}>
+                        <MaterialCommunityIcons
+                          name="cellphone-key"
+                          size={18}
+                          color={theme.primaryAccent}
+                        />
+                        <Text style={[styles.deviceName, { color: theme.text }]}>
+                          {d.deviceName} ({d.role})
                         </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                ))}
+                        <Pressable
+                          onPress={() => void revokeRegisteredDevice(d.deviceId)}
+                          style={[
+                            styles.revokeBtn,
+                            { backgroundColor: theme.dangerLight },
+                          ]}
+                        >
+                          <Text
+                            style={[styles.revokeBtnText, { color: theme.danger }]}
+                          >
+                            Revoke
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ))}
 
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Join Another Account / Same QR via Pairing Code
-              </Text>
-              <View style={styles.inlineRow}>
-                <TextInput
-                  value={pairingInput}
-                  onChangeText={(t) =>
-                    setPairingInput(t.replace(/\D/g, '').slice(0, 6))
-                  }
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  placeholder="6-digit fixed pairing code"
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    {
-                      flex: 1,
-                      backgroundColor: theme.background,
-                      color: theme.text,
-                    },
-                  ]}
-                />
-                <Pressable
-                  onPress={handlePairShop}
-                  style={[
-                    styles.smallPrimaryBtn,
-                    { backgroundColor: theme.primary },
-                  ]}
-                >
-                  <Text style={styles.smallPrimaryBtnText}>Pair</Text>
-                </Pressable>
-              </View>
-              <TextInput
-                value={joinPinInput}
-                onChangeText={(t) =>
-                  setJoinPinInput(t.replace(/\D/g, '').slice(0, 6))
-                }
-                keyboardType="number-pad"
-                secureTextEntry
-                maxLength={6}
-                placeholder="Optional Owner PIN (for Co-Owner permissions)"
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.input,
-                  {
-                    marginTop: 8,
-                    backgroundColor: theme.background,
-                    color: theme.text,
-                  },
-                ]}
-              />
-
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Phone OTP Verification
-              </Text>
-              <View style={styles.inlineRow}>
-                <TextInput
-                  value={phoneInput}
-                  onChangeText={setPhoneInput}
-                  keyboardType="phone-pad"
-                  placeholder="10-digit mobile"
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    {
-                      flex: 1,
-                      backgroundColor: theme.background,
-                      color: theme.text,
-                    },
-                  ]}
-                />
-                <Pressable
-                  onPress={handleRequestOtp}
-                  style={[
-                    styles.smallPrimaryBtn,
-                    { backgroundColor: theme.primary },
-                  ]}
-                >
-                  <Text style={styles.smallPrimaryBtnText}>Send OTP</Text>
-                </Pressable>
-              </View>
-              {otpSentInfo ? (
-                <Text style={[styles.otpHint, { color: theme.success }]}>
-                  {otpSentInfo}
-                </Text>
-              ) : null}
-              <View style={[styles.inlineRow, { marginTop: 8 }]}>
-                <TextInput
-                  value={otpInput}
-                  onChangeText={setOtpInput}
-                  keyboardType="number-pad"
-                  placeholder="6-digit OTP"
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    {
-                      flex: 1,
-                      backgroundColor: theme.background,
-                      color: theme.text,
-                    },
-                  ]}
-                />
-                <Pressable
-                  onPress={handleVerifyOtp}
-                  style={[
-                    styles.smallPrimaryBtn,
-                    { backgroundColor: theme.primary },
-                  ]}
-                >
-                  <Text style={styles.smallPrimaryBtnText}>Verify</Text>
-                </Pressable>
-              </View>
-
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Owner PIN
-              </Text>
-              <View style={styles.inlineRow}>
-                <TextInput
-                  value={ownerPinInput}
-                  onChangeText={setOwnerPinInput}
-                  keyboardType="number-pad"
-                  secureTextEntry
-                  placeholder="4-6 digit owner PIN"
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.input,
-                    {
-                      flex: 1,
-                      backgroundColor: theme.background,
-                      color: theme.text,
-                    },
-                  ]}
-                />
-                <Pressable
-                  onPress={handleOwnerPinAction}
-                  style={[
-                    styles.smallPrimaryBtn,
-                    { backgroundColor: theme.primary },
-                  ]}
-                >
-                  <Text style={styles.smallPrimaryBtnText}>
-                    {settings.deviceRole === 'owner' ? 'Save PIN' : 'Unlock'}
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                    Switch to Another Shop via Cashier Pairing Code
                   </Text>
-                </Pressable>
-              </View>
-              <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
-                Same QR Auto-Sync: Any phone scanning {merchant.vpa} joins this cloud channel automatically
-                {merchant.hasOwnerPin
-                  ? ' after entering your Owner PIN.'
-                  : ' (no PIN set yet — set an Owner PIN above if you want to lock access).'}
-              </Text>
+                  <View style={styles.inlineRow}>
+                    <TextInput
+                      value={pairingInput}
+                      onChangeText={(t) =>
+                        setPairingInput(t.replace(/\D/g, '').slice(0, 6))
+                      }
+                      keyboardType="number-pad"
+                      maxLength={6}
+                      placeholder="6-digit fixed pairing code"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.background,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handlePairShop}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Pair</Text>
+                    </Pressable>
+                  </View>
+
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                    Phone OTP Verification
+                  </Text>
+                  <View style={styles.inlineRow}>
+                    <TextInput
+                      value={phoneInput}
+                      onChangeText={setPhoneInput}
+                      keyboardType="phone-pad"
+                      placeholder="10-digit mobile"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.background,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handleRequestOtp}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Send OTP</Text>
+                    </Pressable>
+                  </View>
+                  {otpSentInfo ? (
+                    <Text style={[styles.otpHint, { color: theme.success }]}>
+                      {otpSentInfo}
+                    </Text>
+                  ) : null}
+                  <View style={[styles.inlineRow, { marginTop: 8 }]}>
+                    <TextInput
+                      value={otpInput}
+                      onChangeText={setOtpInput}
+                      keyboardType="number-pad"
+                      placeholder="6-digit OTP"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.background,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handleVerifyOtp}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Verify</Text>
+                    </Pressable>
+                  </View>
+
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                    Owner PIN
+                  </Text>
+                  <View style={styles.inlineRow}>
+                    <TextInput
+                      value={ownerPinInput}
+                      onChangeText={setOwnerPinInput}
+                      keyboardType="number-pad"
+                      secureTextEntry
+                      placeholder="4-6 digit owner PIN"
+                      placeholderTextColor={theme.textMuted}
+                      style={[
+                        styles.input,
+                        {
+                          flex: 1,
+                          backgroundColor: theme.background,
+                          color: theme.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      onPress={handleOwnerPinAction}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Save PIN</Text>
+                    </Pressable>
+                  </View>
+                  <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
+                    Same QR Auto-Sync: Another Admin phone scanning {merchant.vpa} joins this cloud channel
+                    {merchant.hasOwnerPin
+                      ? ' after entering your Owner PIN.'
+                      : ' (set an Owner PIN above if you want to lock admin QR setup). Cashier phones use the 6-digit pairing code above.'}
+                  </Text>
+                </>
+              )}
             </ScrollView>
           </View>
         </View>
@@ -1241,113 +1286,117 @@ export default function SettingsScreen() {
                 </Pressable>
               </View>
 
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Universal Notification Parser Tester
-              </Text>
-              <TextInput
-                value={sampleNotification}
-                onChangeText={(t) => {
-                  setSamplePkg('');
-                  setSampleNotification(t);
-                }}
-                multiline
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.input,
-                  {
-                    minHeight: 68,
-                    textAlignVertical: 'top',
-                    backgroundColor: theme.background,
-                    color: theme.text,
-                  },
-                ]}
-              />
-              <View style={[styles.inlineRow, { marginTop: 10 }]}>
-                <Pressable
-                  onPress={() => {
-                    const digits = merchant.linkedAccountLast4 || '1234';
-                    const ref = String(Date.now()).slice(-12);
-                    setSamplePkg('sms.bank');
-                    setSampleNotification(
-                      `Bank Alert - Your A/c XX${digits} is credited with INR 500.00 via UPI/CR/${ref}`
-                    );
-                  }}
-                  style={[
-                    styles.secondaryBtn,
-                    { flex: 1, backgroundColor: theme.primaryLight },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.secondaryBtnText,
-                      { color: theme.primaryAccent },
-                    ]}
-                  >
-                    Bank SMS
+              {!isCashier ? (
+                <>
+                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                    Universal Notification Parser Tester
                   </Text>
-                </Pressable>
-                <Pressable
-                  onPress={handleTestParser}
-                  style={[
-                    styles.smallPrimaryBtn,
-                    {
-                      flex: 1,
-                      alignItems: 'center',
-                      backgroundColor: theme.primary,
-                    },
-                  ]}
-                >
-                  <Text style={styles.smallPrimaryBtnText}>Parse & Speak</Text>
-                </Pressable>
-              </View>
-
-              <View
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginTop: 16,
-                  marginBottom: 6,
-                }}
-              >
-                <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
-                  Captured Android Notifications ({recentNotificationsLog.length})
-                </Text>
-                <Pressable onPress={() => void refreshDiagnosticLog()}>
-                  <MaterialCommunityIcons
-                    name="refresh"
-                    size={16}
-                    color={theme.primaryAccent}
-                  />
-                </Pressable>
-              </View>
-              {recentNotificationsLog.length === 0 ? (
-                <Text style={[styles.toggleSub, { color: theme.textMuted }]}>
-                  No notifications captured yet. Ensure Notification Access is enabled above and receive a payment or test alert.
-                </Text>
-              ) : (
-                recentNotificationsLog.map((item, idx) => (
-                  <View
-                    key={`${item.ts}_${idx}`}
+                  <TextInput
+                    value={sampleNotification}
+                    onChangeText={(t) => {
+                      setSamplePkg('');
+                      setSampleNotification(t);
+                    }}
+                    multiline
+                    placeholderTextColor={theme.textMuted}
                     style={[
-                      styles.healthCard,
+                      styles.input,
                       {
+                        minHeight: 68,
+                        textAlignVertical: 'top',
                         backgroundColor: theme.background,
-                        flexDirection: 'column',
-                        alignItems: 'flex-start',
-                        marginBottom: 6,
+                        color: theme.text,
                       },
                     ]}
-                  >
-                    <Text style={[styles.toggleSub, { color: theme.primaryAccent, fontFamily: FontFamily.bold }]}>
-                      {item.pkg} • {item.outcome}
-                    </Text>
-                    <Text style={[styles.toggleSub, { color: theme.textSecondary }]} numberOfLines={2}>
-                      {item.preview}
-                    </Text>
+                  />
+                  <View style={[styles.inlineRow, { marginTop: 10 }]}>
+                    <Pressable
+                      onPress={() => {
+                        const digits = merchant.linkedAccountLast4 || '1234';
+                        const ref = String(Date.now()).slice(-12);
+                        setSamplePkg('sms.bank');
+                        setSampleNotification(
+                          `Bank Alert - Your A/c XX${digits} is credited with INR 500.00 via UPI/CR/${ref}`
+                        );
+                      }}
+                      style={[
+                        styles.secondaryBtn,
+                        { flex: 1, backgroundColor: theme.primaryLight },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.secondaryBtnText,
+                          { color: theme.primaryAccent },
+                        ]}
+                      >
+                        Bank SMS
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={handleTestParser}
+                      style={[
+                        styles.smallPrimaryBtn,
+                        {
+                          flex: 1,
+                          alignItems: 'center',
+                          backgroundColor: theme.primary,
+                        },
+                      ]}
+                    >
+                      <Text style={styles.smallPrimaryBtnText}>Parse & Speak</Text>
+                    </Pressable>
                   </View>
-                ))
-              )}
+
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginTop: 16,
+                      marginBottom: 6,
+                    }}
+                  >
+                    <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
+                      Captured Android Notifications ({recentNotificationsLog.length})
+                    </Text>
+                    <Pressable onPress={() => void refreshDiagnosticLog()}>
+                      <MaterialCommunityIcons
+                        name="refresh"
+                        size={16}
+                        color={theme.primaryAccent}
+                      />
+                    </Pressable>
+                  </View>
+                  {recentNotificationsLog.length === 0 ? (
+                    <Text style={[styles.toggleSub, { color: theme.textMuted }]}>
+                      No notifications captured yet. Ensure Notification Access is enabled above and receive a payment or test alert.
+                    </Text>
+                  ) : (
+                    recentNotificationsLog.map((item, idx) => (
+                      <View
+                        key={`${item.ts}_${idx}`}
+                        style={[
+                          styles.healthCard,
+                          {
+                            backgroundColor: theme.background,
+                            flexDirection: 'column',
+                            alignItems: 'flex-start',
+                            marginBottom: 6,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.toggleSub, { color: theme.primaryAccent, fontFamily: FontFamily.bold }]}>
+                          {item.pkg} • {item.outcome}
+                        </Text>
+                        <Text style={[styles.toggleSub, { color: theme.textSecondary }]} numberOfLines={2}>
+                          {item.preview}
+                        </Text>
+                      </View>
+                    ))
+                  )}
+                </>
+              ) : null}
             </ScrollView>
           </View>
         </View>

@@ -47,6 +47,7 @@ export default function QrStandeeScreen() {
     signInWithQr,
     showToast,
   } = useSoundbox();
+  const isCashier = settings.deviceRole === 'cashier';
   const standeeRef = useRef<React.ComponentRef<typeof ViewShot> | null>(null);
   const prevBrightnessRef = useRef<number | null>(null);
   const resumeEditAfterScanRef = useRef(false);
@@ -222,49 +223,64 @@ export default function QrStandeeScreen() {
       style={[styles.container, { backgroundColor: theme.background }]}
       contentContainerStyle={styles.content}
     >
-      {/* Direct Scan & Edit Row */}
-      <View style={styles.topActionsRow}>
-        <Pressable
-          onPress={() => {
-            resumeEditAfterScanRef.current = false;
-            setShowScanner(true);
-          }}
-          style={[styles.modePill, { backgroundColor: theme.primaryLight }]}
-        >
-          <MaterialCommunityIcons
-            name="qrcode-scan"
-            size={15}
-            color={theme.primaryAccent}
-          />
-          <Text style={[styles.modePillText, { color: theme.primaryAccent }]}>
-            Scan New QR
-          </Text>
-        </Pressable>
+      {/* Direct Scan & Edit Row (Owner/Admin only) */}
+      {isCashier ? (
+        <View style={styles.topActionsRow}>
+          <View style={[styles.modePill, { backgroundColor: theme.primaryLight }]}>
+            <MaterialCommunityIcons
+              name="shield-account-outline"
+              size={15}
+              color={theme.primaryAccent}
+            />
+            <Text style={[styles.modePillText, { color: theme.primaryAccent }]}>
+              Cashier Mode • Read-Only Shop QR
+            </Text>
+          </View>
+        </View>
+      ) : (
+        <View style={styles.topActionsRow}>
+          <Pressable
+            onPress={() => {
+              resumeEditAfterScanRef.current = false;
+              setShowScanner(true);
+            }}
+            style={[styles.modePill, { backgroundColor: theme.primaryLight }]}
+          >
+            <MaterialCommunityIcons
+              name="qrcode-scan"
+              size={15}
+              color={theme.primaryAccent}
+            />
+            <Text style={[styles.modePillText, { color: theme.primaryAccent }]}>
+              Scan New QR
+            </Text>
+          </Pressable>
 
-        <Pressable
-          onPress={() => {
-            setDraftName(merchant.businessName || '');
-            setDraftVpa(merchant.vpa || '');
-            setDraftMc(merchant.merchantCode || '');
-            setDraftRawQrUri(merchant.rawQrUri);
-            setDraftLast4(merchant.linkedAccountLast4 || '');
-            setDraftAllowedPackages(merchant.qrAllowedPackages);
-            setDraftOwnerPin('');
-            setPinRequiredMsg(null);
-            setShowEditModal(true);
-          }}
-          style={[styles.editPill, { backgroundColor: theme.surface }]}
-        >
-          <MaterialCommunityIcons
-            name="pencil-outline"
-            size={14}
-            color={theme.textSecondary}
-          />
-          <Text style={[styles.editPillText, { color: theme.textSecondary }]}>
-            Edit / Paste UPI
-          </Text>
-        </Pressable>
-      </View>
+          <Pressable
+            onPress={() => {
+              setDraftName(merchant.businessName || '');
+              setDraftVpa(merchant.vpa || '');
+              setDraftMc(merchant.merchantCode || '');
+              setDraftRawQrUri(merchant.rawQrUri);
+              setDraftLast4(merchant.linkedAccountLast4 || '');
+              setDraftAllowedPackages(merchant.qrAllowedPackages);
+              setDraftOwnerPin('');
+              setPinRequiredMsg(null);
+              setShowEditModal(true);
+            }}
+            style={[styles.editPill, { backgroundColor: theme.surface }]}
+          >
+            <MaterialCommunityIcons
+              name="pencil-outline"
+              size={14}
+              color={theme.textSecondary}
+            />
+            <Text style={[styles.editPillText, { color: theme.textSecondary }]}>
+              Edit / Paste UPI
+            </Text>
+          </Pressable>
+        </View>
+      )}
 
       {!isSignedIn || !qrValue ? (
         <View
@@ -408,28 +424,56 @@ export default function QrStandeeScreen() {
         ]}
       >
         <MaterialCommunityIcons
-          name={settings.onlyAddedQrAlerts ? 'shield-check' : 'shield-off-outline'}
+          name={
+            isCashier
+              ? 'cloud-sync-outline'
+              : settings.onlyAddedQrAlerts
+                ? 'shield-check'
+                : 'shield-off-outline'
+          }
           size={18}
-          color={settings.onlyAddedQrAlerts ? theme.success : theme.textMuted}
+          color={
+            isCashier
+              ? theme.primaryAccent
+              : settings.onlyAddedQrAlerts
+                ? theme.success
+                : theme.textMuted
+          }
         />
         <View style={{ flex: 1 }}>
-          <Text style={[styles.isolationTitle, { color: theme.text }]}>
-            {settings.onlyAddedQrAlerts
-              ? `Only Added QR Mode Active (${activeProviderLabel})`
-              : 'Listening to All QRs & Apps'}
-          </Text>
-          <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
-            {settings.onlyAddedQrAlerts
-              ? merchant.linkedAccountLast4
-                ? `Blocks other UPI apps and Bank SMS not ending in **${merchant.linkedAccountLast4}`
-                : `Ignores payments received on other UPI apps. Tap Edit / Scan to add Bank A/c last 4 for Bank SMS.`
-              : 'All incoming UPI & Bank SMS alerts will announce'}
-          </Text>
-          <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
-            Multi-Device Sync: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} linked to ${merchant.vpa})` : `Channel ${merchant.merchantId} • ${socketState}`}
-            {merchant.pairingCode ? ` • Fixed Code: ${merchant.pairingCode}` : ''}
-            {merchant.hasOwnerPin ? ' • PIN Protected' : ''}
-          </Text>
+          {isCashier ? (
+            <>
+              <Text style={[styles.isolationTitle, { color: theme.text }]}>
+                Cashier Live Sync ({merchant.businessName || merchant.vpa})
+              </Text>
+              <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
+                Read-only Shop QR standee. Alerts arrive automatically when the shop admin phone receives payments on {merchant.vpa}.
+              </Text>
+              <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
+                Cloud Channel: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} connected)` : socketState}
+              </Text>
+            </>
+          ) : (
+            <>
+              <Text style={[styles.isolationTitle, { color: theme.text }]}>
+                {settings.onlyAddedQrAlerts
+                  ? `Only Added QR Mode Active (${activeProviderLabel})`
+                  : 'Listening to All QRs & Apps'}
+              </Text>
+              <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
+                {settings.onlyAddedQrAlerts
+                  ? merchant.linkedAccountLast4
+                    ? `Blocks other UPI apps and Bank SMS not ending in **${merchant.linkedAccountLast4}`
+                    : `Ignores payments received on other UPI apps. Tap Edit / Scan to add Bank A/c last 4 for Bank SMS.`
+                  : 'All incoming UPI & Bank SMS alerts will announce'}
+              </Text>
+              <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
+                Multi-Device Sync: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} linked to ${merchant.vpa})` : `Channel ${merchant.merchantId} • ${socketState}`}
+                {merchant.pairingCode ? ` • Fixed Code: ${merchant.pairingCode}` : ''}
+                {merchant.hasOwnerPin ? ' • PIN Protected' : ''}
+              </Text>
+            </>
+          )}
         </View>
       </View>
 

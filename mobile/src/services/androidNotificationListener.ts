@@ -390,12 +390,13 @@ export async function openTtsVoiceInstallSettings(): Promise<boolean> {
   }
 }
 
-export async function startAndroidForegroundService(businessName: string): Promise<void> {
-  if (!nativeModule?.startForegroundService) return;
+export async function startAndroidForegroundService(businessName: string): Promise<boolean> {
+  if (!nativeModule?.startForegroundService) return false;
   try {
-    await nativeModule.startForegroundService(businessName);
+    const res = await nativeModule.startForegroundService(businessName);
+    return res !== false;
   } catch {
-    // Ignore
+    return false;
   }
 }
 

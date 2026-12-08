@@ -1451,12 +1451,20 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 class SoundboxForegroundService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val wsLock = Any()
     private val catchUpExecutor = Executors.newSingleThreadExecutor()
+    private val pollScheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    private var pollFuture: ScheduledFuture<*>? = null
+    @Volatile
+    private var catchUpInFlight: Boolean = false
+    @Volatile
+    private var lastCatchUpAttemptAtMs: Long = 0L
     private var okHttpClient: OkHttpClient? = null
     private var activeWebSocket: WebSocket? = null
     private var currentWsSignature: String = ""
@@ -1506,13 +1514,18 @@ class SoundboxForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (_: Exception) {
+            updateWsState("error")
             stopSelf()
             return START_NOT_STICKY
         }
 
-        UpiNotificationListenerService.requestRebindIfAllowed(applicationContext)
+        val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
+        if (cfg.role != "cashier") {
+            UpiNotificationListenerService.requestRebindIfAllowed(applicationContext)
+        }
         SoundboxAudioPlayer.registerVolumeGuard(applicationContext)
         connectWebSocket(forceReconnect = false)
+        ensurePollLoopStarted()
         return START_STICKY
     }
 
@@ -1522,9 +1535,32 @@ class SoundboxForegroundService : Service() {
             activeInstance = null
         }
         closeWebSocket("destroyed")
+        try { pollFuture?.cancel(true) } catch (_: Exception) {}
+        pollFuture = null
+        try { pollScheduler.shutdownNow() } catch (_: Exception) {}
         try { catchUpExecutor.shutdownNow() } catch (_: Exception) {}
         SoundboxAudioPlayer.unregisterVolumeGuard(applicationContext)
         super.onDestroy()
+    }
+
+    private fun ensurePollLoopStarted() {
+        if (isDestroyed) return
+        val existing = pollFuture
+        if (existing != null && !existing.isCancelled && !existing.isDone) return
+        pollFuture = pollScheduler.scheduleWithFixedDelay({
+            try {
+                if (isDestroyed || !UpiNotificationModule.isSoundboxActive(applicationContext)) {
+                    return@scheduleWithFixedDelay
+                }
+                val now = System.currentTimeMillis()
+                val wsConnected = currentWsState == "connected"
+                val intervalMs = if (wsConnected) 12000L else 5000L
+                if (now - lastCatchUpAttemptAtMs >= intervalMs) {
+                    catchUpMissedPaymentsAsync()
+                }
+            } catch (_: Exception) {
+            }
+        }, 4L, 4L, TimeUnit.SECONDS)
     }
 
     fun scheduleReconnectNow(resetBackoff: Boolean = true) {
@@ -1599,18 +1635,14 @@ class SoundboxForegroundService : Service() {
             val request = Request.Builder().url(wsUrl).build()
             val socket = getOrCreateClient().newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    val isReconnect: Boolean
                     synchronized(wsLock) {
                         if (webSocket !== activeWebSocket) return
                         reconnectAttempt = 0
-                        isReconnect = hasOpenedWsOnce
                         hasOpenedWsOnce = true
                     }
                     updateWsState("connected")
                     refreshNotificationStatus(connected = true)
-                    if (isReconnect) {
-                        catchUpMissedPaymentsAsync()
-                    }
+                    catchUpMissedPaymentsAsync()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1726,11 +1758,14 @@ class SoundboxForegroundService : Service() {
         val cleanMerchant = cfg.merchantId.trim()
         if (cleanBase.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_")) return
         if (!UpiNotificationModule.isSoundboxActive(applicationContext)) return
+        if (catchUpInFlight) return
 
+        catchUpInFlight = true
+        lastCatchUpAttemptAtMs = System.currentTimeMillis()
         catchUpExecutor.execute {
             var conn: HttpURLConnection? = null
             try {
-                val url = URL("\${cleanBase}/api/transactions?merchantId=\${Uri.encode(cleanMerchant)}&limit=5")
+                val url = URL("\${cleanBase}/api/transactions?merchantId=\${Uri.encode(cleanMerchant)}&limit=10")
                 conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 20000
@@ -1745,11 +1780,12 @@ class SoundboxForegroundService : Service() {
                 val list = root.optJSONArray("transactions") ?: return@execute
                 val nowMs = System.currentTimeMillis()
                 val minTimeMs = maxOf(serviceStartedAtMs - 15000L, nowMs - 120000L)
+                val maxTimeMs = nowMs + 120000L
 
                 for (i in (list.length() - 1) downTo 0) {
                     val tx = list.optJSONObject(i) ?: continue
                     val createdMs = parseIsoTimestampMs(tx.optString("createdAt", ""))
-                    if (createdMs in minTimeMs..nowMs) {
+                    if (createdMs in minTimeMs..maxTimeMs) {
                         val syntheticFrame = JSONObject().apply {
                             put("type", "PAYMENT_RECEIVED")
                             put("transaction", tx)
@@ -1759,6 +1795,7 @@ class SoundboxForegroundService : Service() {
                 }
             } catch (_: Exception) {
             } finally {
+                catchUpInFlight = false
                 conn?.disconnect()
             }
         }
@@ -2067,6 +2104,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
             title: String,
             body: String
         ) {
+            val backendCfg = UpiNotificationModule.getBackendConfig(context)
+            if (backendCfg.role == "cashier") {
+                return
+            }
+
             val outcome = UpiTextParser.inspectCredit(pkg, title, body)
             if (outcome.isSensitiveRedacted) {
                 context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -2268,6 +2310,9 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 } catch (_: Exception) {
                     null
                 }
+                var uploaded = false
+                var lastStatus = 0
+                var lastError = ""
                 try {
                     val body = JSONObject().apply {
                         put("merchantId", cleanMerchant)
@@ -2299,16 +2344,33 @@ class UpiNotificationListenerService : NotificationListenerService() {
                                 writer.flush()
                             }
                             val status = conn.responseCode
-                            if (status in 200..299 || status in 400..404) {
+                            lastStatus = status
+                            if (status in 200..299) {
+                                uploaded = true
                                 break
                             }
-                        } catch (_: Exception) {
+                            if (status in 400..404) {
+                                lastError = "HTTP \$status"
+                                break
+                            }
+                            lastError = "HTTP \$status"
+                        } catch (e: Exception) {
+                            lastError = e.message ?: e.javaClass.simpleName
                             if (attempt < 2) {
                                 try { Thread.sleep(3000L * (attempt + 1)) } catch (_: Exception) {}
                             }
                         } finally {
                             conn?.disconnect()
                         }
+                    }
+
+                    if (!uploaded) {
+                        appendDiagnosticLog(
+                            context = context,
+                            pkg = "cloud.sync",
+                            preview = "₹\${tx.amount} from \${tx.payerName}",
+                            outcome = "Cloud upload failed (\${lastError.ifBlank { "HTTP \$lastStatus" }})"
+                        )
                     }
                 } finally {
                     try {
@@ -3119,6 +3181,9 @@ module.exports = function withUpiNotificationListener(config) {
 
     const app = manifest.application?.[0];
     if (app) {
+      app.$ = app.$ || {};
+      app.$['android:allowBackup'] = 'false';
+      app.$['android:fullBackupContent'] = 'false';
       app.service = app.service || [];
       app.receiver = app.receiver || [];
 

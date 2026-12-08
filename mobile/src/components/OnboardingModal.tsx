@@ -51,7 +51,6 @@ export function OnboardingOverlay() {
   const [allowedPackages, setAllowedPackages] = useState<string[] | undefined>(undefined);
   const [ownerPin, setOwnerPin] = useState('');
   const [pairingCodeInput, setPairingCodeInput] = useState('');
-  const [joinOwnerPin, setJoinOwnerPin] = useState('');
   const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
   const [importLink, setImportLink] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -73,7 +72,6 @@ export function OnboardingOverlay() {
       setAllowedPackages(undefined);
       setOwnerPin('');
       setPairingCodeInput('');
-      setJoinOwnerPin('');
       setPinRequiredMsg(null);
       setShowScanner(false);
     } else if (!settings.hasCompletedOnboarding) {
@@ -188,14 +186,10 @@ export function OnboardingOverlay() {
       showToast('Enter the 6-digit fixed pairing code from owner phone', 'error');
       return;
     }
-    const cleanPin = joinOwnerPin.replace(/\D/g, '').trim();
     setSubmitting(true);
     try {
-      const paired = await pairWithMerchantCode(
-        cleanCode,
-        cleanPin.length >= 4 ? cleanPin : undefined
-      );
-      showToast(`Signed in to ${paired.businessName} (${paired.vpa})`, 'success');
+      const paired = await pairWithMerchantCode(cleanCode);
+      showToast(`Joined as Cashier for ${paired.businessName} (${paired.vpa})`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'Invalid pairing code', 'error');
     } finally {
@@ -321,7 +315,7 @@ export function OnboardingOverlay() {
                         { color: authTab === 'code' ? '#FFFFFF' : theme.textSecondary },
                       ]}
                     >
-                      Join with Code
+                      Cashier Code
                     </Text>
                   </Pressable>
                 </View>
@@ -335,7 +329,7 @@ export function OnboardingOverlay() {
                     ]}
                   >
                     <Text style={[styles.label, { color: theme.textMuted }]}>
-                      Fixed 6-Digit Pairing Code (From Owner Account)
+                      Fixed 6-Digit Pairing Code (Cashier Access)
                     </Text>
                     <TextInput
                       value={pairingCodeInput}
@@ -344,25 +338,7 @@ export function OnboardingOverlay() {
                       }
                       keyboardType="number-pad"
                       maxLength={6}
-                      placeholder="Enter 6-digit pairing code"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        { backgroundColor: theme.background, color: theme.text },
-                      ]}
-                    />
-                    <Text style={[styles.label, { color: theme.textMuted, marginTop: 12 }]}>
-                      Owner PIN (Optional — for Co-Owner Access)
-                    </Text>
-                    <TextInput
-                      value={joinOwnerPin}
-                      onChangeText={(t) =>
-                        setJoinOwnerPin(t.replace(/\D/g, '').slice(0, 6))
-                      }
-                      keyboardType="number-pad"
-                      secureTextEntry
-                      maxLength={6}
-                      placeholder="Leave blank for counter / display QR access"
+                      placeholder="Enter 6-digit shop pairing code"
                       placeholderTextColor={theme.textMuted}
                       style={[
                         styles.input,
@@ -370,7 +346,7 @@ export function OnboardingOverlay() {
                       ]}
                     />
                     <Text style={[styles.sub, { color: theme.textMuted, marginTop: 10, marginBottom: 4, fontSize: 12 }]}>
-                      Another phone entering this fixed pairing code displays the exact same Shop QR and rings simultaneously on every payment.
+                      Logs in as Cashier — displays the admin shop&apos;s QR, shows payment history, and announces incoming shop payments in real time.
                     </Text>
                     <Pressable
                       disabled={submitting}
@@ -383,7 +359,7 @@ export function OnboardingOverlay() {
                       {submitting ? (
                         <ActivityIndicator color="#FFFFFF" />
                       ) : (
-                        <Text style={styles.primaryBtnText}>Sign In with Pairing Code</Text>
+                        <Text style={styles.primaryBtnText}>Sign In as Cashier</Text>
                       )}
                     </Pressable>
                   </View>

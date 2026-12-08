@@ -278,7 +278,7 @@ interface SoundboxContextValue {
   authenticateOwner: (ownerPin?: string) => Promise<void>;
   requestOwnerOtp: (phone: string) => Promise<{ devOtpPreview?: string }>;
   verifyOwnerOtp: (phone: string, otp: string, newPin?: string) => Promise<void>;
-  pairWithMerchantCode: (code: string, ownerPin?: string) => Promise<MerchantProfile>;
+  pairWithMerchantCode: (code: string) => Promise<MerchantProfile>;
   revokeRegisteredDevice: (deviceId: string) => Promise<void>;
   refreshFromServer: () => Promise<void>;
   loadMoreTransactions: () => Promise<void>;
@@ -360,6 +360,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const pinBlockedVpaRef = useRef('');
   const hasLoadedInitialServerRef = useRef(false);
   const [resolveRetryTick, setResolveRetryTick] = useState(0);
+  const [nativeServiceFailed, setNativeServiceFailed] = useState(false);
 
   const isDark =
     settings.themePreference === 'dark' ||
@@ -402,8 +403,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           const parsedMerchant = JSON.parse(mRaw) as MerchantProfile;
           const cleanVpa = (parsedMerchant.vpa || '').trim().toLowerCase();
           const isLegacyDemoAccount =
-            parsedMerchant.merchantId === 'demo-merchant' &&
-            (cleanVpa === 'lakshmistore@ybl' || !cleanVpa.includes('@'));
+            parsedMerchant.merchantId === 'demo-merchant' ||
+            cleanVpa === 'lakshmistore@ybl';
 
           if (isLegacyDemoAccount || !cleanVpa.includes('@')) {
             migratedFromLegacyDemo = true;
@@ -415,10 +416,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               AsyncStorage.removeItem(STORAGE_PENDING_INGEST_KEY),
             ]).catch(() => {});
           } else {
-            const safeMerchantId =
-              parsedMerchant.merchantId === 'demo-merchant' || !parsedMerchant.merchantId
-                ? `local_${cleanVpa}`
-                : parsedMerchant.merchantId;
+            const safeMerchantId = !parsedMerchant.merchantId
+              ? `local_${cleanVpa}`
+              : parsedMerchant.merchantId;
             setMerchant({ ...EMPTY_MERCHANT, ...parsedMerchant, merchantId: safeMerchantId });
           }
         }
@@ -759,7 +759,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             (Boolean(item.utr) && seenKeysRef.current.has(item.utr));
           if (!alreadyKnown && wasHydratedFromServer && settingsRef.current.isSoundboxActive) {
             const txTime = new Date(item.createdAt).getTime();
-            if (Number.isFinite(txTime) && nowMs - txTime <= 90_000) {
+            if (
+              Number.isFinite(txTime) &&
+              txTime >= nowMs - 90_000 &&
+              txTime <= nowMs + 120_000
+            ) {
               unseenRecent.push(item);
             }
           }
@@ -872,7 +876,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       Platform.OS === 'android' &&
       isNativeAndroidListenerAvailable() &&
       settings.isSoundboxActive &&
-      settings.foregroundServiceEnabled;
+      settings.foregroundServiceEnabled &&
+      !nativeServiceFailed;
 
     if (useNativeForegroundWs) {
       let prevState: string = 'disconnected';
@@ -880,6 +885,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         if (s === 'connected' || s === 'connecting' || s === 'disconnected' || s === 'error') {
           prevState = s;
           setSocketState(s);
+          if (s === 'connected') {
+            void refreshFromServer();
+          }
         }
       });
 
@@ -1008,6 +1016,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     settings.deviceRole,
     settings.isSoundboxActive,
     settings.foregroundServiceEnabled,
+    nativeServiceFailed,
     merchant.merchantId,
     merchant.vpa,
     authSession.token,
@@ -1017,6 +1026,20 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     refreshDiagnosticLog,
     persistAuth,
   ]);
+
+  // Foreground live sync fallback: polls server every 5s while app is open so Cashier/Owner never miss payments or history
+  useEffect(() => {
+    if (!hydrated || !merchant.merchantId || merchant.merchantId.startsWith('local_') || !merchant.vpa.includes('@')) {
+      return;
+    }
+    void refreshFromServer();
+    const pollTimer = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        void refreshFromServer();
+      }
+    }, 5000);
+    return () => clearInterval(pollTimer);
+  }, [hydrated, merchant.merchantId, merchant.vpa, authSession.token, refreshFromServer]);
 
   // Register notification permission, background FCM task & native FCM + Expo push tokens
   useEffect(() => {
@@ -1206,8 +1229,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         merchant.merchantId &&
         merchant.vpa.includes('@')
       ) {
-        await startAndroidForegroundService(merchant.businessName || 'Soundbox Pay');
+        const started = await startAndroidForegroundService(
+          merchant.businessName || 'Soundbox Pay'
+        );
+        setNativeServiceFailed(!started);
       } else {
+        setNativeServiceFailed(false);
         await stopAndroidForegroundService();
       }
     })();
@@ -1215,6 +1242,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const appSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void refreshAndroidDiagnostics();
+        void refreshFromServer();
         setResolveRetryTick((prev) => prev + 1);
       }
     });
@@ -1227,8 +1255,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setMediaVolumePercent(pct);
     });
 
-    if (!settings.androidListenerEnabled) {
+    if (!settings.androidListenerEnabled || settings.deviceRole === 'cashier') {
       return () => {
+        serviceSetupCancelled = true;
         appSub.remove();
         stopSub();
         volSub();
@@ -1705,34 +1734,54 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   }, [persistAuth, updateSettings]);
 
   const pairWithMerchantCode = useCallback(
-    async (code: string, ownerPin?: string) => {
+    async (code: string) => {
       const session = await pairByCodeOnServer(
         settingsRef.current.backendUrl,
         code,
         settingsRef.current.deviceName,
-        authRef.current.deviceId || undefined,
-        ownerPin
+        authRef.current.deviceId || undefined
       );
       autoResolvedVpaRef.current = '';
       autoResolveAttemptRef.current = 0;
       pinBlockedVpaRef.current = '';
       hasLoadedInitialServerRef.current = false;
       setSyncError(null);
-      await persistAuth({ token: session.token, deviceId: session.device.deviceId });
+      setNativeServiceFailed(false);
+
+      const nextAuth: AuthSessionState = {
+        token: session.token,
+        deviceId: session.device.deviceId,
+      };
+      authRef.current = nextAuth;
+      await persistAuth(nextAuth);
+
       seenKeysRef.current.clear();
       setTransactions([]);
       await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => {});
+
+      merchantRef.current = session.merchant;
       setMerchant(session.merchant);
       await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
+
+      settingsRef.current = {
+        ...settingsRef.current,
+        deviceRole: 'cashier',
+        hasCompletedOnboarding: true,
+        isSoundboxActive: true,
+        onlyAddedQrAlerts: true,
+      };
       await updateSettings({
-        deviceRole: session.device.role === 'owner' ? 'owner' : 'cashier',
+        deviceRole: 'cashier',
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
         onlyAddedQrAlerts: true,
       });
+
+      setIsSyncingInitial(true);
+      await refreshFromServer();
       return session.merchant;
     },
-    [persistAuth, updateSettings]
+    [persistAuth, updateSettings, refreshFromServer]
   );
 
   const revokeRegisteredDevice = useCallback(

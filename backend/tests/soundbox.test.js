@@ -523,12 +523,31 @@ test('Fixed non-expiring pairing code shares full QR profile across accounts in 
     srv.store.data.merchants[created.merchant.merchantId].pairingCodeExpiresAt =
       new Date(Date.now() - 86400_000).toISOString();
 
-    // 3. Another user pairs using fixed pairing code -> gets exact same QR profile & live WS alerts
+    // Admin records a payment BEFORE cashier pairs so we verify cashier gets connected QR history
+    const prePairIngest = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${created.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: created.merchant.merchantId,
+        amount: 150,
+        payerName: 'Old Customer',
+        appName: 'Google Pay',
+        utr: 'PREPAIR150',
+      }),
+    });
+    assert.equal(prePairIngest.status, 201);
+
+    // 3. Another user pairs using fixed pairing code -> ALWAYS strict cashier role + sees connected QR & history
     const pairRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         pairingCode: '654321',
+        ownerPin: '7788',
+        role: 'owner',
         deviceName: 'Staff Phone 2',
       }),
     });
@@ -542,31 +561,29 @@ test('Fixed non-expiring pairing code shares full QR profile across accounts in 
     ]);
     assert.equal(paired.device.role, 'cashier');
 
-    // Wrong Owner PIN on pair returns 401; valid Owner PIN grants co-owner
-    const badOwnerPair = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+    // Paired cashier cannot edit shop settings or ingest payments (admin only)
+    const cashierEdit = await fetch(`${srv.baseUrl}/api/merchants/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${paired.token}`,
+      },
       body: JSON.stringify({
-        pairingCode: '654321',
-        ownerPin: '1111',
-        deviceName: 'Partner Phone',
+        merchantId: created.merchant.merchantId,
+        businessName: 'Hijacked Shop',
       }),
     });
-    assert.equal(badOwnerPair.status, 401);
+    assert.equal(cashierEdit.status, 403);
 
-    const coOwnerPair = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        pairingCode: '654321',
-        ownerPin: '7788',
-        deviceName: 'Partner Phone',
-      }),
-    });
-    assert.equal(coOwnerPair.status, 200);
-    const coOwner = await coOwnerPair.json();
-    assert.equal(coOwner.device.role, 'owner');
-    assert.equal(coOwner.merchant.rawQrUri, rawQrUri);
+    // Paired cashier CAN read full connected QR history
+    const cashierHistRes = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${created.merchant.merchantId}`,
+      { headers: { Authorization: `Bearer ${paired.token}` } }
+    );
+    assert.equal(cashierHistRes.status, 200);
+    const cashierHist = await cashierHistRes.json();
+    assert.equal(cashierHist.transactions.length, 1);
+    assert.equal(cashierHist.transactions[0].utr, 'PREPAIR150');
 
     // 4. Connect paired device on WS -> receives owner ingest payment immediately
     const wsPaired = new WebSocket(

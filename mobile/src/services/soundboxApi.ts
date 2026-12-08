@@ -366,8 +366,7 @@ export async function pairByCodeOnServer(
   baseUrl: string,
   pairingCode: string,
   deviceName = 'Cashier Phone',
-  deviceId?: string,
-  ownerPin?: string
+  deviceId?: string
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
@@ -377,7 +376,6 @@ export async function pairByCodeOnServer(
       pairingCode,
       deviceName,
       deviceId,
-      ...(ownerPin ? { ownerPin } : {}),
     }),
   });
   const data = await res.json().catch(() => ({}));

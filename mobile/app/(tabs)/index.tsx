@@ -93,23 +93,28 @@ export default function SoundboxHomeScreen() {
     setRefreshing(false);
   };
 
+  const isCashier = settings.deviceRole === 'cashier';
+
   const currentLang =
     VOICE_LANGUAGES.find((l) => l.code === settings.language)?.nativeLabel ||
     settings.language;
 
   const needsAndroidPermission =
-    Platform.OS === 'android' && androidListenerStatus === 'denied';
+    !isCashier && Platform.OS === 'android' && androidListenerStatus === 'denied';
   const needsListenerRebind =
+    !isCashier &&
     Platform.OS === 'android' &&
     androidListenerStatus === 'authorized' &&
     !isListenerBound;
 
   const isListening =
     settings.isSoundboxActive &&
-    (!needsAndroidPermission || smsPermissionGranted) &&
-    (androidListenerStatus === 'authorized' ||
-      smsPermissionGranted ||
-      socketState === 'connected');
+    (isCashier
+      ? socketState === 'connected' || isSignedIn
+      : (!needsAndroidPermission || smsPermissionGranted) &&
+        (androidListenerStatus === 'authorized' ||
+          smsPermissionGranted ||
+          socketState === 'connected'));
 
   const latestDiag = recentNotificationsLog[0] || null;
 
@@ -169,32 +174,38 @@ export default function SoundboxHomeScreen() {
                     ? 'Sign in with your Shop QR'
                     : !settings.isSoundboxActive
                       ? 'Soundbox Muted'
-                    : needsAndroidPermission
-                      ? 'Notification Access Needed'
-                      : androidListenerStatus === 'authorized'
-                        ? `${
-                            settings.onlyAddedQrAlerts
-                              ? `Listening • Only ${
-                                  (merchant.qrAllowedPackages?.length
-                                    ? QR_PROVIDER_APP_GROUPS.find(
-                                        (g) =>
-                                          g.packages.join(',') ===
-                                          merchant.qrAllowedPackages?.join(',')
-                                      )?.label
-                                    : undefined) ||
-                                  inferQrProviderFromVpa(merchant.vpa).label
-                                }`
-                              : 'Listening • All QRs'
-                          }${
+                      : isCashier
+                        ? `Cashier • ${
                             socketState === 'connected'
-                              ? ` • ${Math.max(1, connectedDevices.length)} Live`
-                              : ''
+                              ? 'Live Cloud Alerts'
+                              : `Syncing (${socketState})`
                           }`
-                        : isListening
-                          ? `Listening • ${Math.max(1, connectedDevices.length)} device${
-                              connectedDevices.length > 1 ? 's' : ''
-                            }`
-                          : 'Cloud Sync Ready'}
+                        : needsAndroidPermission
+                          ? 'Notification Access Needed'
+                          : androidListenerStatus === 'authorized'
+                            ? `${
+                                settings.onlyAddedQrAlerts
+                                  ? `Listening • Only ${
+                                      (merchant.qrAllowedPackages?.length
+                                        ? QR_PROVIDER_APP_GROUPS.find(
+                                            (g) =>
+                                              g.packages.join(',') ===
+                                              merchant.qrAllowedPackages?.join(',')
+                                          )?.label
+                                        : undefined) ||
+                                      inferQrProviderFromVpa(merchant.vpa).label
+                                    }`
+                                  : 'Listening • All QRs'
+                              }${
+                                socketState === 'connected'
+                                  ? ` • ${Math.max(1, connectedDevices.length)} Live`
+                                  : ''
+                              }`
+                            : isListening
+                              ? `Listening • ${Math.max(1, connectedDevices.length)} device${
+                                  connectedDevices.length > 1 ? 's' : ''
+                                }`
+                              : 'Cloud Sync Ready'}
                 </Text>
               </View>
             </View>
@@ -348,25 +359,27 @@ export default function SoundboxHomeScreen() {
               <Text style={styles.primaryPillText}>Test Voice</Text>
             </Pressable>
 
-            <Pressable
-              onPress={() => setShowSimModal(true)}
-              style={({ pressed }) => [
-                styles.secondaryPill,
-                { backgroundColor: theme.primaryLight },
-                pressed && { opacity: 0.75 },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="flash-outline"
-                size={16}
-                color={theme.primaryAccent}
-              />
-              <Text
-                style={[styles.secondaryPillText, { color: theme.primaryAccent }]}
+            {!isCashier ? (
+              <Pressable
+                onPress={() => setShowSimModal(true)}
+                style={({ pressed }) => [
+                  styles.secondaryPill,
+                  { backgroundColor: theme.primaryLight },
+                  pressed && { opacity: 0.75 },
+                ]}
               >
-                Simulate Pay
-              </Text>
-            </Pressable>
+                <MaterialCommunityIcons
+                  name="flash-outline"
+                  size={16}
+                  color={theme.primaryAccent}
+                />
+                <Text
+                  style={[styles.secondaryPillText, { color: theme.primaryAccent }]}
+                >
+                  Simulate Pay
+                </Text>
+              </Pressable>
+            ) : null}
 
             <Pressable
               onPress={() => router.push('/qr')}
@@ -456,7 +469,7 @@ export default function SoundboxHomeScreen() {
         ) : null}
 
         {/* Direct Bank SMS Backup Card (Required on Android 15+ when SMS notifications are redacted, or when personal GPay/PhonePe only sends SMS) */}
-        {Platform.OS === 'android' && !smsPermissionGranted ? (
+        {!isCashier && Platform.OS === 'android' && !smsPermissionGranted ? (
           <View
             style={[
               styles.permGuardCard,
@@ -519,7 +532,7 @@ export default function SoundboxHomeScreen() {
           </View>
         ) : null}
 
-        {/* Live Capture Status Strip on Android */}
+        {/* Live Capture / Cashier Sync Status Strip on Android */}
         {Platform.OS === 'android' ? (
           <View
             style={[
@@ -528,39 +541,66 @@ export default function SoundboxHomeScreen() {
               { backgroundColor: theme.surface },
             ]}
           >
-            <View style={styles.liveDiagRow}>
-              <Text style={[styles.liveDiagBadge, { color: isListenerBound ? theme.success : theme.warning }]}>
-                ● Listener: {androidListenerStatus === 'denied' ? 'Denied' : isListenerBound ? 'Connected' : 'Reconnecting'}
-              </Text>
-              <Text style={[styles.liveDiagBadge, { color: smsPermissionGranted ? theme.success : theme.textMuted }]}>
-                ● Bank SMS: {smsPermissionGranted ? 'Active' : 'Off'}
-              </Text>
-              <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent >= 90 ? theme.success : theme.danger }]}>
-                ● Vol: {mediaVolumePercent}%
-              </Text>
-              <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
-                ● Sync: {socketState === 'connected' ? `${Math.max(1, connectedDevices.length)} Live` : socketState}
-              </Text>
-            </View>
-            <Text
-              style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
-              numberOfLines={1}
-            >
-              {settings.onlyAddedQrAlerts
-                ? merchant.vpa
-                  ? `QR Filter: ${merchant.vpa}${
-                      merchant.linkedAccountLast4
-                        ? ` • Bank A/c **${merchant.linkedAccountLast4}`
-                        : ' (App-matched)'
-                    }`
-                  : 'QR Filter: Sign in with your Shop QR'
-                : 'QR Filter: Off (Announcing all UPI & Bank alerts)'}
-            </Text>
-            <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
-              {latestDiag
-                ? `Last signal: ${latestDiag.outcome} (${latestDiag.pkg})`
-                : 'Waiting for incoming UPI notification or bank credit SMS...'}
-            </Text>
+            {isCashier ? (
+              <>
+                <View style={styles.liveDiagRow}>
+                  <Text style={[styles.liveDiagBadge, { color: theme.primaryAccent }]}>
+                    ● Mode: Cashier (Read-only)
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent > 0 ? theme.success : theme.danger }]}>
+                    ● Vol: {mediaVolumePercent}%
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
+                    ● Sync: {socketState === 'connected' ? 'Live Cloud Alerts' : socketState}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
+                  numberOfLines={1}
+                >
+                  Connected QR: {merchant.vpa || merchant.businessName || 'Shop Account'}
+                </Text>
+                <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
+                  Real-time payment alerts sync automatically when admin phone receives UPI payments.
+                </Text>
+              </>
+            ) : (
+              <>
+                <View style={styles.liveDiagRow}>
+                  <Text style={[styles.liveDiagBadge, { color: isListenerBound ? theme.success : theme.warning }]}>
+                    ● Listener: {androidListenerStatus === 'denied' ? 'Denied' : isListenerBound ? 'Connected' : 'Reconnecting'}
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: smsPermissionGranted ? theme.success : theme.textMuted }]}>
+                    ● Bank SMS: {smsPermissionGranted ? 'Active' : 'Off'}
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent > 0 ? theme.success : theme.danger }]}>
+                    ● Vol: {mediaVolumePercent}%
+                  </Text>
+                  <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
+                    ● Sync: {socketState === 'connected' ? `${Math.max(1, connectedDevices.length)} Live` : socketState}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
+                  numberOfLines={1}
+                >
+                  {settings.onlyAddedQrAlerts
+                    ? merchant.vpa
+                      ? `QR Filter: ${merchant.vpa}${
+                          merchant.linkedAccountLast4
+                            ? ` • Bank A/c **${merchant.linkedAccountLast4}`
+                            : ' (App-matched)'
+                        }`
+                      : 'QR Filter: Sign in with your Shop QR'
+                    : 'QR Filter: Off (Announcing all UPI & Bank alerts)'}
+                </Text>
+                <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
+                  {latestDiag
+                    ? `Last signal: ${latestDiag.outcome} (${latestDiag.pkg})`
+                    : 'Waiting for incoming UPI notification or bank credit SMS...'}
+                </Text>
+              </>
+            )}
           </View>
         ) : null}
 

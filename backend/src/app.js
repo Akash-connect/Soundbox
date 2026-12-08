@@ -59,7 +59,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 180,
+    max: 600,
     standardHeaders: true,
     legacyHeaders: false,
   });
@@ -436,21 +436,14 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.post('/api/merchants/pair', authLimiter, async (req, res) => {
-    const { pairingCode, deviceName = 'Cashier Phone', deviceId, ownerPin } = req.body || {};
+    const { pairingCode, deviceName = 'Cashier Phone', deviceId } = req.body || {};
     const merchant = await store.findMerchantByPairingCode(pairingCode);
     if (!merchant) {
       return res.status(404).json({ error: 'Invalid pairing code' });
     }
 
-    let assignedRole = 'cashier';
-    if (ownerPin !== undefined && String(ownerPin).trim() !== '') {
-      const authRec = await store.getMerchantAuthRecord(merchant.merchantId);
-      if (!authRec?.owner_pin_hash || !verifyPin(ownerPin, authRec.owner_pin_hash)) {
-        return res.status(401).json({ error: 'Incorrect Owner PIN for this account' });
-      }
-      assignedRole = 'owner';
-    }
-
+    // Pairing code login MUST always grant strict cashier role (never admin/owner)
+    const assignedRole = 'cashier';
     const device = await store.registerDevice({
       deviceId: deviceId || `dev_${crypto.randomUUID()}`,
       merchantId: merchant.merchantId,
