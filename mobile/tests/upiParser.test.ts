@@ -421,3 +421,79 @@ test('deduplicates companion UPI push + Bank SMS notifications without collapsin
   const deduped = dedupeTransactionsList([pushTx, jsDupTx, smsCompanionTx, real1, real2]);
   assert.equal(deduped.length, 3);
 });
+
+test('extracts real customer sender names across UPI notifications and Bank SMS formats', async () => {
+  const { resolveSenderDisplayName } = await import('../src/utils/upiParser.ts');
+
+  const gpayTitleApp = parseUpiNotification({
+    packageName: 'com.google.android.apps.nbu.paisa.merchant',
+    title: 'Google Pay',
+    body: 'Rohan Kumar paid you ₹500',
+  });
+  assert.equal(gpayTitleApp.payerName, 'Rohan Kumar');
+
+  const gpayTitleSender = parseUpiNotification({
+    packageName: 'com.google.android.apps.nbu.paisa.user',
+    title: 'Rahul Verma',
+    body: 'Paid you ₹300.00',
+  });
+  assert.equal(gpayTitleSender.payerName, 'Rahul Verma');
+
+  const phonePeParen = parseUpiNotification({
+    packageName: 'com.phonepe.app.business',
+    title: 'Money Received!',
+    body: '₹250 received from RAJESH KUMAR (rajesh@ybl) | Txn ID: T123456789012',
+  });
+  assert.equal(phonePeParen.payerName, 'Rajesh Kumar');
+
+  const paytmPaidByColon = parseUpiNotification({
+    packageName: 'com.paytm.business',
+    title: 'Paytm for Business',
+    body: 'Payment of ₹450 received. Paid by: ANIL SHARMA',
+  });
+  assert.equal(paytmPaidByColon.payerName, 'Anil Sharma');
+
+  const sbiByUpiFrom = parseUpiNotification({
+    packageName: 'sms.bank',
+    title: 'VK-SBIUPI',
+    body: 'Dear UPI user A/C X1234 credited by INR 100.0 on date 04Dec26 by UPI from KIRAN DESAI Refno 633912345678',
+  });
+  assert.equal(sbiByUpiFrom.payerName, 'Kiran Desai');
+
+  const hdfcVpa = parseUpiNotification({
+    packageName: 'sms.bank',
+    title: 'AD-HDFCBK',
+    body: 'Credit Alert! Rs.500.00 credited to HDFC Bank A/c XX1234 on 09-12-26 from VPA suresh.gupta@okicici (UPI 634012345678)',
+  });
+  assert.equal(hdfcVpa.payerName, 'Suresh Gupta');
+
+  const slashBankSms = parseUpiNotification({
+    packageName: 'sms.bank',
+    title: 'AX-AXISBK',
+    body: 'INR 750.00 credited to A/c XX5678 on 09-12-26. Info: UPI/P2M/634012345678/MEERA JOSHI/HDFC',
+  });
+  assert.equal(slashBankSms.payerName, 'Meera Joshi');
+
+  const hindiDevanagari = parseUpiNotification({
+    packageName: 'com.phonepe.app.business',
+    title: 'PhonePe Business',
+    body: 'फ़ोनपे पर दीपक शर्मा से ₹500 प्राप्त हुए',
+  });
+  assert.equal(hindiDevanagari.payerName, 'दीपक शर्मा');
+
+  // Recovers real sender name for previously-ingested 'Customer' records using rawText / payerVpa
+  assert.equal(
+    resolveSenderDisplayName({
+      payerName: 'Customer',
+      rawText: 'Google Pay - Neha Patel paid you ₹200',
+    }),
+    'Neha Patel'
+  );
+  assert.equal(
+    resolveSenderDisplayName({
+      payerName: 'Customer',
+      payerVpa: 'anita.verma@okaxis',
+    }),
+    'Anita Verma'
+  );
+});

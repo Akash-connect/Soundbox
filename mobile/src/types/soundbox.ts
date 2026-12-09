@@ -103,6 +103,8 @@ export interface SoundboxSettings {
   announcePayerName: boolean;
   announceAppName: boolean;
   language: VoiceLanguageCode;
+  voiceProfileId?: string;
+  voiceIdentifier?: string;
   speechRate: number;
   speechPitch: number;
   autoMaxVolume: boolean;
@@ -130,3 +132,12 @@ export type AndroidListenerPermissionStatus =
   | 'denied'
   | 'unsupported_expo_go'
   | 'unsupported_ios';
+
+export interface SavedShopQr {
+  id: string;
+  vpa: string;
+  businessName: string;
+  merchantCode?: string;
+  rawQrUri?: string;
+  createdAt: string;
+}

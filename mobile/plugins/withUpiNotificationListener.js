@@ -166,18 +166,180 @@ object UpiTextParser {
         RegexOption.IGNORE_CASE
     )
     private val vpaRegex = Regex("""\\b([a-zA-Z0-9._-]+@[a-zA-Z]{2,})\\b""")
-    private val fromRegex = Regex(
-        """\\b(?:from|by)\\s+([A-Za-z][A-Za-z\\s.]{1,35}?)(?=\\s+(?:via|on|using|utr|ref|upi|for|to|at)\\b|[.,!]|$)""",
-        RegexOption.IGNORE_CASE
-    )
-    private val paidYouRegex = Regex(
-        """^([A-Za-z][A-Za-z\\s.]{1,35}?)\\s+(?:has\\s+)?(?:paid|sent)\\s+(?:you|₹|rs\\.?|inr)""",
-        RegexOption.IGNORE_CASE
-    )
     private val utrRegex = Regex(
         """\\b(?:utr|ref(?:\\s*no)?|refno|txn(?:\\s*id)?|upi\\s*ref|upi/cr)[:.\\s#/-]*([A-Za-z0-9]{8,24})\\b""",
         RegexOption.IGNORE_CASE
     )
+    private val STOP_SENDER_WORDS = setOf(
+        "upi", "vpa", "you", "your", "customer", "merchant", "bank", "payment", "payments",
+        "money", "credit", "credited", "debit", "debited", "alert", "info", "account",
+        "acct", "a/c", "wallet", "rs", "inr", "rupees", "rupee", "utr", "ref", "refno",
+        "txn", "txnid", "trf", "transfer", "imps", "neft", "rtgs", "p2a", "p2m", "cr",
+        "dr", "na", "null", "none", "phonepe", "phonepe business", "google pay",
+        "google pay for business", "gpay", "paytm", "paytm business", "paytm for business",
+        "bhim", "bhim upi", "bharatpe", "amazon", "amazon pay", "cred", "whatsapp",
+        "whatsapp pay", "navi", "super.money", "sbi", "hdfc", "hdfc bank", "icici",
+        "icici bank", "axis", "axis bank", "kotak", "bank sms", "sms", "unknown",
+        "date", "upi user", "dear", "dear customer", "dear upi user", "money received",
+        "payment received", "credit alert", "transaction", "received", "sent", "paid"
+    )
+    private val labeledSenderRegex = Regex(
+        """\\b(?:sender|payer|paid\\s*by|sent\\s*by|received\\s*from|credited\\s*from|trf\\s*from|transfer\\s*from)\\b\\s*[:=\\-]?\\s*(?:vpa\\s+|upi\\s+)?([A-Za-z\\u0900-\\u0DFF][A-Za-z0-9\\u0900-\\u0DFF\\s.'&-]{1,42}?)(?=\\s+(?:via|on|using|utr|ref|refno|txn|upi|for|to|at|in|has|paid|sent|is|date)\\b|[.,!|():;\\n\\r@#/-]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val paidYouSenderRegex = Regex(
+        """(?:^|[|\\n\\r\\-–]\\s*)([A-Za-z\\u0900-\\u0DFF][A-Za-z\\u0900-\\u0DFF\\s.']{1,36}?)\\s+(?:has\\s+)?(?:paid|sent)(?:\\s+you)?\\s+(?:₹|rs\\.?|inr\\.?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val fromBySenderRegex = Regex(
+        """\\b(?:from|by)\\s*[:=\\-]?\\s*(?:vpa\\s+|upi\\s+)?([A-Za-z\\u0900-\\u0DFF][A-Za-z\\u0900-\\u0DFF\\s.'&-]{1,40}?)(?=\\s+(?:via|on|using|utr|ref|refno|txn|upi|for|to|at|in|has|paid|sent|is|date)\\b|[.,!|():;\\n\\r@#/-]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val parenSenderRegex = Regex(
+        """\\b(?:from|by|vpa)\\s+[^\\n()]{2,45}?\\(([A-Za-z][A-Za-z\\s.'-]{1,35})\\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val slashChainRegex = Regex(
+        """(?:UPI|IMPS|NEFT)/(?:[^/\\r\\n|,;]+/){1,4}[^/\\r\\n|,;]+""",
+        RegexOption.IGNORE_CASE
+    )
+    private val hindiAfterPostposRegex = Regex(
+        """(?:पर|द्वारा|में)\\s+([^\\d₹,;:|()\\n\\r]{2,35}?)\\s+से(?=\\s|$|[.,!])"""
+    )
+    private val hindiDirectRegex = Regex(
+        """^((?:[\\u0900-\\u097FA-Za-z]+\\s+){0,2}[\\u0900-\\u097FA-Za-z]+)\\s+से(?=\\s|$|[.,!])"""
+    )
+
+    private fun formatSenderDisplayName(raw: String): String {
+        val collapsed = raw.trim().replace(Regex("""\\s+"""), " ")
+        if (collapsed.isEmpty()) return ""
+        val allUpper = Regex("""^[A-Z0-9\\s.'&-]+$""").matches(collapsed) && Regex("""[A-Z]""").containsMatchIn(collapsed)
+        val allLower = Regex("""^[a-z\\s.'&-]+$""").matches(collapsed) && Regex("""[a-z]""").containsMatchIn(collapsed)
+        if (allUpper || allLower) {
+            return collapsed.lowercase(Locale.ROOT)
+                .split(" ")
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { w -> w[0].uppercaseChar() + w.substring(1) }
+        }
+        return collapsed
+    }
+
+    private fun cleanSenderCandidate(raw: String): String? {
+        var s = raw.trim().trim(' ', '.', ',', ':', ';', '|', '-', '_', '/', '(', ')', '[', ']')
+        val prefixRe = Regex(
+            """^(?:vpa|upi(?:\\s+id)?|qr|a/?c|acct?|account|transfer|trf|by|from)\\b[:.\\s/-]*""",
+            RegexOption.IGNORE_CASE
+        )
+        for (i in 0 until 3) {
+            val next = prefixRe.replaceFirst(s, "").trim()
+            if (next == s) break
+            s = next
+        }
+        s = s.replace(Regex("""\\s+"""), " ").trim()
+        if (s.length < 2 || s.length > 42) return null
+        if (!Regex("""[A-Za-z\\u0900-\\u0DFF]""").containsMatchIn(s)) return null
+        if (Regex("""^(?:₹|rs\\.?|inr\\.?|\\d)""", RegexOption.IGNORE_CASE).containsMatchIn(s)) return null
+        if (s.contains("@")) return null
+        if (STOP_SENDER_WORDS.contains(s.lowercase(Locale.ROOT))) return null
+        return formatSenderDisplayName(s)
+    }
+
+    private fun humanizeVpaHandle(vpa: String): String? {
+        val clean = vpa.trim()
+        val atIdx = clean.indexOf('@')
+        if (atIdx <= 0) return null
+        val local = clean.substring(0, atIdx)
+        if (Regex("""^\\d{10,12}$""").matches(local)) {
+            return local.takeLast(10)
+        }
+        if (Regex("""^(?:paytmqr|bharatpe|yespay|q\\d+|bp\\.?\\d+)""", RegexOption.IGNORE_CASE).containsMatchIn(local)) {
+            return null
+        }
+        val spaced = local
+            .replace(Regex("""[._-]+"""), " ")
+            .replace(Regex("""([A-Za-z])\\d+$"""), "$1")
+            .trim()
+        return cleanSenderCandidate(spaced)
+    }
+
+    private fun extractPayerName(title: String, body: String, rawText: String, vpa: String): String {
+        val sources = listOf(body, rawText).filter { it.isNotBlank() }
+        val strippedRaw = Regex(
+            """^(?:phonepe business|phonepe|google pay for business|google pay|gpay|paytm for business|paytm business|paytm|bhim|bharatpe|amazon pay|cred|whatsapp pay|upi)\\s*[-:|–]\\s*""",
+            RegexOption.IGNORE_CASE
+        ).replaceFirst(rawText, "")
+        val vpaTailRe = Regex("""^[._-]?[a-zA-Z0-9._-]*@""")
+
+        for (src in listOf(body, strippedRaw, rawText)) {
+            if (src.isBlank()) continue
+            for (m in labeledSenderRegex.findAll(src)) {
+                val after = src.substring(m.range.last + 1)
+                if (vpaTailRe.containsMatchIn(after)) continue
+                val cleaned = cleanSenderCandidate(m.groupValues.getOrNull(1).orEmpty())
+                if (cleaned != null) return cleaned
+            }
+        }
+
+        for (src in listOf(strippedRaw, body, title)) {
+            if (src.isBlank()) continue
+            for (m in paidYouSenderRegex.findAll(src)) {
+                val cleaned = cleanSenderCandidate(m.groupValues.getOrNull(1).orEmpty())
+                if (cleaned != null) return cleaned
+            }
+        }
+
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (
+            cleanTitle.isNotEmpty() &&
+            cleanBody.isNotEmpty() &&
+            !Regex("""[₹\\d@-]|\\b(?:received|credited|alert|payment|transaction|money|bank|sms|upi)\\b""", RegexOption.IGNORE_CASE).containsMatchIn(cleanTitle) &&
+            !Regex("""^[A-Z0-9]{4,}$""").matches(cleanTitle) &&
+            Regex("""^(?:paid|sent|received|money|payment|₹|rs\\.?|inr\\.?)""", RegexOption.IGNORE_CASE).containsMatchIn(cleanBody)
+        ) {
+            val titleCandidate = cleanSenderCandidate(cleanTitle)
+            if (titleCandidate != null && titleCandidate.split(" ").size <= 4) {
+                return titleCandidate
+            }
+        }
+
+        for (src in sources) {
+            for (m in fromBySenderRegex.findAll(src)) {
+                val after = src.substring(m.range.last + 1)
+                if (vpaTailRe.containsMatchIn(after)) continue
+                val cleaned = cleanSenderCandidate(m.groupValues.getOrNull(1).orEmpty())
+                if (cleaned != null) return cleaned
+            }
+        }
+
+        parenSenderRegex.find(rawText)?.groupValues?.getOrNull(1)?.let {
+            val cleaned = cleanSenderCandidate(it)
+            if (cleaned != null) return cleaned
+        }
+
+        for (chainMatch in slashChainRegex.findAll(rawText)) {
+            for (part in chainMatch.value.split("/")) {
+                if (Regex("""^\\d+$""").matches(part.trim())) continue
+                val cleaned = cleanSenderCandidate(part)
+                if (cleaned != null) return cleaned
+            }
+        }
+
+        for (src in sources) {
+            val rawHindi = hindiAfterPostposRegex.find(src)?.groupValues?.getOrNull(1)
+                ?: hindiDirectRegex.find(src)?.groupValues?.getOrNull(1)
+            if (!rawHindi.isNullOrBlank()) {
+                val cleaned = cleanSenderCandidate(rawHindi)
+                if (cleaned != null) return cleaned
+            }
+        }
+
+        if (vpa.isNotBlank()) {
+            humanizeVpaHandle(vpa)?.let { return it }
+        }
+
+        return "Customer"
+    }
 
     fun inferAppName(packageName: String, text: String): String {
         return when (packageName) {
@@ -282,10 +444,7 @@ object UpiTextParser {
 
         val amount = (parsed * 100.0).roundToInt() / 100.0
         val vpa = vpaRegex.find(rawText)?.groupValues?.getOrNull(1) ?: ""
-        val payerName = fromRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
-            ?: paidYouRegex.find(title.trim())?.groupValues?.getOrNull(1)?.trim()
-            ?: paidYouRegex.find(rawText)?.groupValues?.getOrNull(1)?.trim()
-            ?: if (vpa.isNotEmpty()) vpa.substringBefore("@") else "Customer"
+        val payerName = extractPayerName(title, body, rawText, vpa)
         val extractedUtr = utrRegex.find(rawText)?.groupValues?.getOrNull(1)
         val hasExplicitUtr = !extractedUtr.isNullOrBlank()
         val utr = extractedUtr ?: ("NTF" + System.currentTimeMillis().toString().takeLast(10))
@@ -1122,6 +1281,21 @@ object SoundboxAudioPlayer {
 
         try {
             engine.language = targetLocale
+            val ctx = appContext
+            val preferredVoiceName = if (ctx != null) UpiNotificationModule.getVoiceName(ctx) else null
+            if (!preferredVoiceName.isNullOrBlank()) {
+                val matched = try {
+                    engine.voices?.firstOrNull { voice ->
+                        voice.name == preferredVoiceName &&
+                            voice.locale?.language.equals(targetLocale.language, ignoreCase = true)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (matched != null) {
+                    engine.voice = matched
+                }
+            }
             engine.setSpeechRate(task.rate)
             engine.setPitch(task.pitch)
         } catch (_: Exception) {}
@@ -1186,6 +1360,21 @@ object SoundboxAudioPlayer {
         val (targetLocale, spokenText) = resolveSpeechLocaleAndText(engine, task)
         try {
             engine.language = targetLocale
+            val ctx = appContext
+            val preferredVoiceName = if (ctx != null) UpiNotificationModule.getVoiceName(ctx) else null
+            if (!preferredVoiceName.isNullOrBlank()) {
+                val matched = try {
+                    engine.voices?.firstOrNull { voice ->
+                        voice.name == preferredVoiceName &&
+                            voice.locale?.language.equals(targetLocale.language, ignoreCase = true)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (matched != null) {
+                    engine.voice = matched
+                }
+            }
             engine.setSpeechRate(task.rate)
             engine.setPitch(task.pitch)
         } catch (_: Exception) {}
@@ -1948,7 +2137,7 @@ class SoundboxForegroundService : Service() {
         }
 
         return builder
-            .setContentTitle("\$businessName • Soundbox Active")
+            .setContentTitle("\$businessName • BOL PAISA Active")
             .setContentText(statusLine)
             .setSmallIcon(smallIconRes)
             .setContentIntent(contentIntent)
@@ -2818,6 +3007,13 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setVoiceName(voiceName: String, promise: Promise) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_VOICE_NAME, voiceName).apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
     fun setAudioPrefs(
         rate: Double,
         pitch: Double,
@@ -3070,6 +3266,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_DEVICE_NAME = "device_name"
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_SPEECH_RATE = "speech_rate"
+        const val KEY_VOICE_NAME = "voice_name"
         const val KEY_SPEECH_PITCH = "speech_pitch"
         const val KEY_PLAY_CHIME = "play_chime"
         const val KEY_ANNOUNCE_APP_NAME = "announce_app_name"
@@ -3172,6 +3369,11 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         fun getSavedLanguage(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getString(KEY_VOICE_LANG, "hi-IN") ?: "hi-IN"
+        }
+
+        fun getVoiceName(context: Context): String? {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_VOICE_NAME, null)?.takeIf { it.isNotBlank() }
         }
 
         fun emitNotification(
@@ -3293,7 +3495,7 @@ const NOTIFICATION_ICON_XML = `<vector xmlns:android="http://schemas.android.com
 `;
 
 module.exports = function withUpiNotificationListener(config) {
-  const androidPackage = config.android?.package || 'com.soundboxpay.app';
+  const androidPackage = config.android?.package || 'com.bolpaisa.app';
 
   // 1. Add Services, Receivers, TTS query & permissions to AndroidManifest.xml
   config = withAndroidManifest(config, (mod) => {
@@ -3360,7 +3562,7 @@ module.exports = function withUpiNotificationListener(config) {
         app.service.push({
           $: {
             'android:name': listenerServiceName,
-            'android:label': 'Soundbox UPI Listener',
+            'android:label': 'BOL PAISA UPI Listener',
             'android:permission': 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
             'android:exported': 'true',
           },

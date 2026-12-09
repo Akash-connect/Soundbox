@@ -7,6 +7,131 @@ export interface VoiceLanguageOption {
   samplePreview: string;
 }
 
+export interface VoiceModelPreset {
+  id: string;
+  name: string;
+  badge: string;
+  tagline: string;
+  rate: number;
+  pitch: number;
+}
+
+export interface DeviceVoiceOption {
+  identifier: string;
+  displayName: string;
+  subtitle: string;
+  language: string;
+  isOffline: boolean;
+}
+
+export const VOICE_MODELS: VoiceModelPreset[] = [
+  {
+    id: 'classic',
+    name: 'Classic Soundbox',
+    badge: 'Balanced',
+    tagline: 'Crisp default shop counter voice',
+    rate: 0.96,
+    pitch: 1.0,
+  },
+  {
+    id: 'warm_female',
+    name: 'Soft Bright',
+    badge: 'Warm',
+    tagline: 'Higher-pitch clear & polite delivery',
+    rate: 0.98,
+    pitch: 1.15,
+  },
+  {
+    id: 'deep_male',
+    name: 'Studio Deep',
+    badge: 'Deep',
+    tagline: 'Lower authoritative counter voice',
+    rate: 0.94,
+    pitch: 0.84,
+  },
+  {
+    id: 'rush_fast',
+    name: 'Express Counter',
+    badge: 'Fast',
+    tagline: 'Brisk quick announcement for rush hours',
+    rate: 1.16,
+    pitch: 1.04,
+  },
+  {
+    id: 'market_loud',
+    name: 'Market Clarity',
+    badge: 'Slow',
+    tagline: 'Slower clear pacing for busy shops',
+    rate: 0.82,
+    pitch: 1.08,
+  },
+];
+
+export function filterAndFormatDeviceVoices(
+  voices: Array<{
+    identifier: string;
+    name?: string;
+    language: string;
+    quality?: string;
+  }>,
+  selectedLanguage: VoiceLanguageCode
+): DeviceVoiceOption[] {
+  const [baseLang, region = ''] = selectedLanguage.toLowerCase().split('-');
+  const matching = voices.filter((v) => {
+    const vLang = (v.language || '').toLowerCase();
+    return vLang === selectedLanguage.toLowerCase() || vLang.startsWith(`${baseLang}-`) || vLang === baseLang;
+  });
+
+  // Prioritize exact locale match (e.g., en-IN / hi-IN) then offline/local voices
+  const sorted = [...matching].sort((a, b) => {
+    const aExact = a.language.toLowerCase() === `${baseLang}-${region}` ? 1 : 0;
+    const bExact = b.language.toLowerCase() === `${baseLang}-${region}` ? 1 : 0;
+    if (aExact !== bExact) return bExact - aExact;
+
+    const aLocal = a.identifier.toLowerCase().includes('local') ? 1 : 0;
+    const bLocal = b.identifier.toLowerCase().includes('local') ? 1 : 0;
+    return bLocal - aLocal;
+  });
+
+  const FRIENDLY_VOICE_NAMES = [
+    'Aarav',
+    'Diya',
+    'Kabir',
+    'Meera',
+    'Rohan',
+    'Ananya',
+    'Vikram',
+    'Priya',
+  ];
+
+  return sorted.slice(0, 8).map((v, idx) => {
+    const idLower = v.identifier.toLowerCase();
+    const isNetwork = idLower.includes('network');
+    const isOffline = !isNetwork;
+    const rawName = (v.name || '').trim();
+    const looksCryptic =
+      !rawName ||
+      rawName.includes('-x-') ||
+      rawName === v.identifier ||
+      rawName.length > 26;
+
+    const displayName = looksCryptic
+      ? FRIENDLY_VOICE_NAMES[idx % FRIENDLY_VOICE_NAMES.length]
+      : rawName;
+
+    const qualityLabel = v.quality === 'Enhanced' ? 'HD' : 'Standard';
+    const modeLabel = isOffline ? 'Offline Free' : 'Network Voice';
+
+    return {
+      identifier: v.identifier,
+      displayName,
+      subtitle: `${modeLabel} • ${qualityLabel}`,
+      language: v.language,
+      isOffline,
+    };
+  });
+}
+
 export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
   {
     code: 'en-IN',

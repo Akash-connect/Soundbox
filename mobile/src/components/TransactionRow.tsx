@@ -9,6 +9,7 @@ import {
   getAppBrand,
   tabularNumsStyle,
 } from '../constants/theme';
+import { resolveSenderDisplayName } from '../utils/upiParser';
 
 interface TransactionRowProps {
   transaction: PaymentTransaction;
@@ -38,14 +39,13 @@ export function TransactionRow({
 }: TransactionRowProps) {
   const { theme } = useSoundbox();
   const brand = getAppBrand(transaction.appName);
+  const senderName = resolveSenderDisplayName(transaction);
 
   return (
     <Pressable
       onPress={() => (onPress ? onPress(transaction) : onReplay(transaction))}
       accessibilityRole="button"
-      accessibilityLabel={`Payment of ${formatINR(transaction.amount)} from ${
-        transaction.payerName || 'Customer'
-      } via ${transaction.appName}`}
+      accessibilityLabel={`Payment of ${formatINR(transaction.amount)} from ${senderName} via ${transaction.appName}`}
       style={({ pressed }) => [
         styles.row,
         showDivider && {
@@ -64,7 +64,7 @@ export function TransactionRow({
       <View style={styles.info}>
         <View style={styles.topLine}>
           <Text style={[styles.payer, { color: theme.text }]} numberOfLines={1}>
-            {transaction.payerName || 'Customer'}
+            {senderName}
           </Text>
           <Text style={[styles.amount, tabularNumsStyle, { color: theme.success }]}>
             +{formatINR(transaction.amount)}
@@ -73,8 +73,7 @@ export function TransactionRow({
 
         <View style={styles.bottomLine}>
           <Text style={[styles.meta, { color: theme.textMuted }]} numberOfLines={1}>
-            {transaction.appName} • {formatTime(transaction.createdAt)} •{' '}
-            {transaction.utr.slice(-6)}
+            {transaction.appName} • {formatTime(transaction.createdAt)}
           </Text>
 
           <Pressable

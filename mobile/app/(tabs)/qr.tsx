@@ -13,7 +13,6 @@ import {
 import QRCode from 'react-native-qrcode-svg';
 import ViewShot, { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
-import * as Clipboard from 'expo-clipboard';
 import * as Brightness from 'expo-brightness';
 import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -26,6 +25,7 @@ import {
 } from '@/src/constants/theme';
 import {
   buildUpiQrUri,
+  resolveSenderDisplayName,
 } from '@/src/utils/upiParser';
 import { QrPinRequiredError } from '@/src/services/soundboxApi';
 import { QrScannerModal } from '@/src/components/QrScannerModal';
@@ -37,32 +37,30 @@ export default function QrStandeeScreen() {
     merchant,
     settings,
     summary,
-    connectedDevices,
-    socketState,
     latestArrival,
     saveMerchantProfile,
+    savedQrs,
+    switchActiveQr,
+    removeSavedQr,
     signInWithQr,
     showToast,
   } = useSoundbox();
   const isCashier = settings.deviceRole === 'cashier';
   const standeeRef = useRef<React.ComponentRef<typeof ViewShot> | null>(null);
   const prevBrightnessRef = useRef<number | null>(null);
-  const resumeEditAfterScanRef = useRef(false);
 
   const [fixedAmount, setFixedAmount] = useState('');
   const [showAmountModal, setShowAmountModal] = useState(false);
-  const [showEditModal, setShowEditModal] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [showFullscreen, setShowFullscreen] = useState(false);
 
-  const [draftName, setDraftName] = useState(merchant.businessName);
-  const [draftVpa, setDraftVpa] = useState(merchant.vpa);
-  const [draftMc, setDraftMc] = useState(merchant.merchantCode || '');
-  const [draftRawQrUri, setDraftRawQrUri] = useState<string | undefined>(merchant.rawQrUri);
-  const [draftLast4, setDraftLast4] = useState(merchant.linkedAccountLast4 || '');
-  const [draftAllowedPackages, setDraftAllowedPackages] = useState<string[] | undefined>(
-    merchant.qrAllowedPackages
-  );
+  // PIN unlock state shown only if scanned QR is protected by an Owner PIN
+  const [pendingQrPayload, setPendingQrPayload] = useState<{
+    businessName: string;
+    vpa: string;
+    merchantCode?: string;
+    rawQrUri?: string;
+  } | null>(null);
   const [draftOwnerPin, setDraftOwnerPin] = useState('');
   const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
 
@@ -106,17 +104,10 @@ export default function QrStandeeScreen() {
     }
   };
 
-  const handleCopy = async () => {
-    if (!merchant.vpa) return;
-    await Clipboard.setStringAsync(merchant.vpa);
-    void Haptics.selectionAsync().catch(() => {});
-    showToast(`Copied UPI ID: ${merchant.vpa}`, 'success');
-  };
-
   const handleSharePoster = async () => {
     if (Platform.OS === 'web' || !standeeRef.current) {
       await Share.share({
-        message: `Pay ${merchant.businessName} via UPI: ${merchant.vpa}\n${qrValue}`,
+        message: qrValue || 'Scan & Pay via UPI',
       });
       return;
     }
@@ -130,53 +121,43 @@ export default function QrStandeeScreen() {
       if (canShare) {
         await Sharing.shareAsync(uri, {
           mimeType: 'image/png',
-          dialogTitle: `${merchant.businessName} Universal UPI Standee`,
+          dialogTitle: 'Universal UPI QR',
         });
       } else {
-        await Share.share({ message: `Pay ${merchant.businessName}: ${merchant.vpa}` });
+        await Share.share({ message: qrValue || 'Scan & Pay via UPI' });
       }
     } catch {
-      await Share.share({ message: `Pay ${merchant.businessName}: ${merchant.vpa}` });
+      await Share.share({ message: qrValue || 'Scan & Pay via UPI' });
     }
   };
 
-  const handleSaveProfile = async () => {
-    const cleanVpa = draftVpa.trim();
-    if (!cleanVpa.includes('@')) {
-      showToast('Enter a valid UPI ID (name@bank)', 'error');
-      return;
-    }
-    const cleanName = draftName.trim() || cleanVpa.split('@')[0] || 'Merchant';
+  const handleUnlockPinQr = async () => {
+    if (!pendingQrPayload) return;
     const cleanPin = draftOwnerPin.trim();
-    if (cleanPin.length > 0 && cleanPin.length < 4) {
+    if (cleanPin.length < 4) {
       showToast('Owner PIN must be at least 4 digits', 'error');
       return;
     }
     try {
-      setPinRequiredMsg(null);
       await saveMerchantProfile({
-        businessName: cleanName,
-        vpa: cleanVpa,
-        merchantCode: draftMc.trim(),
-        rawQrUri: draftRawQrUri,
-        linkedAccountLast4: draftLast4.replace(/\D/g, '').slice(-4),
-        qrAllowedPackages: draftAllowedPackages,
-        ownerPin: cleanPin || undefined,
+        businessName: pendingQrPayload.businessName,
+        vpa: pendingQrPayload.vpa,
+        merchantCode: pendingQrPayload.merchantCode || '',
+        rawQrUri: pendingQrPayload.rawQrUri,
+        ownerPin: cleanPin,
       });
+      setPendingQrPayload(null);
+      setPinRequiredMsg(null);
       setDraftOwnerPin('');
-      setShowEditModal(false);
-      showToast(`QR saved & active: ${cleanVpa}`, 'success');
+      showToast('Shop QR updated', 'success');
     } catch (err) {
       if (err instanceof QrPinRequiredError) {
-        setPinRequiredMsg(
-          err.businessName
-            ? `"${cleanVpa}" (${err.businessName}) is locked by an Owner PIN. Enter the PIN below to sync live payments.`
-            : err.message
-        );
-        showToast('Enter Owner PIN to link this QR', 'info');
+        setPinRequiredMsg(err.message);
+        showToast('Incorrect Owner PIN', 'error');
       } else {
-        setShowEditModal(false);
-        showToast('Saved QR locally', 'info');
+        setPendingQrPayload(null);
+        setPinRequiredMsg(null);
+        showToast('Could not verify PIN', 'error');
       }
     }
   };
@@ -186,28 +167,57 @@ export default function QrStandeeScreen() {
       style={[styles.container, { backgroundColor: theme.background }]}
       contentContainerStyle={styles.content}
     >
-      {/* Direct Scan & Edit Row (Owner/Admin only) */}
-      {isCashier ? (
-        <View style={styles.topActionsRow}>
-          <View style={[styles.modePill, { backgroundColor: theme.primaryLight }]}>
-            <MaterialCommunityIcons
-              name="shield-account-outline"
-              size={15}
-              color={theme.primaryAccent}
-            />
-            <Text style={[styles.modePillText, { color: theme.primaryAccent }]}>
-              Cashier Mode • Read-Only Shop QR
-            </Text>
-          </View>
+      {/* Top Status & Action Strip */}
+      <View style={styles.topActionsRow}>
+        <View
+          style={[
+            styles.statusPill,
+            {
+              backgroundColor: settings.isSoundboxActive
+                ? 'rgba(14, 159, 110, 0.12)'
+                : theme.surfaceAlt,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.statusDot,
+              {
+                backgroundColor: settings.isSoundboxActive
+                  ? theme.success
+                  : theme.textMuted,
+              },
+            ]}
+          />
+          <Text
+            style={[
+              styles.statusPillText,
+              {
+                color: settings.isSoundboxActive
+                  ? theme.success
+                  : theme.textSecondary,
+              },
+            ]}
+          >
+            {isCashier
+              ? 'Read-Only QR'
+              : settings.isSoundboxActive
+                ? 'Soundbox Active'
+                : 'Soundbox Muted'}
+          </Text>
         </View>
-      ) : (
-        <View style={styles.topActionsRow}>
+
+        {!isCashier ? (
           <Pressable
             onPress={() => {
-              resumeEditAfterScanRef.current = false;
+              void Haptics.selectionAsync().catch(() => {});
               setShowScanner(true);
             }}
-            style={[styles.modePill, { backgroundColor: theme.primaryLight }]}
+            style={({ pressed }) => [
+              styles.modePill,
+              { backgroundColor: theme.primaryLight },
+              pressed && { opacity: 0.8 },
+            ]}
           >
             <MaterialCommunityIcons
               name="qrcode-scan"
@@ -218,32 +228,8 @@ export default function QrStandeeScreen() {
               Scan New QR
             </Text>
           </Pressable>
-
-          <Pressable
-            onPress={() => {
-              setDraftName(merchant.businessName || '');
-              setDraftVpa(merchant.vpa || '');
-              setDraftMc(merchant.merchantCode || '');
-              setDraftRawQrUri(merchant.rawQrUri);
-              setDraftLast4(merchant.linkedAccountLast4 || '');
-              setDraftAllowedPackages(merchant.qrAllowedPackages);
-              setDraftOwnerPin('');
-              setPinRequiredMsg(null);
-              setShowEditModal(true);
-            }}
-            style={[styles.editPill, { backgroundColor: theme.surface }]}
-          >
-            <MaterialCommunityIcons
-              name="pencil-outline"
-              size={14}
-              color={theme.textSecondary}
-            />
-            <Text style={[styles.editPillText, { color: theme.textSecondary }]}>
-              Edit Name
-            </Text>
-          </Pressable>
-        </View>
-      )}
+        ) : null}
+      </View>
 
       {!isSignedIn || !qrValue ? (
         <View
@@ -254,18 +240,18 @@ export default function QrStandeeScreen() {
           ]}
         >
           <MaterialCommunityIcons name="qrcode-plus" size={56} color={theme.primaryAccent} />
-          <Text style={[styles.isolationTitle, { color: theme.text, marginTop: 14, fontSize: 17 }]}>
+          <Text style={[styles.emptyTitle, { color: theme.text }]}>
             No Shop QR Added Yet
           </Text>
-          <Text style={[styles.isolationSub, { color: theme.textMuted, textAlign: 'center', marginTop: 6 }]}>
+          <Text style={[styles.emptySub, { color: theme.textMuted }]}>
             Scan your existing PhonePe, GPay, Paytm, BharatPe or Bank QR sticker.
           </Text>
           <Pressable
-            onPress={() => {
-              resumeEditAfterScanRef.current = false;
-              setShowScanner(true);
-            }}
-            style={[styles.primaryBtn, { backgroundColor: theme.primary, marginTop: 18, paddingHorizontal: 22 }]}
+            onPress={() => setShowScanner(true)}
+            style={[
+              styles.primaryBtn,
+              { backgroundColor: theme.primary, marginTop: 18, paddingHorizontal: 22, flex: undefined },
+            ]}
           >
             <MaterialCommunityIcons name="qrcode-scan" size={18} color="#FFF" />
             <Text style={styles.primaryBtnText}>Scan Shop QR</Text>
@@ -273,154 +259,279 @@ export default function QrStandeeScreen() {
         </View>
       ) : (
         <>
-      {/* Printable Universal Counter Standee */}
-      <ViewShot ref={standeeRef} options={{ format: 'png', quality: 1 }}>
-        <View
-          style={[
-            styles.standeeCard,
-            cardShadowStyle,
-            { backgroundColor: theme.surface },
-          ]}
-        >
-          <View
-            style={[styles.standeeHeader, { backgroundColor: theme.primary }]}
-          >
-            <Text style={styles.standeeKicker}>
-              UNIVERSAL UPI • ACCEPTED HERE
-            </Text>
-            <Text style={styles.standeeShop}>
-              {merchant.businessName || (merchant.vpa ? merchant.vpa.split('@')[0] : 'Merchant')}
-            </Text>
-            {parsedAmount > 0 ? (
-              <View style={styles.amountBadge}>
-                <Text style={styles.amountBadgeText}>
-                  Requesting ₹{parsedAmount.toFixed(2)}
+          {/* Admin Multi-QR Switcher */}
+          {!isCashier && savedQrs.length > 0 ? (
+            <View style={styles.multiQrWrap}>
+              <View style={styles.multiQrHeader}>
+                <Text style={[styles.multiQrTitle, { color: theme.textSecondary }]}>
+                  Saved QRs ({savedQrs.length})
                 </Text>
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setShowScanner(true);
+                  }}
+                  style={[styles.addQrMiniBtn, { backgroundColor: theme.primaryLight }]}
+                >
+                  <MaterialCommunityIcons
+                    name="plus"
+                    size={14}
+                    color={theme.primaryAccent}
+                  />
+                  <Text style={[styles.addQrMiniText, { color: theme.primaryAccent }]}>
+                    Add QR
+                  </Text>
+                </Pressable>
               </View>
-            ) : null}
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.savedQrRow}
+              >
+                {savedQrs.map((item) => {
+                  const isActive =
+                    item.vpa.trim().toLowerCase() ===
+                    (merchant.vpa || '').trim().toLowerCase();
+                  return (
+                    <View
+                      key={item.id}
+                      style={[
+                        styles.savedQrChip,
+                        {
+                          backgroundColor: isActive ? theme.primary : theme.surface,
+                          borderColor: isActive ? theme.primary : theme.hairline,
+                        },
+                      ]}
+                    >
+                      <Pressable
+                        onPress={() => {
+                          if (isActive) return;
+                          void Haptics.selectionAsync().catch(() => {});
+                          void switchActiveQr(item.id)
+                            .then(() => showToast(`Switched QR to ${item.vpa}`, 'success'))
+                            .catch((err: any) =>
+                              showToast(err?.message || 'Could not switch QR', 'error')
+                            );
+                        }}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}
+                      >
+                        <MaterialCommunityIcons
+                          name="qrcode"
+                          size={14}
+                          color={isActive ? '#FFFFFF' : theme.primaryAccent}
+                        />
+                        <Text
+                          style={[
+                            styles.savedQrChipText,
+                            { color: isActive ? '#FFFFFF' : theme.text },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.vpa}
+                        </Text>
+                      </Pressable>
+                      {!isActive ? (
+                        <Pressable
+                          onPress={() => {
+                            void Haptics.selectionAsync().catch(() => {});
+                            void removeSavedQr(item.id);
+                          }}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${item.vpa}`}
+                        >
+                          <MaterialCommunityIcons
+                            name="close-circle"
+                            size={14}
+                            color={theme.textMuted}
+                          />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          ) : null}
+
+          {/* Pure Universal UPI QR Card (QR only — no personal/user details shown) */}
+          <ViewShot ref={standeeRef} options={{ format: 'png', quality: 1 }}>
+            <View
+              style={[
+                styles.standeeCard,
+                cardShadowStyle,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.hairline,
+                  borderWidth: StyleSheet.hairlineWidth,
+                },
+              ]}
+            >
+              <View
+                style={[styles.standeeHeader, { backgroundColor: theme.primary }]}
+              >
+                <Text style={styles.standeeKicker}>UNIVERSAL UPI QR</Text>
+                <Text style={styles.standeeShop}>Scan &amp; Pay</Text>
+                {parsedAmount > 0 ? (
+                  <View style={styles.amountBadge}>
+                    <Text style={[styles.amountBadgeText, tabularNumsStyle]}>
+                      Requesting {formatINR(parsedAmount)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <View style={styles.qrFrame}>
+                <QRCode
+                  value={qrValue}
+                  size={232}
+                  color="#101820"
+                  backgroundColor="#FFFFFF"
+                />
+              </View>
+
+              <View style={styles.appsStrip}>
+                {['PhonePe', 'GPay', 'Paytm', 'BHIM', 'Any UPI'].map((app) => (
+                  <View
+                    key={app}
+                    style={[
+                      styles.appMicroBadge,
+                      { backgroundColor: theme.surfaceAlt },
+                    ]}
+                  >
+                    <Text style={[styles.appMicroText, { color: theme.textSecondary }]}>
+                      {app}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          </ViewShot>
+
+          {/* Primary Action Buttons */}
+          <View style={styles.actionRow}>
+            <Pressable
+              onPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                void openDeskKioskMode();
+              }}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                { backgroundColor: theme.primary },
+                pressed && { opacity: 0.9 },
+              ]}
+            >
+              <MaterialCommunityIcons name="monitor-dashboard" size={18} color="#FFF" />
+              <Text style={styles.primaryBtnText}>Desk Mode</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                void handleSharePoster();
+              }}
+              style={({ pressed }) => [
+                styles.secondaryBtn,
+                { backgroundColor: theme.primaryLight },
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="share-variant"
+                size={18}
+                color={theme.primaryAccent}
+              />
+              <Text style={[styles.secondaryBtnText, { color: theme.primaryAccent }]}>
+                Share QR
+              </Text>
+            </Pressable>
           </View>
 
-          <View style={styles.qrFrame}>
-            <QRCode
-              value={qrValue}
-              size={220}
-              color="#101820"
-              backgroundColor="#FFFFFF"
-            />
-          </View>
-
-          <Pressable
-            onPress={handleCopy}
-            accessibilityRole="button"
-            accessibilityLabel="Copy UPI ID"
+          {/* Quick Fixed-Amount Request Card */}
+          <View
             style={[
-              styles.vpaCopyRow,
-              { backgroundColor: theme.primaryLight },
+              styles.amountCard,
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.hairline,
+              },
             ]}
           >
-            <Text
-              style={[styles.vpaValue, { color: theme.primaryAccent }]}
-              numberOfLines={1}
-            >
-              {merchant.vpa}
-            </Text>
-            <MaterialCommunityIcons
-              name="content-copy"
-              size={15}
-              color={theme.primaryAccent}
-            />
-          </Pressable>
+            <View style={styles.amountCardTop}>
+              <Text style={[styles.amountCardTitle, { color: theme.text }]}>
+                {parsedAmount > 0
+                  ? `Fixed Request: ${formatINR(parsedAmount)}`
+                  : 'Request Specific Amount'}
+              </Text>
+              {parsedAmount > 0 ? (
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFixedAmount('');
+                  }}
+                  style={[styles.clearChip, { backgroundColor: theme.dangerLight }]}
+                >
+                  <Text style={[styles.clearChipText, { color: theme.danger }]}>
+                    Clear
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
 
-          <Text style={[styles.universalCaption, { color: theme.textMuted }]}>
-            Pay with PhonePe, GPay, Paytm, BHIM, Amazon Pay, CRED or any Bank UPI app
-          </Text>
-        </View>
-      </ViewShot>
-
-      {/* Minimal Bottom Action Pills */}
-      <View style={styles.actionRow}>
-        <Pressable
-          onPress={openDeskKioskMode}
-          style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
-        >
-          <MaterialCommunityIcons name="monitor-dashboard" size={18} color="#FFF" />
-          <Text style={styles.primaryBtnText}>Desk Mode</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={handleSharePoster}
-          style={[styles.secondaryBtn, { backgroundColor: theme.primaryLight }]}
-        >
-          <MaterialCommunityIcons
-            name="share-variant"
-            size={18}
-            color={theme.primaryAccent}
-          />
-          <Text style={[styles.secondaryBtnText, { color: theme.primaryAccent }]}>
-            Share Standee
-          </Text>
-        </Pressable>
-      </View>
-
-      <Pressable
-        onPress={() => setShowAmountModal(true)}
-        style={styles.ghostBtn}
-      >
-        <MaterialCommunityIcons
-          name="currency-inr"
-          size={16}
-          color={theme.textSecondary}
-        />
-        <Text style={[styles.ghostBtnText, { color: theme.textSecondary }]}>
-          {parsedAmount > 0
-            ? `Fixed Amount: ₹${parsedAmount} (Tap to change)`
-            : 'Set Fixed Payment Amount'}
-        </Text>
-      </Pressable>
-      </>
+            <View style={styles.presetRow}>
+              {[50, 100, 200, 500].map((amt) => {
+                const active = parsedAmount === amt;
+                return (
+                  <Pressable
+                    key={amt}
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setFixedAmount(active ? '' : String(amt));
+                    }}
+                    style={[
+                      styles.presetChip,
+                      {
+                        backgroundColor: active ? theme.primary : theme.surfaceAlt,
+                        borderColor: active ? theme.primary : theme.hairline,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.presetChipText,
+                        tabularNumsStyle,
+                        { color: active ? '#FFFFFF' : theme.textSecondary },
+                      ]}
+                    >
+                      ₹{amt}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setShowAmountModal(true);
+                }}
+                style={[
+                  styles.presetChip,
+                  {
+                    backgroundColor: theme.primaryLight,
+                    borderColor: theme.primaryLight,
+                  },
+                ]}
+              >
+                <Text style={[styles.presetChipText, { color: theme.primaryAccent }]}>
+                  Custom
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </>
       )}
 
-      <View
-        style={[
-          styles.isolationCard,
-          { backgroundColor: theme.surface },
-        ]}
-      >
-        <MaterialCommunityIcons
-          name={isCashier ? 'cloud-sync-outline' : 'cellphone-link'}
-          size={18}
-          color={theme.primaryAccent}
-        />
-        <View style={{ flex: 1 }}>
-          {isCashier ? (
-            <>
-              <Text style={[styles.isolationTitle, { color: theme.text }]}>
-                Cashier Mode • {merchant.businessName || merchant.vpa}
-              </Text>
-              <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
-                {socketState === 'connected'
-                  ? 'Live payment alerts synced with shop admin phone.'
-                  : 'Syncing with shop admin phone...'}
-              </Text>
-            </>
-          ) : (
-            <>
-              <Text style={[styles.isolationTitle, { color: theme.text }]}>
-                {merchant.pairingCode
-                  ? `Cashier Pairing Code: ${merchant.pairingCode}`
-                  : merchant.businessName || 'Shop QR Active'}
-              </Text>
-              <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
-                {socketState === 'connected' && connectedDevices.length > 1
-                  ? `${connectedDevices.length} devices connected live`
-                  : 'Share the pairing code in Settings to add Cashier phones'}
-              </Text>
-            </>
-          )}
-        </View>
-      </View>
-
-      {/* Soundbox Desk / Kiosk Mode Modal (QR + Live Payment Flash) */}
+      {/* Soundbox Desk / Kiosk Mode Modal (Pure QR + Live Payment Flash) */}
       <Modal
         visible={showFullscreen}
         animationType="fade"
@@ -445,13 +556,18 @@ export default function QrStandeeScreen() {
             </Text>
           </View>
 
-          <Text style={styles.fullscreenTitle}>{merchant.businessName}</Text>
-          <Text style={styles.fullscreenSub}>Scan & pay with any UPI app</Text>
+          <Text style={styles.fullscreenSub}>Scan &amp; pay with any UPI app</Text>
+          {parsedAmount > 0 ? (
+            <View style={styles.kioskAmountPill}>
+              <Text style={styles.kioskAmountText}>
+                Requesting ₹{parsedAmount.toFixed(2)}
+              </Text>
+            </View>
+          ) : null}
 
           <View style={styles.fullscreenQr}>
-            <QRCode value={qrValue} size={255} color="#101820" backgroundColor="#FFFFFF" />
+            <QRCode value={qrValue} size={260} color="#101820" backgroundColor="#FFFFFF" />
           </View>
-          <Text style={styles.fullscreenVpa}>{merchant.vpa}</Text>
 
           {latestArrival ? (
             <View style={styles.kioskFlashCard}>
@@ -465,7 +581,7 @@ export default function QrStandeeScreen() {
                   Received {formatINR(latestArrival.amount)}
                 </Text>
                 <Text style={styles.kioskFlashSub}>
-                  via {latestArrival.appName} • {latestArrival.payerName}
+                  via {latestArrival.appName} • {resolveSenderDisplayName(latestArrival)}
                 </Text>
               </View>
             </View>
@@ -474,7 +590,7 @@ export default function QrStandeeScreen() {
               <Text style={styles.kioskLastLabel}>Last Received</Text>
               <Text style={[styles.kioskLastVal, tabularNumsStyle]}>
                 {formatINR(summary.latestTransaction.amount)} •{' '}
-                {summary.latestTransaction.appName}
+                {resolveSenderDisplayName(summary.latestTransaction)}
               </Text>
             </View>
           ) : null}
@@ -546,184 +662,106 @@ export default function QrStandeeScreen() {
         </Pressable>
       </Modal>
 
-      {/* Edit / Scan / Import Existing UPI QR Modal */}
+      {/* Owner PIN Prompt Modal (shown only if a newly scanned QR requires PIN) */}
       <Modal
-        visible={showEditModal}
+        visible={Boolean(pendingQrPayload && pinRequiredMsg)}
         transparent
-        animationType="slide"
-        onRequestClose={() => setShowEditModal(false)}
+        animationType="fade"
+        onRequestClose={() => {
+          setPendingQrPayload(null);
+          setPinRequiredMsg(null);
+        }}
       >
         <Pressable
-          style={styles.sheetBackdrop}
-          onPress={() => setShowEditModal(false)}
+          style={styles.modalBackdrop}
+          onPress={() => {
+            setPendingQrPayload(null);
+            setPinRequiredMsg(null);
+          }}
         >
           <Pressable
-            style={[styles.sheet, { backgroundColor: theme.surface, maxHeight: '88%' }]}
+            style={[styles.modalCard, { backgroundColor: theme.surface }]}
             onPress={() => {}}
           >
-            <View style={[styles.handle, { backgroundColor: theme.border }]} />
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={[styles.sheetTitle, { color: theme.text }]}>
-                Shop Display Name
-              </Text>
-
+            <Text style={[styles.modalTitle, { color: theme.text }]}>
+              Enter Owner PIN
+            </Text>
+            <Text style={[styles.emptySub, { color: theme.textSecondary, textAlign: 'left', marginTop: 0, marginBottom: 12 }]}>
+              {pinRequiredMsg}
+            </Text>
+            <TextInput
+              value={draftOwnerPin}
+              onChangeText={(val) =>
+                setDraftOwnerPin(val.replace(/\D/g, '').slice(0, 6))
+              }
+              keyboardType="number-pad"
+              secureTextEntry
+              maxLength={6}
+              placeholder="4-6 digit Owner PIN"
+              placeholderTextColor={theme.textMuted}
+              style={[
+                styles.textInput,
+                { backgroundColor: theme.background, color: theme.text },
+              ]}
+            />
+            <View style={styles.modalBtnRow}>
               <Pressable
                 onPress={() => {
-                  resumeEditAfterScanRef.current = true;
-                  setShowEditModal(false);
-                  setTimeout(() => setShowScanner(true), 120);
+                  setPendingQrPayload(null);
+                  setPinRequiredMsg(null);
                 }}
-                style={[styles.scanCta, { backgroundColor: theme.primaryLight }]}
+                style={[
+                  styles.modalCancelBtn,
+                  { backgroundColor: theme.surfaceAlt },
+                ]}
               >
-                <MaterialCommunityIcons
-                  name="qrcode-scan"
-                  size={18}
-                  color={theme.primaryAccent}
-                />
-                <Text style={[styles.scanCtaText, { color: theme.primaryAccent }]}>
-                  Scan Another Shop QR Sticker
+                <Text
+                  style={[styles.modalCancelText, { color: theme.textSecondary }]}
+                >
+                  Cancel
                 </Text>
               </Pressable>
-
-              <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                Shop Name
-              </Text>
-              <TextInput
-                value={draftName}
-                onChangeText={setDraftName}
-                placeholder="Your Shop Name"
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.textInput,
-                  { backgroundColor: theme.background, color: theme.text },
-                ]}
-              />
-
-              {pinRequiredMsg ? (
-                <>
-                  <View
-                    style={[
-                      styles.isolationCard,
-                      { backgroundColor: theme.dangerLight || theme.primaryLight },
-                    ]}
-                  >
-                    <MaterialCommunityIcons
-                      name="lock-alert-outline"
-                      size={18}
-                      color={theme.danger || theme.primaryAccent}
-                    />
-                    <Text
-                      style={[
-                        styles.isolationSub,
-                        {
-                          flex: 1,
-                          marginTop: 0,
-                          color: theme.danger || theme.primaryAccent,
-                          fontFamily: FontFamily.bold,
-                        },
-                      ]}
-                    >
-                      {pinRequiredMsg}
-                    </Text>
-                  </View>
-
-                  <Text
-                    style={[
-                      styles.fieldLabel,
-                      { color: theme.textMuted, marginTop: 12 },
-                    ]}
-                  >
-                    Enter Owner PIN
-                  </Text>
-                  <TextInput
-                    value={draftOwnerPin}
-                    onChangeText={(val) =>
-                      setDraftOwnerPin(val.replace(/\D/g, '').slice(0, 6))
-                    }
-                    keyboardType="number-pad"
-                    secureTextEntry
-                    maxLength={6}
-                    placeholder="4-6 digit Owner PIN"
-                    placeholderTextColor={theme.textMuted}
-                    style={[
-                      styles.textInput,
-                      { backgroundColor: theme.background, color: theme.text },
-                    ]}
-                  />
-                </>
-              ) : null}
-
               <Pressable
-                onPress={handleSaveProfile}
-                style={[
-                  styles.primaryBtn,
-                  {
-                    marginTop: 18,
-                    flex: undefined,
-                    backgroundColor: theme.primary,
-                  },
-                ]}
+                onPress={() => void handleUnlockPinQr()}
+                style={[styles.modalSaveBtn, { backgroundColor: theme.primary }]}
               >
-                <Text style={styles.primaryBtnText}>Save</Text>
+                <Text style={styles.modalSaveText}>Unlock QR</Text>
               </Pressable>
-            </ScrollView>
+            </View>
           </Pressable>
         </Pressable>
       </Modal>
 
       <QrScannerModal
         visible={showScanner}
-        onClose={() => {
-          setShowScanner(false);
-          if (resumeEditAfterScanRef.current) {
-            resumeEditAfterScanRef.current = false;
-            setTimeout(() => setShowEditModal(true), 120);
-          }
-        }}
+        onClose={() => setShowScanner(false)}
         onScannedUpi={async (result) => {
-          setDraftVpa(result.vpa);
-          if (result.businessName) {
-            setDraftName(result.businessName);
-          } else if (!draftName.trim() || !merchant.businessName) {
-            setDraftName(result.vpa.split('@')[0] || 'Merchant');
-          }
-          setDraftMc(result.merchantCode || '');
-          setDraftRawQrUri(result.rawQrUri);
-          setDraftAllowedPackages(undefined);
-
-          if (!resumeEditAfterScanRef.current) {
-            try {
-              await signInWithQr({
-                businessName:
-                  result.businessName ||
-                  merchant.businessName ||
-                  result.vpa.split('@')[0] ||
-                  'Merchant',
-                vpa: result.vpa,
-                merchantCode: result.merchantCode || '',
-                rawQrUri: result.rawQrUri,
-                linkedAccountLast4: merchant.linkedAccountLast4,
-              });
-              showToast(`Active QR updated: ${result.vpa}`, 'success');
-              return;
-            } catch (err) {
-              if (err instanceof QrPinRequiredError) {
-                setPinRequiredMsg(
-                  err.businessName
-                    ? `"${result.vpa}" (${err.businessName}) is locked by an Owner PIN. Enter the PIN below to sync live payments.`
-                    : err.message
-                );
-                setDraftOwnerPin('');
-                setTimeout(() => setShowEditModal(true), 140);
-                showToast('Enter Owner PIN to link this QR', 'info');
-                return;
-              }
+          const payload = {
+            businessName:
+              result.businessName ||
+              merchant.businessName ||
+              result.vpa.split('@')[0] ||
+              'Merchant',
+            vpa: result.vpa,
+            merchantCode: result.merchantCode || '',
+            rawQrUri: result.rawQrUri,
+          };
+          try {
+            await signInWithQr({
+              ...payload,
+              linkedAccountLast4: merchant.linkedAccountLast4,
+            });
+            showToast('Shop QR updated', 'success');
+          } catch (err) {
+            if (err instanceof QrPinRequiredError) {
+              setPendingQrPayload(payload);
+              setPinRequiredMsg(err.message);
+              setDraftOwnerPin('');
+              showToast('Enter Owner PIN to link this QR', 'info');
+            } else {
+              showToast('Could not update QR', 'error');
             }
           }
-          showToast(`Imported ${result.vpa}`, 'success');
         }}
       />
     </ScrollView>
@@ -756,17 +794,17 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: FontFamily.bold,
   },
-  editPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 999,
-    gap: 5,
+  emptyTitle: {
+    fontSize: 17,
+    fontFamily: FontFamily.bold,
+    marginTop: 14,
   },
-  editPillText: {
+  emptySub: {
     fontSize: 12,
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.regular,
+    textAlign: 'center',
+    marginTop: 6,
+    lineHeight: 17,
   },
   standeeCard: {
     borderRadius: 26,
@@ -805,24 +843,130 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: FontFamily.bold,
   },
+  multiQrWrap: {
+    marginBottom: 12,
+  },
+  multiQrHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  multiQrTitle: {
+    fontSize: 12.5,
+    fontFamily: FontFamily.bold,
+  },
+  addQrMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  addQrMiniText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  savedQrRow: {
+    gap: 8,
+    paddingRight: 8,
+  },
+  savedQrChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: 210,
+  },
+  savedQrChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+  },
   qrFrame: {
     backgroundColor: '#FFFFFF',
     padding: 18,
     borderRadius: 20,
     marginTop: 18,
+    borderWidth: 1,
+    borderColor: '#EDE9F7',
   },
-  vpaCopyRow: {
+  statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: 999,
-    marginTop: 10,
-    maxWidth: '88%',
-    gap: 7,
   },
-  vpaValue: {
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  statusPillText: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+  },
+  appsStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 16,
+    paddingHorizontal: 14,
+  },
+  appMicroBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  appMicroText: {
+    fontSize: 10.5,
+    fontFamily: FontFamily.semiBold,
+  },
+  amountCard: {
+    marginTop: 14,
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  amountCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  amountCardTitle: {
     fontSize: 13,
+    fontFamily: FontFamily.bold,
+  },
+  clearChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  clearChipText: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.bold,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  presetChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetChipText: {
+    fontSize: 12.5,
     fontFamily: FontFamily.bold,
   },
   universalCaption: {
@@ -917,18 +1061,24 @@ const styles = StyleSheet.create({
     color: '#5F259F',
     letterSpacing: 0.7,
   },
-  fullscreenTitle: {
-    fontSize: 24,
-    fontFamily: FontFamily.extraBold,
-    color: '#101820',
-    textAlign: 'center',
+  kioskAmountPill: {
+    backgroundColor: '#F4EEFC',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginBottom: 14,
+  },
+  kioskAmountText: {
+    color: '#5F259F',
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
   },
   fullscreenSub: {
-    fontSize: 13,
-    fontFamily: FontFamily.medium,
-    color: '#4B5563',
-    marginTop: 4,
-    marginBottom: 22,
+    fontSize: 14,
+    fontFamily: FontFamily.bold,
+    color: '#111827',
+    marginTop: 2,
+    marginBottom: 14,
   },
   fullscreenQr: {
     padding: 16,
@@ -936,12 +1086,6 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
     borderColor: '#E5E7EB',
-  },
-  fullscreenVpa: {
-    fontSize: 16,
-    fontFamily: FontFamily.bold,
-    color: '#5F259F',
-    marginTop: 18,
   },
   kioskFlashCard: {
     flexDirection: 'row',

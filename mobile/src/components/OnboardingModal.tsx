@@ -840,7 +840,7 @@ export function OnboardingOverlay() {
               </View>
               <View style={styles.brandTextCol}>
                 <Text style={styles.heroBrandTitle} numberOfLines={1}>
-                  Soundbox Pay
+                  BOL PAISA
                 </Text>
                 <Text style={styles.heroBrandSub} numberOfLines={1}>
                   {entryMode === 'register'
@@ -1743,7 +1743,7 @@ export function OnboardingOverlay() {
                           Enable Voice Permissions
                         </Text>
                         <Text style={[styles.subheading, { color: theme.textSecondary }]}>
-                          Allow notification access so Soundbox Pay announces incoming payments instantly.
+                          Allow notification access so BOL PAISA announces incoming payments instantly.
                         </Text>
 
                         {/* Privacy Trust Strip */}
@@ -1836,7 +1836,7 @@ export function OnboardingOverlay() {
                           {!notificationPermGranted ? (
                             <View style={{ marginTop: 12, gap: 8 }}>
                               <Text style={[styles.permTipText, { color: theme.textMuted }]}>
-                                Tip: Find Soundbox Pay in the list and switch ON Allow notification access.
+                                Tip: Find BOL PAISA in the list and switch ON Allow notification access.
                               </Text>
                               <Pressable
                                 onPress={() => void openAndroidNotificationSettings()}

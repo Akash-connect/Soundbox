@@ -19,6 +19,7 @@ interface QueuedAnnouncement {
   rate: number;
   pitch: number;
   playChime: boolean;
+  voiceIdentifier?: string;
 }
 
 export interface AudioPlaybackState {
@@ -117,6 +118,7 @@ class SoundboxAudioEngine {
       | 'language'
       | 'speechRate'
       | 'speechPitch'
+      | 'voiceIdentifier'
       | 'announceAppName'
       | 'announcePayerName'
     >,
@@ -149,6 +151,7 @@ class SoundboxAudioEngine {
       rate: settings.speechRate,
       pitch: settings.speechPitch,
       playChime: settings.playChime,
+      voiceIdentifier: settings.voiceIdentifier,
     });
 
     return text;
@@ -189,6 +192,7 @@ class SoundboxAudioEngine {
           rate: item.rate,
           pitch: item.pitch,
           volume: 1.0,
+          ...(item.voiceIdentifier ? { voice: item.voiceIdentifier } : {}),
           onDone: done,
           onError: done,
           onStopped: done,

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   Platform,
   Pressable,
@@ -23,6 +24,7 @@ import {
 import { TransactionRow } from '@/src/components/TransactionRow';
 import { ReceiptModal } from '@/src/components/ReceiptModal';
 import { PaymentTransaction } from '@/src/types/soundbox';
+import { resolveSenderDisplayName } from '@/src/utils/upiParser';
 
 const DEFAULT_APP_FILTERS = [
   'PhonePe',
@@ -91,7 +93,18 @@ export default function HistoryScreen() {
   const [selectedApp, setSelectedApp] = useState('ALL');
   const [datePreset, setDatePreset] = useState<DatePreset>('ALL');
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !nextCursor) return;
+    setLoadingMore(true);
+    try {
+      await loadMoreTransactions();
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const dateRange = useMemo(() => getDateRange(datePreset), [datePreset]);
 
@@ -144,8 +157,8 @@ export default function HistoryScreen() {
       if (dateRange.to && tx.createdAt >= dateRange.to) return false;
       if (!q) return true;
       return (
-        tx.payerName.toLowerCase().includes(q) ||
-        tx.utr.toLowerCase().includes(q) ||
+        resolveSenderDisplayName(tx).toLowerCase().includes(q) ||
+        (tx.payerVpa || '').toLowerCase().includes(q) ||
         String(tx.amount).includes(q) ||
         tx.appName.toLowerCase().includes(q)
       );
@@ -234,7 +247,7 @@ export default function HistoryScreen() {
             <TextInput
               value={search}
               onChangeText={setSearch}
-              placeholder="Search payer, UTR, or amount..."
+              placeholder="Search sender, app, or amount..."
               placeholderTextColor={theme.textMuted}
               style={[styles.searchInput, { color: theme.text }]}
             />
@@ -478,16 +491,27 @@ export default function HistoryScreen() {
         ListFooterComponent={
           nextCursor ? (
             <Pressable
-              onPress={() => void loadMoreTransactions()}
+              onPress={() => void handleLoadMore()}
+              disabled={loadingMore}
               style={[
                 styles.loadMoreBtn,
-                { backgroundColor: theme.primaryLight },
+                {
+                  backgroundColor: theme.primaryLight,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                },
+                loadingMore && { opacity: 0.75 },
               ]}
             >
+              {loadingMore ? (
+                <ActivityIndicator size="small" color={theme.primaryAccent} />
+              ) : null}
               <Text
                 style={[styles.loadMoreText, { color: theme.primaryAccent }]}
               >
-                Load Older Transactions
+                {loadingMore ? 'Loading older transactions...' : 'Load Older Transactions'}
               </Text>
             </Pressable>
           ) : undefined

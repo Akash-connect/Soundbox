@@ -128,6 +128,205 @@ const CURRENCY_OR_UPI_SIGNAL = /(₹|rs\.?|inr\.?|\bupi\b|\ba\/?c\b|\bacct?\b|\b
 const DEBIT_OR_NON_CREDIT_KEYWORDS =
   /\b(debited|paid to|sent to|you paid|you sent|transfer to|failed|declined|unsuccessful|pending|requested|requesting|collect request|mandate|autopay reminder|otp|one time password|verification code|refunded to customer|settlement initiated|settled to your bank)\b|\b(?:paid|sent)\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?!you\b|your\s+(?:bank|account|a\/?c|wallet|upi)\b)/i;
 
+const STOP_SENDER_WORDS = new Set([
+  'upi', 'vpa', 'you', 'your', 'customer', 'merchant', 'bank', 'payment', 'payments',
+  'money', 'credit', 'credited', 'debit', 'debited', 'alert', 'info', 'account',
+  'acct', 'a/c', 'wallet', 'rs', 'inr', 'rupees', 'rupee', 'utr', 'ref', 'refno',
+  'txn', 'txnid', 'trf', 'transfer', 'imps', 'neft', 'rtgs', 'p2a', 'p2m', 'cr',
+  'dr', 'na', 'null', 'none', 'phonepe', 'phonepe business', 'google pay',
+  'google pay for business', 'gpay', 'paytm', 'paytm business', 'paytm for business',
+  'bhim', 'bhim upi', 'bharatpe', 'amazon', 'amazon pay', 'cred', 'whatsapp',
+  'whatsapp pay', 'navi', 'super.money', 'sbi', 'hdfc', 'hdfc bank', 'icici',
+  'icici bank', 'axis', 'axis bank', 'kotak', 'bank sms', 'sms', 'unknown',
+  'date', 'upi user', 'dear', 'dear customer', 'dear upi user', 'money received',
+  'payment received', 'credit alert', 'transaction', 'received', 'sent', 'paid',
+]);
+
+function formatSenderDisplayName(raw: string): string {
+  const collapsed = raw.trim().replace(/\s+/g, ' ');
+  if (!collapsed) return '';
+  if (
+    (/^[A-Z0-9\s.'&-]+$/.test(collapsed) && /[A-Z]/.test(collapsed)) ||
+    (/^[a-z\s.'&-]+$/.test(collapsed) && /[a-z]/.test(collapsed))
+  ) {
+    return collapsed
+      .toLowerCase()
+      .split(' ')
+      .filter(Boolean)
+      .map((w) => (w.length > 0 ? w[0].toUpperCase() + w.slice(1) : w))
+      .join(' ');
+  }
+  return collapsed;
+}
+
+function cleanSenderCandidate(raw: string): string | null {
+  let s = String(raw || '').trim();
+  s = s.replace(/^[\s.,:;|\-_/()[\]]+|[\s.,:;|\-_/()[\]]+$/g, '');
+  for (let i = 0; i < 3; i += 1) {
+    const next = s
+      .replace(/^(?:vpa|upi(?:\s+id)?|qr|a\/?c|acct?|account|transfer|trf|by|from)\b[:.\s/-]*/i, '')
+      .trim();
+    if (next === s) break;
+    s = next;
+  }
+  s = s.replace(/\s+/g, ' ').trim();
+  if (s.length < 2 || s.length > 42) return null;
+  if (!/[A-Za-z\u0900-\u0DFF]/.test(s)) return null;
+  if (/^(?:₹|rs\.?|inr\.?|\d)/i.test(s)) return null;
+  if (s.includes('@')) return null;
+  if (STOP_SENDER_WORDS.has(s.toLowerCase())) return null;
+  return formatSenderDisplayName(s);
+}
+
+function humanizeVpaHandle(vpa: string): string | null {
+  const cleanVpa = String(vpa || '').trim();
+  const atIdx = cleanVpa.indexOf('@');
+  if (atIdx <= 0) return null;
+  const local = cleanVpa.slice(0, atIdx);
+  if (/^\d{10,12}$/.test(local)) {
+    return local.slice(-10);
+  }
+  if (/^(?:paytmqr|bharatpe|yespay|q\d+|bp\.?\d+)/i.test(local)) {
+    return null;
+  }
+  const spaced = local
+    .replace(/[._-]+/g, ' ')
+    .replace(/([A-Za-z])\d+$/g, '$1')
+    .trim();
+  return cleanSenderCandidate(spaced);
+}
+
+export function extractPayerName(
+  title: string,
+  body: string,
+  rawText: string,
+  payerVpa = ''
+): string {
+  const sources = [body, rawText].filter((s) => Boolean(s && s.trim()));
+  const strippedRaw = rawText.replace(
+    /^(?:phonepe business|phonepe|google pay for business|google pay|gpay|paytm for business|paytm business|paytm|bhim|bharatpe|amazon pay|cred|whatsapp pay|upi)\s*[-:|–]\s*/i,
+    ''
+  );
+
+  // 1. Explicit labels (Sender:, Paid by:, Received from:, etc.)
+  const labeledRe =
+    /\b(?:sender|payer|paid\s*by|sent\s*by|received\s*from|credited\s*from|trf\s*from|transfer\s*from)\b\s*[:=\-]?\s*(?:vpa\s+|upi\s+)?([A-Za-z\u0900-\u0DFF][A-Za-z0-9\u0900-\u0DFF\s.'&-]{1,42}?)(?=\s+(?:via|on|using|utr|ref|refno|txn|upi|for|to|at|in|has|paid|sent|is|date)\b|[.,!|():;\n\r@#/-]|$)/gi;
+  for (const src of [body, strippedRaw, rawText]) {
+    if (!src) continue;
+    for (const m of src.matchAll(labeledRe)) {
+      const after = src.slice((m.index ?? 0) + m[0].length);
+      if (/^[._-]?[a-zA-Z0-9._-]*@/.test(after)) continue;
+      const cleaned = cleanSenderCandidate(m[1] || '');
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 2. "<Name> paid / sent (you) ₹amount"
+  const paidYouRe =
+    /(?:^|[|\n\r\-–]\s*)([A-Za-z\u0900-\u0DFF][A-Za-z\u0900-\u0DFF\s.']{1,36}?)\s+(?:has\s+)?(?:paid|sent)(?:\s+you)?\s+(?:₹|rs\.?|inr\.?)/gi;
+  for (const src of [strippedRaw, body, title]) {
+    if (!src) continue;
+    for (const m of src.matchAll(paidYouRe)) {
+      const cleaned = cleanSenderCandidate(m[1] || '');
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 3. Notification title is sender name while body is "Paid you ₹500" / "₹500.00" / "Sent ₹200"
+  const cleanTitleRaw = (title || '').trim();
+  const cleanBodyRaw = (body || '').trim();
+  if (
+    cleanTitleRaw &&
+    cleanBodyRaw &&
+    !/[₹\d@\-]|\b(?:received|credited|alert|payment|transaction|money|bank|sms|upi)\b/i.test(
+      cleanTitleRaw
+    ) &&
+    !/^[A-Z0-9]{4,}$/.test(cleanTitleRaw) &&
+    /^(?:paid|sent|received|money|payment|₹|rs\.?|inr\.?)/i.test(cleanBodyRaw)
+  ) {
+    const titleCandidate = cleanSenderCandidate(cleanTitleRaw);
+    if (titleCandidate && titleCandidate.split(' ').length <= 4) {
+      return titleCandidate;
+    }
+  }
+
+  // 4. General "from <Name>" / "by <Name>" scanning all matches (skips "by UPI", VPA handles, etc.)
+  const fromByRe =
+    /\b(?:from|by)\s*[:=\-]?\s*(?:vpa\s+|upi\s+)?([A-Za-z\u0900-\u0DFF][A-Za-z\u0900-\u0DFF\s.'&-]{1,40}?)(?=\s+(?:via|on|using|utr|ref|refno|txn|upi|for|to|at|in|has|paid|sent|is|date)\b|[.,!|():;\n\r@#/-]|$)/gi;
+  for (const src of sources) {
+    for (const m of src.matchAll(fromByRe)) {
+      const after = src.slice((m.index ?? 0) + m[0].length);
+      if (/^[._-]?[a-zA-Z0-9._-]*@/.test(after)) continue;
+      const cleaned = cleanSenderCandidate(m[1] || '');
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 5. Parenthesized name after VPA/from: e.g. "from vpa rahul@okicici (Rahul Sharma)"
+  const parenNameMatch = rawText.match(
+    /\b(?:from|by|vpa)\s+[^\n()]{2,45}?\(([A-Za-z][A-Za-z\s.'-]{1,35})\)/i
+  );
+  if (parenNameMatch?.[1]) {
+    const cleaned = cleanSenderCandidate(parenNameMatch[1]);
+    if (cleaned) return cleaned;
+  }
+
+  // 6. Bank SMS slash info chains: UPI/P2M/634012345678/MEERA JOSHI/HDFC
+  const slashChains = rawText.match(/(?:UPI|IMPS|NEFT)\/(?:[^/\r\n|,;]+\/){1,4}[^/\r\n|,;]+/gi) || [];
+  for (const chain of slashChains) {
+    const parts = chain.split('/');
+    for (const part of parts) {
+      if (/^\d+$/.test(part.trim())) continue;
+      const cleaned = cleanSenderCandidate(part);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 7. Hindi Devanagari "<Name> से" (e.g. "फ़ोनपे पर दीपक शर्मा से ₹500 प्राप्त हुए")
+  for (const src of sources) {
+    const hindiAfterPostpos = src.match(
+      /(?:पर|द्वारा|में)\s+([^\d₹,;:|()\n\r]{2,35}?)\s+से(?=\s|$|[.,!])/u
+    );
+    const hindiDirect = src.match(
+      /^((?:[\u0900-\u097FA-Za-z]+\s+){0,2}[\u0900-\u097FA-Za-z]+)\s+से(?=\s|$|[.,!])/u
+    );
+    const hindiRaw = hindiAfterPostpos?.[1] || hindiDirect?.[1] || '';
+    if (hindiRaw) {
+      const cleaned = cleanSenderCandidate(hindiRaw);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  // 8. Friendly name from VPA handle
+  if (payerVpa) {
+    const vpaHuman = humanizeVpaHandle(payerVpa);
+    if (vpaHuman) return vpaHuman;
+  }
+
+  return 'Customer';
+}
+
+export function resolveSenderDisplayName(tx: {
+  payerName?: string;
+  payerVpa?: string;
+  rawText?: string;
+}): string {
+  const existing = cleanSenderCandidate(tx.payerName || '');
+  if (existing) return existing;
+
+  if (tx.rawText) {
+    const fromRaw = extractPayerName('', tx.rawText, tx.rawText, tx.payerVpa || '');
+    if (fromRaw && fromRaw !== 'Customer') return fromRaw;
+  }
+
+  if (tx.payerVpa) {
+    const fromVpa = humanizeVpaHandle(tx.payerVpa);
+    if (fromVpa) return fromVpa;
+  }
+
+  return 'Customer';
+}
+
 export function inferAppName(packageName?: string, text?: string): string {
   if (packageName && PACKAGE_TO_APP[packageName]) {
     return PACKAGE_TO_APP[packageName];
@@ -256,22 +455,7 @@ export function parseUpiNotification(input: {
 
   const vpaMatch = rawText.match(/\b([a-zA-Z0-9._-]+@[a-zA-Z]{2,})\b/);
   const payerVpa = vpaMatch ? vpaMatch[1] : '';
-
-  let payerName = 'Customer';
-  const fromMatch = rawText.match(
-    /\b(?:from|by)\s+([A-Za-z][A-Za-z\s.]{1,35}?)(?=\s+(?:via|on|using|utr|ref|upi|for|to|at)\b|[.,!]|$)/i
-  );
-  const paidYouMatch = rawText.match(
-    /^([A-Za-z][A-Za-z\s.]{1,35}?)\s+(?:has\s+)?(?:paid|sent)\s+(?:you|₹|rs\.?|inr)/i
-  );
-
-  if (fromMatch?.[1]) {
-    payerName = fromMatch[1].trim();
-  } else if (paidYouMatch?.[1]) {
-    payerName = paidYouMatch[1].trim();
-  } else if (payerVpa) {
-    payerName = payerVpa.split('@')[0];
-  }
+  const payerName = extractPayerName(title, body, rawText, payerVpa);
 
   const utrMatch = rawText.match(
     /\b(?:utr|ref(?:\s*no)?|refno|txn(?:\s*id)?|upi\s*ref|upi\/cr)[:.\s#/-]*([A-Za-z0-9]{8,24})\b/i

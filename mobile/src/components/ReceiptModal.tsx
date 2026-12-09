@@ -1,6 +1,5 @@
 import React from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { PaymentTransaction } from '../types/soundbox';
@@ -12,6 +11,7 @@ import {
   getAppBrand,
   tabularNumsStyle,
 } from '../constants/theme';
+import { resolveSenderDisplayName } from '../utils/upiParser';
 
 interface ReceiptModalProps {
   transaction: PaymentTransaction | null;
@@ -39,15 +39,10 @@ export function ReceiptModal({
   onClose,
   onReplay,
 }: ReceiptModalProps) {
-  const { theme, showToast } = useSoundbox();
+  const { theme } = useSoundbox();
   if (!transaction) return null;
   const brand = getAppBrand(transaction.appName);
-
-  const handleCopyUtr = async () => {
-    await Clipboard.setStringAsync(transaction.utr);
-    void Haptics.selectionAsync().catch(() => {});
-    showToast(`Copied UTR ${transaction.utr}`, 'success');
-  };
+  const senderName = resolveSenderDisplayName(transaction);
 
   return (
     <Modal
@@ -93,7 +88,7 @@ export function ReceiptModal({
             <DetailRow
               theme={theme}
               label="From"
-              value={transaction.payerName || 'Customer'}
+              value={senderName}
             />
             {transaction.payerVpa ? (
               <DetailRow
@@ -106,33 +101,8 @@ export function ReceiptModal({
               theme={theme}
               label="Time"
               value={formatFullDate(transaction.createdAt)}
+              isLast
             />
-            <Pressable
-              onPress={handleCopyUtr}
-              accessibilityRole="button"
-              accessibilityLabel="Copy UTR number"
-              style={styles.utrRow}
-            >
-              <Text style={[styles.detailLabel, { color: theme.textMuted }]}>
-                UTR / Ref
-              </Text>
-              <View style={styles.utrRight}>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    tabularNumsStyle,
-                    { color: theme.text },
-                  ]}
-                >
-                  {transaction.utr}
-                </Text>
-                <MaterialCommunityIcons
-                  name="content-copy"
-                  size={14}
-                  color={theme.primaryAccent}
-                />
-              </View>
-            </Pressable>
           </View>
 
           <View style={styles.actions}>
@@ -167,13 +137,23 @@ function DetailRow({
   label,
   value,
   theme,
+  isLast = false,
 }: {
   label: string;
   value: string;
   theme: ThemePalette;
+  isLast?: boolean;
 }) {
   return (
-    <View style={[styles.detailRow, { borderBottomColor: theme.hairline }]}>
+    <View
+      style={[
+        styles.detailRow,
+        !isLast && {
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: theme.hairline,
+        },
+      ]}
+    >
       <Text style={[styles.detailLabel, { color: theme.textMuted }]}>
         {label}
       </Text>
@@ -247,19 +227,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 9,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  utrRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 9,
-  },
-  utrRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    paddingVertical: 10,
   },
   detailLabel: {
     fontSize: 13,

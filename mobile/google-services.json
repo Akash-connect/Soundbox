@@ -7,6 +7,25 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:81348091068:android:83bcb616aaa498a2bec4b9",
+        "android_client_info": {
+          "package_name": "com.bolpaisa.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDpS0eVV-jjF97ze-PUvFyOtjRc_43llmA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:81348091068:android:baf2d971d8f35a3fbec4b9",
         "android_client_info": {
           "package_name": "com.soundboxpay.app"

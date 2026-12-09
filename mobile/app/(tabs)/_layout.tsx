@@ -1,10 +1,36 @@
 import React from 'react';
+import { View } from 'react-native';
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSoundbox } from '@/src/context/SoundboxContext';
 import { FontFamily } from '@/src/constants/theme';
+
+function TabIconPill({
+  focused,
+  lightBg,
+  children,
+}: {
+  focused: boolean;
+  lightBg: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <View
+      style={{
+        minWidth: 42,
+        height: 26,
+        borderRadius: 13,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: focused ? lightBg : 'transparent',
+      }}
+    >
+      {children}
+    </View>
+  );
+}
 
 export default function TabLayout() {
   const { theme } = useSoundbox();
@@ -25,7 +51,7 @@ export default function TabLayout() {
           backgroundColor: theme.surface,
           borderTopColor: theme.hairline,
           borderTopWidth: 1,
-          height: 56 + bottomPad,
+          height: 60 + bottomPad,
           paddingBottom: bottomPad,
           paddingTop: 6,
           elevation: 0,
@@ -50,12 +76,14 @@ export default function TabLayout() {
         options={{
           title: 'Soundbox',
           headerShown: false,
-          tabBarIcon: ({ color, size }) => (
-            <MaterialCommunityIcons
-              name="volume-high"
-              size={size}
-              color={typeof color === 'string' ? color : theme.primaryAccent}
-            />
+          tabBarIcon: ({ focused, color, size }) => (
+            <TabIconPill focused={focused} lightBg={theme.primaryLight}>
+              <MaterialCommunityIcons
+                name="volume-high"
+                size={size - 2}
+                color={typeof color === 'string' ? color : theme.primaryAccent}
+              />
+            </TabIconPill>
           ),
         }}
       />
@@ -64,12 +92,14 @@ export default function TabLayout() {
         options={{
           title: 'My QR',
           headerTitle: 'Universal UPI QR',
-          tabBarIcon: ({ color, size }) => (
-            <MaterialCommunityIcons
-              name="qrcode"
-              size={size}
-              color={typeof color === 'string' ? color : theme.primaryAccent}
-            />
+          tabBarIcon: ({ focused, color, size }) => (
+            <TabIconPill focused={focused} lightBg={theme.primaryLight}>
+              <MaterialCommunityIcons
+                name="qrcode"
+                size={size - 2}
+                color={typeof color === 'string' ? color : theme.primaryAccent}
+              />
+            </TabIconPill>
           ),
         }}
       />
@@ -78,12 +108,30 @@ export default function TabLayout() {
         options={{
           title: 'History',
           headerTitle: 'Payment History',
-          tabBarIcon: ({ color, size }) => (
-            <MaterialCommunityIcons
-              name="receipt-text-outline"
-              size={size}
-              color={typeof color === 'string' ? color : theme.primaryAccent}
-            />
+          tabBarIcon: ({ focused, color, size }) => (
+            <TabIconPill focused={focused} lightBg={theme.primaryLight}>
+              <MaterialCommunityIcons
+                name="receipt-text-outline"
+                size={size - 2}
+                color={typeof color === 'string' ? color : theme.primaryAccent}
+              />
+            </TabIconPill>
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="reports"
+        options={{
+          title: 'Reports',
+          headerTitle: 'Reports',
+          tabBarIcon: ({ focused, color, size }) => (
+            <TabIconPill focused={focused} lightBg={theme.primaryLight}>
+              <MaterialCommunityIcons
+                name={focused ? 'chart-box' : 'chart-box-outline'}
+                size={size - 2}
+                color={typeof color === 'string' ? color : theme.primaryAccent}
+              />
+            </TabIconPill>
           ),
         }}
       />
@@ -92,12 +140,14 @@ export default function TabLayout() {
         options={{
           title: 'Settings',
           headerTitle: 'Settings',
-          tabBarIcon: ({ color, size }) => (
-            <MaterialCommunityIcons
-              name="tune-variant"
-              size={size}
-              color={typeof color === 'string' ? color : theme.primaryAccent}
-            />
+          tabBarIcon: ({ focused, color, size }) => (
+            <TabIconPill focused={focused} lightBg={theme.primaryLight}>
+              <MaterialCommunityIcons
+                name={focused ? 'cog' : 'cog-outline'}
+                size={size - 2}
+                color={typeof color === 'string' ? color : theme.primaryAccent}
+              />
+            </TabIconPill>
           ),
         }}
       />

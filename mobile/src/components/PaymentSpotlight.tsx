@@ -13,6 +13,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { PaymentTransaction } from '../types/soundbox';
 import { useSoundbox } from '../context/SoundboxContext';
 import { FontFamily, formatINR, tabularNumsStyle } from '../constants/theme';
+import { resolveSenderDisplayName } from '../utils/upiParser';
 
 interface PaymentSpotlightProps {
   transaction: PaymentTransaction | null;
@@ -64,7 +65,7 @@ export function PaymentSpotlight({
           {formatINR(transaction.amount)}
         </Text>
         <Text style={styles.payer} numberOfLines={1}>
-          From {transaction.payerName || 'Customer'}
+          From {resolveSenderDisplayName(transaction)}
         </Text>
       </View>
 

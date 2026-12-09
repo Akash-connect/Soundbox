@@ -34,6 +34,7 @@ interface NativeUpiListenerModule {
   isNotificationPolicyAccessGranted?: () => Promise<boolean>;
   openNotificationPolicySettings?: () => Promise<boolean>;
   setVoiceLanguage?: (languageTag: string) => Promise<void>;
+  setVoiceName?: (voiceName: string) => Promise<void>;
   setAudioPrefs?: (
     rate: number,
     pitch: number,
@@ -141,7 +142,7 @@ export async function requestAndroidSmsPermission(): Promise<boolean> {
     const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS, {
       title: 'Direct Bank SMS Backup',
       message:
-        'Allows Soundbox Pay to read incoming bank credit SMS locally on-device when Android 15 hides bank alerts from Notification Access.',
+        'Allows BOL PAISA to read incoming bank credit SMS locally on-device when Android 15 hides bank alerts from Notification Access.',
       buttonPositive: 'Allow',
       buttonNegative: 'Cancel',
     });
@@ -270,6 +271,15 @@ export async function syncVoiceLanguageToNative(languageTag: string): Promise<vo
   if (!nativeModule?.setVoiceLanguage) return;
   try {
     await nativeModule.setVoiceLanguage(languageTag);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function syncVoiceNameToNative(voiceName?: string): Promise<void> {
+  if (!nativeModule?.setVoiceName) return;
+  try {
+    await nativeModule.setVoiceName(voiceName || '');
   } catch {
     // Ignore
   }

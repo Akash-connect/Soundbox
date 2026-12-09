@@ -1,27 +1,27 @@
 {
   "expo": {
-    "name": "Soundbox Pay",
+    "name": "BOL PAISA",
     "slug": "soundbox-pay",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "soundboxpay",
+    "scheme": "bolpaisa",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.soundboxpay.app",
+      "bundleIdentifier": "com.bolpaisa.app",
       "infoPlist": {
         "UIBackgroundModes": [
           "audio"
         ],
-        "NSCameraUsageDescription": "Scan your existing shop UPI QR code to set up Soundbox Pay."
+        "NSCameraUsageDescription": "Scan your existing shop UPI QR code to set up BOL PAISA."
       }
     },
     "android": {
-      "package": "com.soundboxpay.app",
+      "package": "com.bolpaisa.app",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
-        "backgroundColor": "#092441",
+        "backgroundColor": "#4A148C",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -49,19 +49,19 @@
         {
           "image": "./assets/images/splash-icon.png",
           "resizeMode": "contain",
-          "backgroundColor": "#092441"
+          "backgroundColor": "#4A148C"
         }
       ],
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Soundbox Pay to scan your existing shop UPI QR code."
+          "cameraPermission": "Allow BOL PAISA to scan your existing shop UPI QR code."
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow Soundbox Pay to import a saved UPI QR image from your gallery."
+          "photosPermission": "Allow BOL PAISA to import a saved UPI QR image from your gallery."
         }
       ],
       "expo-audio",

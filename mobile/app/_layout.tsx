@@ -72,7 +72,7 @@ function AppShell() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen
           name="modal"
-          options={{ presentation: 'modal', title: 'About Soundbox' }}
+          options={{ presentation: 'modal', title: 'About BOL PAISA' }}
         />
       </Stack>
       <OnboardingOverlay />

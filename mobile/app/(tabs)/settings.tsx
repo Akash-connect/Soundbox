@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import * as Speech from 'expo-speech';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSoundbox } from '@/src/context/SoundboxContext';
 import {
@@ -19,7 +21,11 @@ import {
   ThemePalette,
   cardShadowStyle,
 } from '@/src/constants/theme';
-import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
+import {
+  DeviceVoiceOption,
+  VOICE_LANGUAGES,
+  filterAndFormatDeviceVoices,
+} from '@/src/utils/voiceTemplates';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
 
 type ActiveSheet = 'voice' | 'devices' | 'reliability' | null;
@@ -43,9 +49,9 @@ export default function SettingsScreen() {
     updateSettings,
     saveMerchantProfile,
     signOut,
-    authenticateOwner,
     pairWithMerchantCode,
     revokeRegisteredDevice,
+    refreshFromServer,
     testSampleAnnouncement,
     openAndroidNotificationSettings,
     openAppInfoSettings,
@@ -60,15 +66,87 @@ export default function SettingsScreen() {
   const [showDisclosureModal, setShowDisclosureModal] = useState(false);
 
   const [pairingInput, setPairingInput] = useState('');
-  const [fixedCodeInput, setFixedCodeInput] = useState('');
-  const [ownerPinInput, setOwnerPinInput] = useState('');
+  const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
+  const [refreshingDevices, setRefreshingDevices] = useState(false);
+  const [deviceVoices, setDeviceVoices] = useState<DeviceVoiceOption[]>([]);
+  const [loadingVoices, setLoadingVoices] = useState(false);
+
+  useEffect(() => {
+    if (activeSheet === 'devices') {
+      setRefreshingDevices(true);
+      void refreshFromServer().finally(() => setRefreshingDevices(false));
+    }
+  }, [activeSheet, refreshFromServer]);
+
+  const handleRevokeCashier = (deviceId: string, deviceName: string) => {
+    const performRevoke = async () => {
+      setRevokingDeviceId(deviceId);
+      try {
+        await revokeRegisteredDevice(deviceId);
+        showToast(`Removed access for ${deviceName}`, 'info');
+      } catch (err: any) {
+        showToast(err?.message || 'Could not remove cashier device', 'error');
+      } finally {
+        setRevokingDeviceId(null);
+      }
+    };
+
+    if (Platform.OS === 'web') {
+      void performRevoke();
+      return;
+    }
+
+    Alert.alert(
+      'Remove Cashier Access',
+      `Remove "${deviceName}" from this shop? It will immediately stop receiving live payment alerts and history.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove Access',
+          style: 'destructive',
+          onPress: () => {
+            void performRevoke();
+          },
+        },
+      ]
+    );
+  };
 
   const currentLangObj = VOICE_LANGUAGES.find((l) => l.code === settings.language);
+  const selectedDeviceVoice = deviceVoices.find(
+    (v) => v.identifier === settings.voiceIdentifier
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingVoices(true);
+    Speech.getAvailableVoicesAsync()
+      .then((voices) => {
+        if (cancelled) return;
+        setDeviceVoices(filterAndFormatDeviceVoices(voices || [], settings.language));
+      })
+      .catch(() => {
+        if (!cancelled) setDeviceVoices([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingVoices(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSheet, settings.language]);
 
   const handleLanguagePick = async (code: VoiceLanguageCode) => {
-    await updateSettings({ language: code });
+    void Haptics.selectionAsync().catch(() => { });
+    await updateSettings({ language: code, voiceIdentifier: '' });
     await saveMerchantProfile({ language: code });
-    setTimeout(() => testSampleAnnouncement(), 80);
+    setTimeout(() => testSampleAnnouncement(), 90);
+  };
+
+  const handleDeviceVoicePick = async (identifier: string) => {
+    void Haptics.selectionAsync().catch(() => { });
+    await updateSettings({ voiceIdentifier: identifier });
+    setTimeout(() => testSampleAnnouncement(), 90);
   };
 
   const isCashier = settings.deviceRole === 'cashier';
@@ -88,42 +166,6 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleSetFixedPairingCode = async () => {
-    const cleanCode = fixedCodeInput.replace(/\D/g, '').trim();
-    if (cleanCode.length !== 6) {
-      showToast('Fixed pairing code must be exactly 6 digits', 'error');
-      return;
-    }
-    try {
-      await saveMerchantProfile({ pairingCode: cleanCode });
-      setFixedCodeInput('');
-      showToast(`Fixed pairing code set to ${cleanCode}`, 'success');
-    } catch (err: any) {
-      showToast(err?.message || 'Could not update fixed pairing code', 'error');
-    }
-  };
-
-  const handleOwnerPinAction = async () => {
-    const cleanPin = ownerPinInput.trim();
-    if (cleanPin.length < 4) {
-      showToast('Enter at least a 4-digit PIN', 'error');
-      return;
-    }
-    try {
-      if (settings.deviceRole === 'owner') {
-        await saveMerchantProfile({ ownerPin: cleanPin });
-        setOwnerPinInput('');
-        showToast('Owner PIN saved for this QR', 'success');
-      } else {
-        await authenticateOwner(cleanPin);
-        setOwnerPinInput('');
-        showToast('Owner session unlocked', 'success');
-      }
-    } catch (err: any) {
-      showToast(err?.message || 'Invalid PIN', 'error');
-    }
-  };
-
   const reliabilityHealthy =
     mediaVolumePercent >= 25 &&
     batteryOptimizedOff &&
@@ -140,7 +182,11 @@ export default function SettingsScreen() {
         style={[
           styles.profileCard,
           cardShadowStyle,
-          { backgroundColor: theme.surface },
+          {
+            backgroundColor: theme.surface,
+            borderColor: theme.hairline,
+            borderWidth: StyleSheet.hairlineWidth,
+          },
         ]}
       >
         <View
@@ -159,37 +205,33 @@ export default function SettingsScreen() {
           </Text>
           <Text style={[styles.profileMeta, { color: theme.textMuted }]} numberOfLines={1}>
             {merchant.vpa
-              ? `${merchant.vpa} • ${isCashier ? 'CASHIER' : 'ADMIN'}`
+              ? merchant.vpa
               : 'Tap Sign In to add your UPI QR'}
           </Text>
         </View>
         {isSignedIn ? (
-          <Pressable
-            onPress={() => {
-              if (Platform.OS === 'web') {
-                void signOut().then(() => showToast('Signed out', 'info'));
-                return;
-              }
-              Alert.alert(
-                'Sign Out',
-                `Sign out of ${merchant.businessName || merchant.vpa}? Live payment voice alerts will pause until you sign in again.`,
-                [
-                  { text: 'Cancel', style: 'cancel' },
-                  {
-                    text: 'Sign Out',
-                    style: 'destructive',
-                    onPress: () => {
-                      void signOut().then(() => showToast('Signed out', 'info'));
-                    },
-                  },
-                ]
-              );
-            }}
-            style={[styles.signOutPill, { backgroundColor: theme.dangerLight }]}
+          <View
+            style={[
+              styles.roleBadge,
+              {
+                backgroundColor: isCashier ? theme.surfaceAlt : theme.primaryLight,
+              },
+            ]}
           >
-            <MaterialCommunityIcons name="logout" size={14} color={theme.danger} />
-            <Text style={[styles.signOutPillText, { color: theme.danger }]}>Sign Out</Text>
-          </Pressable>
+            <MaterialCommunityIcons
+              name={isCashier ? 'account-tie-outline' : 'shield-crown-outline'}
+              size={13}
+              color={isCashier ? theme.textSecondary : theme.primaryAccent}
+            />
+            <Text
+              style={[
+                styles.roleBadgeText,
+                { color: isCashier ? theme.textSecondary : theme.primaryAccent },
+              ]}
+            >
+              {isCashier ? 'CASHIER' : 'ADMIN'}
+            </Text>
+          </View>
         ) : (
           <Pressable
             onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
@@ -206,23 +248,32 @@ export default function SettingsScreen() {
         style={[
           styles.themeCard,
           cardShadowStyle,
-          { backgroundColor: theme.surface },
+          {
+            backgroundColor: theme.surface,
+            borderColor: theme.hairline,
+            borderWidth: StyleSheet.hairlineWidth,
+          },
         ]}
       >
-        <Text style={[styles.themeTitle, { color: theme.text }]}>
-          Counter Theme
-        </Text>
-        <View style={styles.themePills}>
-          {(['light', 'dark', 'system'] as ThemePreference[]).map((mode) => {
+        <View style={[styles.themeSegmented, { backgroundColor: theme.background }]}>
+          {(
+            [
+              { mode: 'light' as ThemePreference, label: 'Light' },
+              { mode: 'dark' as ThemePreference, label: 'Dark' },
+              { mode: 'system' as ThemePreference, label: 'System' },
+            ]
+          ).map(({ mode, label }) => {
             const active = settings.themePreference === mode;
             return (
               <Pressable
                 key={mode}
-                onPress={() => void updateSettings({ themePreference: mode })}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => { });
+                  void updateSettings({ themePreference: mode });
+                }}
                 style={[
                   styles.themePill,
-                  { backgroundColor: theme.background },
-                  active && { backgroundColor: theme.primary },
+                  active && [styles.themePillActive, { backgroundColor: theme.primary }],
                 ]}
               >
                 <Text
@@ -232,7 +283,7 @@ export default function SettingsScreen() {
                     active && { color: '#FFFFFF' },
                   ]}
                 >
-                  {mode[0].toUpperCase() + mode.slice(1)}
+                  {label}
                 </Text>
               </Pressable>
             );
@@ -262,17 +313,23 @@ export default function SettingsScreen() {
         style={[
           styles.menuCard,
           cardShadowStyle,
-          { backgroundColor: theme.surface },
+          {
+            backgroundColor: theme.surface,
+            borderColor: theme.hairline,
+            borderWidth: StyleSheet.hairlineWidth,
+          },
         ]}
       >
         <MenuRow
           theme={theme}
           icon="translate"
           title="Voice & Language"
-          subtitle={`${currentLangObj?.nativeLabel || settings.language} • ${
-            settings.playChime ? 'Chime + Voice' : 'Voice Only'
-          }`}
-          onPress={() => setActiveSheet('voice')}
+          subtitle={`${currentLangObj?.nativeLabel || settings.language} • ${selectedDeviceVoice?.displayName || 'Auto Voice'
+            }`}
+          onPress={() => {
+            void Haptics.selectionAsync().catch(() => { });
+            setActiveSheet('voice');
+          }}
           showDivider
         />
         <MenuRow
@@ -284,17 +341,23 @@ export default function SettingsScreen() {
               ? `${merchant.businessName || merchant.vpa || 'Synced'} • ${socketState === 'connected' ? 'Live' : socketState}`
               : `${Math.max(1, connectedDevices.length)} live • Code ${merchant.pairingCode}`
           }
-          onPress={() => setActiveSheet('devices')}
-          showDivider
+          onPress={() => {
+            void Haptics.selectionAsync().catch(() => { });
+            setActiveSheet('devices');
+          }}
+          showDivider={!isCashier}
         />
         {!isCashier ? (
           <MenuRow
             theme={theme}
             icon="shield-check-outline"
             title="Permissions & Power"
-            subtitle={reliabilityHealthy ? 'Ready' : 'Action Needed'}
+            subtitle={reliabilityHealthy ? 'All permissions ready' : 'Action needed'}
             badge={!reliabilityHealthy ? 'Action' : undefined}
-            onPress={() => setActiveSheet('reliability')}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => { });
+              setActiveSheet('reliability');
+            }}
           />
         ) : null}
       </View>
@@ -358,7 +421,49 @@ export default function SettingsScreen() {
               onClose={() => setActiveSheet(null)}
             />
             <ScrollView showsVerticalScrollIndicator={false}>
-              <View style={styles.langGrid}>
+              {/* Live Voice Status & Sample Preview Card */}
+              <View
+                style={[
+                  styles.voicePreviewBar,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.hairline,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    padding: 12,
+                    borderRadius: 14,
+                  },
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.voicePreviewTitle, { color: theme.text }]}>
+                    {currentLangObj?.nativeLabel || settings.language} •{' '}
+                    {selectedDeviceVoice?.displayName || 'Auto Voice'}
+                  </Text>
+                  <Text style={[styles.voicePreviewSub, { color: theme.textMuted }]}>
+                    Tap Preview to test payment ring sound
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
+                    testSampleAnnouncement();
+                  }}
+                  style={[styles.previewVoiceBtn, { backgroundColor: theme.primary }]}
+                >
+                  <MaterialCommunityIcons name="volume-high" size={15} color="#FFFFFF" />
+                  <Text style={styles.previewVoiceBtnText}>Preview</Text>
+                </Pressable>
+              </View>
+
+              {/* Step 1: Announcement Language */}
+              <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 2 }]}>
+                Language
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.langPillsRow}
+              >
                 {VOICE_LANGUAGES.map((lang) => {
                   const active = settings.language === lang.code;
                   return (
@@ -366,30 +471,182 @@ export default function SettingsScreen() {
                       key={lang.code}
                       onPress={() => void handleLanguagePick(lang.code)}
                       style={[
-                        styles.langChip,
-                        { backgroundColor: theme.background },
-                        active && { backgroundColor: theme.primary },
+                        styles.langPillClean,
+                        {
+                          backgroundColor: active ? theme.primary : theme.background,
+                          borderColor: active ? theme.primary : theme.hairline,
+                        },
                       ]}
                     >
                       <Text
                         style={[
-                          styles.langNative,
+                          styles.langNativeClean,
                           { color: active ? '#FFFFFF' : theme.text },
                         ]}
                       >
                         {lang.nativeLabel}
                       </Text>
-                      <Text
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              {/* Step 2: Voice Selection */}
+              <View style={styles.devicesSectionHeader}>
+                <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
+                  Alert Voice
+                </Text>
+                <Pressable
+                  onPress={() => void openTtsVoiceInstall()}
+                  style={[styles.refreshMiniBtn, { backgroundColor: theme.background }]}
+                >
+                  <MaterialCommunityIcons
+                    name="download-outline"
+                    size={14}
+                    color={theme.primaryAccent}
+                  />
+                  <Text style={[styles.refreshMiniText, { color: theme.primaryAccent }]}>
+                    Get Free Voices
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.voiceModelList}>
+                <Pressable
+                  onPress={() => void handleDeviceVoicePick('')}
+                  style={[
+                    styles.systemVoiceRow,
+                    {
+                      backgroundColor: !settings.voiceIdentifier ? theme.primaryLight : theme.background,
+                      borderColor: !settings.voiceIdentifier ? theme.primaryAccent : theme.hairline,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.voiceAvatar,
+                      {
+                        backgroundColor: !settings.voiceIdentifier ? theme.primary : theme.surface,
+                      },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="auto-fix"
+                      size={15}
+                      color={!settings.voiceIdentifier ? '#FFFFFF' : theme.primaryAccent}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={[
+                        styles.systemVoiceName,
+                        { color: !settings.voiceIdentifier ? theme.primaryAccent : theme.text },
+                      ]}
+                    >
+                      Auto (Default)
+                    </Text>
+                    <Text style={[styles.systemVoiceSub, { color: theme.textMuted }]}>
+                      Best match for {currentLangObj?.label || settings.language}
+                    </Text>
+                  </View>
+                  <MaterialCommunityIcons
+                    name={!settings.voiceIdentifier ? 'check-circle' : 'circle-outline'}
+                    size={18}
+                    color={!settings.voiceIdentifier ? theme.primaryAccent : theme.textMuted}
+                  />
+                </Pressable>
+
+                {loadingVoices ? (
+                  <Text style={[styles.systemVoiceSub, { color: theme.textMuted, paddingVertical: 6 }]}>
+                    Loading voices...
+                  </Text>
+                ) : (
+                  deviceVoices.map((v) => {
+                    const selected = settings.voiceIdentifier === v.identifier;
+                    return (
+                      <Pressable
+                        key={v.identifier}
+                        onPress={() => void handleDeviceVoicePick(v.identifier)}
                         style={[
-                          styles.langSub,
+                          styles.systemVoiceRow,
                           {
-                            color: active
-                              ? 'rgba(255,255,255,0.85)'
-                              : theme.textSecondary,
+                            backgroundColor: selected ? theme.primaryLight : theme.background,
+                            borderColor: selected ? theme.primaryAccent : theme.hairline,
                           },
                         ]}
                       >
-                        {lang.label}
+                        <View
+                          style={[
+                            styles.voiceAvatar,
+                            {
+                              backgroundColor: selected ? theme.primary : theme.surface,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.voiceAvatarText,
+                              { color: selected ? '#FFFFFF' : theme.primaryAccent },
+                            ]}
+                          >
+                            {v.displayName.slice(0, 1).toUpperCase()}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[
+                              styles.systemVoiceName,
+                              { color: selected ? theme.primaryAccent : theme.text },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {v.displayName}
+                          </Text>
+                          <Text style={[styles.systemVoiceSub, { color: theme.textMuted }]}>
+                            {v.subtitle}
+                          </Text>
+                        </View>
+                        <MaterialCommunityIcons
+                          name={selected ? 'check-circle' : 'circle-outline'}
+                          size={18}
+                          color={selected ? theme.primaryAccent : theme.textMuted}
+                        />
+                      </Pressable>
+                    );
+                  })
+                )}
+              </View>
+
+              {/* Step 3: Speed & Soundbox Alert Options */}
+              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                Speech Speed
+              </Text>
+              <View style={[styles.speedSegmented, { backgroundColor: theme.background }]}>
+                {[
+                  { label: 'Slow', rate: 0.8 },
+                  { label: 'Normal', rate: 0.96 },
+                  { label: 'Fast', rate: 1.15 },
+                ].map((opt) => {
+                  const active = Math.abs(settings.speechRate - opt.rate) < 0.06;
+                  return (
+                    <Pressable
+                      key={opt.label}
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => { });
+                        void updateSettings({ speechRate: opt.rate });
+                      }}
+                      style={[
+                        styles.speedBtnClean,
+                        active && { backgroundColor: theme.primary },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.speedText,
+                          { color: active ? '#FFFFFF' : theme.textSecondary },
+                        ]}
+                      >
+                        {opt.label}
                       </Text>
                     </Pressable>
                   );
@@ -398,17 +655,17 @@ export default function SettingsScreen() {
 
               <ToggleRow
                 theme={theme}
-                label="Boost Soundbox Pay App Volume"
-                sub="Amplifies only Soundbox Pay (+18 dB) and uses alert audio if media is muted (0%), without changing system sliders"
-                value={settings.autoMaxVolume}
-                onValueChange={(v) => updateSettings({ autoMaxVolume: v })}
-              />
-              <ToggleRow
-                theme={theme}
                 label="Play Chime Before Voice"
                 sub="Crisp payment chime before reading amount"
                 value={settings.playChime}
                 onValueChange={(v) => updateSettings({ playChime: v })}
+              />
+              <ToggleRow
+                theme={theme}
+                label="Boost App Volume (+18 dB)"
+                sub="Raises Soundbox alert volume without changing phone sliders"
+                value={settings.autoMaxVolume}
+                onValueChange={(v) => updateSettings({ autoMaxVolume: v })}
               />
               <ToggleRow
                 theme={theme}
@@ -420,43 +677,10 @@ export default function SettingsScreen() {
               <ToggleRow
                 theme={theme}
                 label="Announce Payer Name"
-                sub="Reads customer name when provided"
+                sub="Reads customer name when available"
                 value={settings.announcePayerName}
                 onValueChange={(v) => updateSettings({ announcePayerName: v })}
               />
-
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Speech Speed
-              </Text>
-              <View style={styles.speedRow}>
-                {[
-                  { label: 'Slow', rate: 0.8 },
-                  { label: 'Normal', rate: 0.95 },
-                  { label: 'Fast', rate: 1.15 },
-                ].map((opt) => {
-                  const active = Math.abs(settings.speechRate - opt.rate) < 0.05;
-                  return (
-                    <Pressable
-                      key={opt.label}
-                      onPress={() => updateSettings({ speechRate: opt.rate })}
-                      style={[
-                        styles.speedBtn,
-                        { backgroundColor: theme.background },
-                        active && { backgroundColor: theme.primary },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.speedText,
-                          { color: active ? '#FFFFFF' : theme.text },
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
             </ScrollView>
           </View>
         </View>
@@ -553,7 +777,7 @@ export default function SettingsScreen() {
                       <Text
                         style={[styles.pairingLabel, { color: theme.primaryAccent }]}
                       >
-                        CASHIER PAIRING CODE
+                        FIXED CASHIER PAIRING CODE
                       </Text>
                       <Text
                         style={[styles.pairingCode, { color: theme.primaryAccent }]}
@@ -561,129 +785,124 @@ export default function SettingsScreen() {
                         {merchant.pairingCode || '------'}
                       </Text>
                     </View>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      <Pressable
-                        onPress={async () => {
-                          if (!merchant.pairingCode) return;
-                          await Clipboard.setStringAsync(merchant.pairingCode);
-                          showToast('Pairing code copied', 'success');
-                        }}
-                        style={[styles.copyChip, { backgroundColor: theme.surface }]}
-                      >
-                        <MaterialCommunityIcons
-                          name="content-copy"
-                          size={15}
-                          color={theme.primaryAccent}
-                        />
-                      </Pressable>
-                      <Pressable
-                        onPress={() =>
-                          void saveMerchantProfile({ regeneratePairingCode: true }).catch((err: any) =>
-                            showToast(err?.message || 'Could not rotate pairing code', 'error')
-                          )
-                        }
-                        style={[styles.copyChip, { backgroundColor: theme.surface }]}
-                      >
-                        <MaterialCommunityIcons
-                          name="refresh"
-                          size={15}
-                          color={theme.primaryAccent}
-                        />
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Set Custom Pairing Code (Optional)
-                  </Text>
-                  <View style={styles.inlineRow}>
-                    <TextInput
-                      value={fixedCodeInput}
-                      onChangeText={(t) =>
-                        setFixedCodeInput(t.replace(/\D/g, '').slice(0, 6))
-                      }
-                      keyboardType="number-pad"
-                      maxLength={6}
-                      placeholder="Set 6-digit code"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.background,
-                          color: theme.text,
-                        },
-                      ]}
-                    />
                     <Pressable
-                      onPress={() => void handleSetFixedPairingCode()}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        { backgroundColor: theme.primary },
-                      ]}
+                      onPress={async () => {
+                        if (!merchant.pairingCode) return;
+                        await Clipboard.setStringAsync(merchant.pairingCode);
+                        showToast('Pairing code copied', 'success');
+                      }}
+                      accessibilityLabel="Copy fixed pairing code"
+                      style={[styles.copyChip, { backgroundColor: theme.surface }]}
                     >
-                      <Text style={styles.smallPrimaryBtnText}>Set Code</Text>
+                      <MaterialCommunityIcons
+                        name="content-copy"
+                        size={15}
+                        color={theme.primaryAccent}
+                      />
                     </Pressable>
                   </View>
 
-                  {registeredDevices
-                    .filter((d) => !d.revoked && d.deviceId !== authSession.deviceId)
-                    .map((d) => (
-                      <View key={d.deviceId} style={styles.deviceRow}>
-                        <MaterialCommunityIcons
-                          name="cellphone-key"
-                          size={18}
-                          color={theme.primaryAccent}
-                        />
-                        <Text style={[styles.deviceName, { color: theme.text }]}>
-                          {d.deviceName}
-                        </Text>
-                        <Pressable
-                          onPress={() => void revokeRegisteredDevice(d.deviceId)}
+                  <View style={styles.devicesSectionHeader}>
+                    <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
+                      Connected Cashier Devices ({registeredDevices.filter((d) => !d.revoked && d.deviceId !== authSession.deviceId).length})
+                    </Text>
+                    <Pressable
+                      onPress={() => {
+                        setRefreshingDevices(true);
+                        void refreshFromServer().finally(() => setRefreshingDevices(false));
+                      }}
+                      disabled={refreshingDevices}
+                      style={[styles.refreshMiniBtn, { backgroundColor: theme.background }]}
+                    >
+                      <MaterialCommunityIcons
+                        name="refresh"
+                        size={14}
+                        color={theme.primaryAccent}
+                      />
+                      <Text style={[styles.refreshMiniText, { color: theme.primaryAccent }]}>
+                        {refreshingDevices ? 'Syncing...' : 'Refresh'}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {(() => {
+                    const activeCashiers = registeredDevices.filter(
+                      (d) => !d.revoked && d.deviceId !== authSession.deviceId
+                    );
+                    if (activeCashiers.length === 0) {
+                      return (
+                        <View
                           style={[
-                            styles.revokeBtn,
-                            { backgroundColor: theme.dangerLight },
+                            styles.emptyDevicesBox,
+                            { backgroundColor: theme.background, borderColor: theme.hairline },
                           ]}
                         >
-                          <Text
-                            style={[styles.revokeBtnText, { color: theme.danger }]}
-                          >
-                            Remove
+                          <MaterialCommunityIcons
+                            name="account-multiple-outline"
+                            size={20}
+                            color={theme.textMuted}
+                          />
+                          <Text style={[styles.emptyDevicesText, { color: theme.textMuted }]}>
+                            No cashier devices connected yet. Share the pairing code above to connect a cashier.
                           </Text>
-                        </Pressable>
-                      </View>
-                    ))}
+                        </View>
+                      );
+                    }
+                    return activeCashiers.map((d) => {
+                      const isLiveOnline = connectedDevices.some((c) => c.deviceId === d.deviceId);
+                      const isRemoving = revokingDeviceId === d.deviceId;
+                      return (
+                        <View
+                          key={d.deviceId}
+                          style={[
+                            styles.deviceRow,
+                            { borderBottomColor: theme.hairline, borderBottomWidth: StyleSheet.hairlineWidth },
+                          ]}
+                        >
+                          <MaterialCommunityIcons
+                            name="cellphone-key"
+                            size={18}
+                            color={theme.primaryAccent}
+                          />
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.deviceName, { color: theme.text }]} numberOfLines={1}>
+                              {d.deviceName || 'Cashier Device'}
+                            </Text>
+                            <View style={styles.deviceStatusRow}>
+                              <View
+                                style={[
+                                  styles.deviceStatusDot,
+                                  { backgroundColor: isLiveOnline ? theme.success : theme.textMuted },
+                                ]}
+                              />
+                              <Text
+                                style={[
+                                  styles.deviceStatusText,
+                                  { color: isLiveOnline ? theme.success : theme.textMuted },
+                                ]}
+                              >
+                                {isLiveOnline ? 'Online • Live sync' : 'Offline'}
+                              </Text>
+                            </View>
+                          </View>
+                          <Pressable
+                            onPress={() => handleRevokeCashier(d.deviceId, d.deviceName || 'Cashier Device')}
+                            disabled={isRemoving}
+                            style={[
+                              styles.revokeBtn,
+                              { backgroundColor: theme.dangerLight },
+                              isRemoving && { opacity: 0.6 },
+                            ]}
+                          >
+                            <Text style={[styles.revokeBtnText, { color: theme.danger }]}>
+                              {isRemoving ? 'Removing...' : 'Remove'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      );
+                    });
+                  })()}
 
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    QR Lock PIN (Optional)
-                  </Text>
-                  <View style={styles.inlineRow}>
-                    <TextInput
-                      value={ownerPinInput}
-                      onChangeText={setOwnerPinInput}
-                      keyboardType="number-pad"
-                      secureTextEntry
-                      placeholder="4-6 digit PIN to lock this QR"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.background,
-                          color: theme.text,
-                        },
-                      ]}
-                    />
-                    <Pressable
-                      onPress={handleOwnerPinAction}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        { backgroundColor: theme.primary },
-                      ]}
-                    >
-                      <Text style={styles.smallPrimaryBtnText}>Save PIN</Text>
-                    </Pressable>
-                  </View>
                 </>
               )}
             </ScrollView>
@@ -830,7 +1049,7 @@ export default function SettingsScreen() {
               Notification Access Disclosure
             </Text>
             <Text style={[styles.modalBody, { color: theme.textSecondary }]}>
-              Soundbox Pay uses Android Notification Access solely to detect incoming UPI credit alerts from your payment apps and bank SMS so it can announce received amounts out loud—even when the screen is off.
+              BOL PAISA uses Android Notification Access solely to detect incoming UPI credit alerts from your payment apps and bank SMS so it can announce received amounts out loud—even when the screen is off.
             </Text>
             <Text style={[styles.modalBody, { color: theme.textSecondary }]}>
               Non-payment messages, chats, OTPs, and outgoing debits are immediately ignored and never stored or uploaded.
@@ -1029,30 +1248,56 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.regular,
     marginTop: 2,
   },
-  themeCard: {
+  sectionKicker: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+    letterSpacing: 0.7,
+    marginBottom: 7,
+    marginTop: 4,
+    marginLeft: 4,
+  },
+  roleBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    borderRadius: 18,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    marginBottom: 12,
-  },
-  themeTitle: {
-    fontSize: 14,
-    fontFamily: FontFamily.semiBold,
-  },
-  themePills: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  themePill: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 999,
   },
+  roleBadgeText: {
+    fontSize: 11,
+    fontFamily: FontFamily.extraBold,
+    letterSpacing: 0.4,
+  },
+  themeCard: {
+    borderRadius: 18,
+    padding: 6,
+    marginBottom: 14,
+  },
+  themeSegmented: {
+    flexDirection: 'row',
+    borderRadius: 12,
+    padding: 3,
+    gap: 4,
+  },
+  themePill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  themePillActive: {
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
   themePillText: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontFamily: FontFamily.bold,
   },
   warnBanner: {
@@ -1213,6 +1458,175 @@ const styles = StyleSheet.create({
   copyChip: {
     padding: 9,
     borderRadius: 99,
+  },
+  devicesSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  refreshMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  refreshMiniText: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.bold,
+  },
+  emptyDevicesBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  emptyDevicesText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    lineHeight: 17,
+  },
+  deviceStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 2,
+  },
+  deviceStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  deviceStatusText: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.medium,
+  },
+  voicePreviewBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 14,
+  },
+  voicePreviewTitle: {
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
+  },
+  voicePreviewSub: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.regular,
+    marginTop: 2,
+  },
+  previewVoiceBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  previewVoiceBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  voiceModelList: {
+    gap: 8,
+    marginBottom: 12,
+  },
+  voiceModelCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  voiceModelTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  voiceModelName: {
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
+  },
+  voiceModelBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  voiceModelBadgeText: {
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+  },
+  voiceModelSub: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.regular,
+    marginTop: 2,
+  },
+  systemVoiceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  systemVoiceName: {
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
+  },
+  systemVoiceSub: {
+    fontSize: 11,
+    fontFamily: FontFamily.regular,
+    marginTop: 1,
+  },
+  langPillsRow: {
+    gap: 8,
+    paddingBottom: 4,
+    marginBottom: 8,
+  },
+  langPillClean: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  langNativeClean: {
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
+  },
+  voiceAvatar: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceAvatarText: {
+    fontSize: 13,
+    fontFamily: FontFamily.extraBold,
+  },
+  speedSegmented: {
+    flexDirection: 'row',
+    borderRadius: 12,
+    padding: 3,
+    gap: 4,
+    marginBottom: 14,
+  },
+  speedBtnClean: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 9,
+    alignItems: 'center',
   },
   deviceRow: {
     flexDirection: 'row',

@@ -129,7 +129,7 @@ export default function SoundboxHomeScreen() {
           <View style={styles.headerRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.shopName} numberOfLines={1}>
-                {merchant.businessName || (merchant.vpa ? merchant.vpa.split('@')[0] : 'Soundbox Pay')}
+                {merchant.businessName || (merchant.vpa ? merchant.vpa.split('@')[0] : 'BOL PAISA')}
               </Text>
               <View style={styles.statusLine}>
                 <View
@@ -167,15 +167,6 @@ export default function SoundboxHomeScreen() {
                 </Text>
               </View>
             </View>
-
-            <Pressable
-              onPress={() => router.push('/qr')}
-              accessibilityRole="button"
-              accessibilityLabel="Open shop UPI QR code"
-              style={({ pressed }) => [styles.qrIconBtn, pressed && { opacity: 0.75 }]}
-            >
-              <MaterialCommunityIcons name="qrcode" size={20} color="#FFFFFF" />
-            </Pressable>
           </View>
         </View>
 
