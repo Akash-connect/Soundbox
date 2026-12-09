@@ -58,6 +58,12 @@
           "cameraPermission": "Allow Soundbox Pay to scan your existing shop UPI QR code."
         }
       ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Soundbox Pay to import a saved UPI QR image from your gallery."
+        }
+      ],
       "expo-audio",
       "expo-notifications",
       "./plugins/withUpiNotificationListener",

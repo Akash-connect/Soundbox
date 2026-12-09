@@ -48,6 +48,7 @@ const styles = StyleSheet.create({
     bottom: 84,
     alignItems: 'center',
     zIndex: 999,
+    elevation: 24,
   },
   pill: {
     flexDirection: 'row',

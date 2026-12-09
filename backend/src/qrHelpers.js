@@ -139,3 +139,52 @@ export function findNearDuplicateTransaction(
 
   return null;
 }
+
+export function normalizeMobileNumber(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const ten =
+    digits.length === 10
+      ? digits
+      : digits.length === 12 && digits.startsWith('91')
+        ? digits.slice(2)
+        : digits.length === 11 && digits.startsWith('0')
+          ? digits.slice(1)
+          : '';
+  if (!/^[6-9]\d{9}$/.test(ten)) {
+    return null;
+  }
+  return `+91${ten}`;
+}
+
+export function isValidUpiVpa(vpa) {
+  const clean = normalizeVpa(vpa);
+  return /^[a-z0-9._-]{2,}@[a-z]{2,}$/i.test(clean);
+}
+
+export function validateAdminRegistration({ name, phone, password, vpa }) {
+  const cleanName = String(name || '').trim();
+  if (cleanName.length < 2 || cleanName.length > 60) {
+    const err = new Error('Please enter a valid name (2–60 characters)');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanPhone = normalizeMobileNumber(phone);
+  if (!cleanPhone) {
+    const err = new Error('Enter a valid 10-digit Indian mobile number');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanPassword = String(password || '');
+  if (cleanPassword.trim().length < 6 || cleanPassword.length > 64) {
+    const err = new Error('Password must be at least 6 characters');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanVpa = String(vpa || '').trim();
+  if (!isValidUpiVpa(cleanVpa)) {
+    const err = new Error('Enter a valid UPI ID (e.g. yourshop@ybl)');
+    err.statusCode = 400;
+    throw err;
+  }
+  return { cleanName, cleanPhone, cleanPassword, cleanVpa };
+}

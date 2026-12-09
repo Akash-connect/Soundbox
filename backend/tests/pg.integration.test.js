@@ -67,6 +67,26 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
     const summary = await store.getDailySummary(testMerchantId);
     assert.equal(summary.todayCount, 2);
     assert.equal(summary.todayTotal, 549.5);
+
+    const regPhone = `9${String(Date.now()).slice(-9)}`;
+    const regVpa = `pgshop_${crypto.randomUUID().slice(0, 6)}@ybl`;
+    const registered = await store.registerAdminAccount({
+      name: 'PG Admin Store',
+      phone: regPhone,
+      passwordHash: 'salt:hashval',
+      language: 'hi-IN',
+      vpa: regVpa,
+    });
+    assert.equal(registered.businessName, 'PG Admin Store');
+    const updatedAdmin = await store.updateMerchant(registered.merchantId, {
+      ownerPasswordHash: 'salt:updatedhash',
+    });
+    assert.equal(updatedAdmin.ownerPasswordHash, undefined);
+    const authAfterReset = await store.getMerchantAuthRecord(registered.merchantId);
+    assert.equal(authAfterReset.owner_password_hash, 'salt:updatedhash');
+    const foundByPhone = await store.findMerchantByPhone(regPhone);
+    assert.equal(foundByPhone.merchantId, registered.merchantId);
+    await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [registered.merchantId]);
   } finally {
     // Clean up test merchant (CASCADE deletes transactions & devices)
     await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [testMerchantId]);

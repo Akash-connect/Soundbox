@@ -20,15 +20,9 @@ import {
   cardShadowStyle,
 } from '@/src/constants/theme';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
-import {
-  QR_PROVIDER_APP_GROUPS,
-  WATCHED_UPI_APPS,
-  inferQrProviderFromVpa,
-} from '@/src/utils/upiParser';
-import { getDefaultBackendUrl } from '@/src/services/soundboxApi';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
 
-type ActiveSheet = 'voice' | 'devices' | 'reliability' | 'developer' | null;
+type ActiveSheet = 'voice' | 'devices' | 'reliability' | null;
 
 export default function SettingsScreen() {
   const {
@@ -43,28 +37,20 @@ export default function SettingsScreen() {
     androidListenerStatus,
     isListenerBound,
     smsPermissionGranted,
-    recentNotificationsLog,
     ttsLanguageAvailable,
     batteryOptimizedOff,
     mediaVolumePercent,
-    pendingSyncCount,
     updateSettings,
     saveMerchantProfile,
     signOut,
     authenticateOwner,
-    requestOwnerOtp,
-    verifyOwnerOtp,
     pairWithMerchantCode,
     revokeRegisteredDevice,
-    refreshFromServer,
     testSampleAnnouncement,
-    ingestLocalNotificationTest,
     openAndroidNotificationSettings,
     openAppInfoSettings,
     requestSmsBackupAccess,
     rebindAndroidListener,
-    refreshAndroidDiagnostics,
-    refreshDiagnosticLog,
     requestBatteryWhitelist,
     openTtsVoiceInstall,
     showToast,
@@ -73,32 +59,9 @@ export default function SettingsScreen() {
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [showDisclosureModal, setShowDisclosureModal] = useState(false);
 
-  const [backendInput, setBackendInput] = useState(settings.backendUrl);
-  const [deviceNameInput, setDeviceNameInput] = useState(settings.deviceName);
   const [pairingInput, setPairingInput] = useState('');
   const [fixedCodeInput, setFixedCodeInput] = useState('');
   const [ownerPinInput, setOwnerPinInput] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpSentInfo, setOtpSentInfo] = useState<string | null>(null);
-  const [accountLast4Input, setAccountLast4Input] = useState(
-    merchant.linkedAccountLast4 || ''
-  );
-  const [samplePkg, setSamplePkg] = useState<string>('');
-  const [sampleNotification, setSampleNotification] = useState(() => {
-    const provider = inferQrProviderFromVpa(merchant.vpa);
-    const label = provider.label && provider.label !== 'Not configured' ? provider.label : 'UPI';
-    const ref = String(Date.now()).slice(-12);
-    return `${label} - Received Rs. 250 from Customer via UPI. UTR ${ref}`;
-  });
-
-  const inferredProvider = inferQrProviderFromVpa(merchant.vpa);
-  const activeQrProviderLabel =
-    (merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0
-      ? QR_PROVIDER_APP_GROUPS.find(
-          (g) => g.packages.join(',') === merchant.qrAllowedPackages?.join(',')
-        )?.label || 'Custom App'
-      : inferredProvider.label) || 'Added QR';
 
   const currentLangObj = VOICE_LANGUAGES.find((l) => l.code === settings.language);
 
@@ -106,14 +69,6 @@ export default function SettingsScreen() {
     await updateSettings({ language: code });
     await saveMerchantProfile({ language: code });
     setTimeout(() => testSampleAnnouncement(), 80);
-  };
-
-  const toggleWatchedPackage = async (pkg: string) => {
-    const exists = settings.watchedPackages.includes(pkg);
-    const next = exists
-      ? settings.watchedPackages.filter((p) => p !== pkg)
-      : [...settings.watchedPackages, pkg];
-    await updateSettings({ watchedPackages: next });
   };
 
   const isCashier = settings.deviceRole === 'cashier';
@@ -169,51 +124,6 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleRequestOtp = async () => {
-    try {
-      const res = await requestOwnerOtp(phoneInput);
-      setOtpSentInfo(
-        res.devOtpPreview
-          ? `OTP sent (Dev preview: ${res.devOtpPreview})`
-          : 'OTP sent to your mobile number'
-      );
-      showToast('OTP sent', 'success');
-    } catch (err: any) {
-      showToast(err?.message || 'Could not send OTP', 'error');
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    try {
-      await verifyOwnerOtp(
-        phoneInput,
-        otpInput,
-        ownerPinInput.trim().length >= 4 ? ownerPinInput.trim() : undefined
-      );
-      setOtpInput('');
-      setOtpSentInfo(null);
-      showToast('Owner mobile verified', 'success');
-    } catch (err: any) {
-      showToast(err?.message || 'Incorrect OTP', 'error');
-    }
-  };
-
-  const handleTestParser = () => {
-    const fallbackPkg =
-      samplePkg ||
-      merchant.qrAllowedPackages?.[0] ||
-      inferredProvider.packages?.[0] ||
-      WATCHED_UPI_APPS[0].packageName;
-    const result = ingestLocalNotificationTest({
-      packageName: fallbackPkg,
-      title: 'Payment Received',
-      body: sampleNotification,
-    });
-    if (!result.accepted) {
-      showToast(result.reason || 'Ignored by filter', 'error');
-    }
-  };
-
   const reliabilityHealthy =
     mediaVolumePercent >= 25 &&
     batteryOptimizedOff &&
@@ -249,7 +159,7 @@ export default function SettingsScreen() {
           </Text>
           <Text style={[styles.profileMeta, { color: theme.textMuted }]} numberOfLines={1}>
             {merchant.vpa
-              ? `${merchant.vpa} • ${settings.deviceRole.toUpperCase()}`
+              ? `${merchant.vpa} • ${isCashier ? 'CASHIER' : 'ADMIN'}`
               : 'Tap Sign In to add your UPI QR'}
           </Text>
         </View>
@@ -381,49 +291,16 @@ export default function SettingsScreen() {
           <MenuRow
             theme={theme}
             icon="shield-check-outline"
-            title="Background & Added QR Filter"
-            subtitle={
-              (settings.onlyAddedQrAlerts
-                ? `Only Added QR (${activeQrProviderLabel})`
-                : settings.universalListenAllApps
-                  ? 'All UPI Apps'
-                  : 'Selected Apps') +
-              ' • ' +
-              (reliabilityHealthy ? 'Healthy' : 'Check Needed')
-            }
+            title="Permissions & Power"
+            subtitle={reliabilityHealthy ? 'Ready' : 'Action Needed'}
             badge={!reliabilityHealthy ? 'Action' : undefined}
-            onPress={() => {
-              setAccountLast4Input(merchant.linkedAccountLast4 || '');
-              setActiveSheet('reliability');
-            }}
-            showDivider
+            onPress={() => setActiveSheet('reliability')}
           />
         ) : null}
-        <MenuRow
-          theme={theme}
-          icon="code-tags"
-          title="Developer & Server Tools"
-          subtitle={
-            isCashier
-              ? `${socketState.toUpperCase()} • Cloud Connection`
-              : `${socketState.toUpperCase()} • Parser Tester`
-          }
-          onPress={() => setActiveSheet('developer')}
-        />
       </View>
 
       {isSignedIn ? (
         <View style={styles.authFooterRow}>
-          {!isCashier ? (
-            <Pressable
-              onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
-              style={styles.wizardLink}
-            >
-              <Text style={[styles.wizardLinkText, { color: theme.primaryAccent }]}>
-                Switch QR / Voice & Permissions Setup
-              </Text>
-            </Pressable>
-          ) : null}
 
           <Pressable
             onPress={() => {
@@ -676,7 +553,7 @@ export default function SettingsScreen() {
                       <Text
                         style={[styles.pairingLabel, { color: theme.primaryAccent }]}
                       >
-                        FIXED PAIRING CODE (SAME QR • NO EXPIRY)
+                        CASHIER PAIRING CODE
                       </Text>
                       <Text
                         style={[styles.pairingCode, { color: theme.primaryAccent }]}
@@ -689,7 +566,7 @@ export default function SettingsScreen() {
                         onPress={async () => {
                           if (!merchant.pairingCode) return;
                           await Clipboard.setStringAsync(merchant.pairingCode);
-                          showToast('Fixed pairing code copied', 'success');
+                          showToast('Pairing code copied', 'success');
                         }}
                         style={[styles.copyChip, { backgroundColor: theme.surface }]}
                       >
@@ -717,7 +594,7 @@ export default function SettingsScreen() {
                   </View>
 
                   <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Set Custom Fixed Pairing Code (Optional)
+                    Set Custom Pairing Code (Optional)
                   </Text>
                   <View style={styles.inlineRow}>
                     <TextInput
@@ -727,7 +604,7 @@ export default function SettingsScreen() {
                       }
                       keyboardType="number-pad"
                       maxLength={6}
-                      placeholder="Set 6-digit fixed code"
+                      placeholder="Set 6-digit code"
                       placeholderTextColor={theme.textMuted}
                       style={[
                         styles.input,
@@ -759,7 +636,7 @@ export default function SettingsScreen() {
                           color={theme.primaryAccent}
                         />
                         <Text style={[styles.deviceName, { color: theme.text }]}>
-                          {d.deviceName} ({d.role})
+                          {d.deviceName}
                         </Text>
                         <Pressable
                           onPress={() => void revokeRegisteredDevice(d.deviceId)}
@@ -771,108 +648,14 @@ export default function SettingsScreen() {
                           <Text
                             style={[styles.revokeBtnText, { color: theme.danger }]}
                           >
-                            Revoke
+                            Remove
                           </Text>
                         </Pressable>
                       </View>
                     ))}
 
                   <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Switch to Another Shop via Cashier Pairing Code
-                  </Text>
-                  <View style={styles.inlineRow}>
-                    <TextInput
-                      value={pairingInput}
-                      onChangeText={(t) =>
-                        setPairingInput(t.replace(/\D/g, '').slice(0, 6))
-                      }
-                      keyboardType="number-pad"
-                      maxLength={6}
-                      placeholder="6-digit fixed pairing code"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.background,
-                          color: theme.text,
-                        },
-                      ]}
-                    />
-                    <Pressable
-                      onPress={handlePairShop}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        { backgroundColor: theme.primary },
-                      ]}
-                    >
-                      <Text style={styles.smallPrimaryBtnText}>Pair</Text>
-                    </Pressable>
-                  </View>
-
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Phone OTP Verification
-                  </Text>
-                  <View style={styles.inlineRow}>
-                    <TextInput
-                      value={phoneInput}
-                      onChangeText={setPhoneInput}
-                      keyboardType="phone-pad"
-                      placeholder="10-digit mobile"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.background,
-                          color: theme.text,
-                        },
-                      ]}
-                    />
-                    <Pressable
-                      onPress={handleRequestOtp}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        { backgroundColor: theme.primary },
-                      ]}
-                    >
-                      <Text style={styles.smallPrimaryBtnText}>Send OTP</Text>
-                    </Pressable>
-                  </View>
-                  {otpSentInfo ? (
-                    <Text style={[styles.otpHint, { color: theme.success }]}>
-                      {otpSentInfo}
-                    </Text>
-                  ) : null}
-                  <View style={[styles.inlineRow, { marginTop: 8 }]}>
-                    <TextInput
-                      value={otpInput}
-                      onChangeText={setOtpInput}
-                      keyboardType="number-pad"
-                      placeholder="6-digit OTP"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.background,
-                          color: theme.text,
-                        },
-                      ]}
-                    />
-                    <Pressable
-                      onPress={handleVerifyOtp}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        { backgroundColor: theme.primary },
-                      ]}
-                    >
-                      <Text style={styles.smallPrimaryBtnText}>Verify</Text>
-                    </Pressable>
-                  </View>
-
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Owner PIN
+                    QR Lock PIN (Optional)
                   </Text>
                   <View style={styles.inlineRow}>
                     <TextInput
@@ -880,7 +663,7 @@ export default function SettingsScreen() {
                       onChangeText={setOwnerPinInput}
                       keyboardType="number-pad"
                       secureTextEntry
-                      placeholder="4-6 digit owner PIN"
+                      placeholder="4-6 digit PIN to lock this QR"
                       placeholderTextColor={theme.textMuted}
                       style={[
                         styles.input,
@@ -901,12 +684,6 @@ export default function SettingsScreen() {
                       <Text style={styles.smallPrimaryBtnText}>Save PIN</Text>
                     </Pressable>
                   </View>
-                  <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
-                    Same QR Auto-Sync: Another Admin phone scanning {merchant.vpa} joins this cloud channel
-                    {merchant.hasOwnerPin
-                      ? ' after entering your Owner PIN.'
-                      : ' (set an Owner PIN above if you want to lock admin QR setup). Cashier phones use the 6-digit pairing code above.'}
-                  </Text>
                 </>
               )}
             </ScrollView>
@@ -914,7 +691,7 @@ export default function SettingsScreen() {
         </View>
       </Modal>
 
-      {/* 3. Background & Universal UPI Reliability Sheet */}
+      {/* 3. Permissions & Power Sheet */}
       <Modal
         visible={activeSheet === 'reliability'}
         transparent
@@ -925,161 +702,14 @@ export default function SettingsScreen() {
           <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
             <SheetHeader
               theme={theme}
-              title="Added QR & Background UPI"
+              title="Permissions & Power"
               onClose={() => setActiveSheet(null)}
             />
             <ScrollView showsVerticalScrollIndicator={false}>
-              <View
-                style={[styles.healthCard, { backgroundColor: theme.background }]}
-              >
-                <Text style={[styles.healthText, { color: theme.text }]}>
-                  Access: {androidListenerStatus === 'authorized' ? 'Granted' : 'Denied'} • Bound: {isListenerBound ? 'Yes' : 'No'} • SMS: {smsPermissionGranted ? 'Active' : 'Off'} • Vol: {mediaVolumePercent}% • Battery: {batteryOptimizedOff ? 'OK' : 'Restricted'} • Pending: {pendingSyncCount}
-                </Text>
-                <Pressable onPress={() => void refreshAndroidDiagnostics()}>
-                  <MaterialCommunityIcons
-                    name="refresh"
-                    size={18}
-                    color={theme.primaryAccent}
-                  />
-                </Pressable>
-              </View>
-
               <ToggleRow
                 theme={theme}
-                label="Only Added QR Alerts (Ignore Other QRs)"
-                sub={`Only rings for ${merchant.vpa}'s app (${activeQrProviderLabel})${
-                  merchant.linkedAccountLast4
-                    ? ` & Bank A/c **${merchant.linkedAccountLast4}`
-                    : ''
-                }. Payments on other QR apps stay silent.`}
-                value={settings.onlyAddedQrAlerts}
-                onValueChange={(v) =>
-                  updateSettings({ onlyAddedQrAlerts: v })
-                }
-              />
-
-              {settings.onlyAddedQrAlerts ? (
-                <View
-                  style={[
-                    styles.qrFilterCard,
-                    { backgroundColor: theme.background },
-                  ]}
-                >
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0 }]}>
-                    QR Receiving App ({activeQrProviderLabel})
-                  </Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    style={{ marginBottom: 10 }}
-                  >
-                    <View style={styles.chipRow}>
-                      {QR_PROVIDER_APP_GROUPS.map((grp) => {
-                        const active =
-                          (merchant.qrAllowedPackages &&
-                            merchant.qrAllowedPackages.length > 0 &&
-                            merchant.qrAllowedPackages.join(',') ===
-                              grp.packages.join(',')) ||
-                          ((!merchant.qrAllowedPackages ||
-                            merchant.qrAllowedPackages.length === 0) &&
-                            inferredProvider.packages.join(',') ===
-                              grp.packages.join(','));
-                        return (
-                          <Pressable
-                            key={grp.id}
-                            onPress={() => {
-                              void saveMerchantProfile({
-                                qrAllowedPackages: grp.packages,
-                              });
-                              showToast(`Receiving app set to ${grp.label}`, 'success');
-                            }}
-                            style={[
-                              styles.providerChip,
-                              {
-                                backgroundColor: active
-                                  ? theme.primary
-                                  : theme.surface,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.providerChipText,
-                                {
-                                  color: active ? '#FFFFFF' : theme.textSecondary,
-                                },
-                              ]}
-                            >
-                              {grp.label}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </ScrollView>
-
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 2 }]}>
-                    Linked Bank A/c Last 4 Digits (Bank SMS Filter)
-                  </Text>
-                  <View style={styles.inlineRow}>
-                    <TextInput
-                      value={accountLast4Input}
-                      onChangeText={(txt) =>
-                        setAccountLast4Input(txt.replace(/\D/g, '').slice(0, 4))
-                      }
-                      keyboardType="number-pad"
-                      maxLength={4}
-                      placeholder="Last 4 digits (optional)"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.surface,
-                          color: theme.text,
-                        },
-                      ]}
-                    />
-                    <Pressable
-                      onPress={() => {
-                        const clean4 = accountLast4Input.replace(/\D/g, '').slice(-4);
-                        setAccountLast4Input(clean4);
-                        void saveMerchantProfile({ linkedAccountLast4: clean4 });
-                        showToast(
-                          clean4.length === 4
-                            ? `Bank SMS locked to A/c **${clean4}`
-                            : 'Cleared Bank A/c SMS filter',
-                          'success'
-                        );
-                      }}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        { backgroundColor: theme.primary },
-                      ]}
-                    >
-                      <Text style={styles.smallPrimaryBtnText}>Save</Text>
-                    </Pressable>
-                  </View>
-
-                  <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
-                    UPI push alerts do not contain your QR ID. Filtering isolates payments by the Added QR&apos;s UPI app and Linked Bank A/c last 4 digits (for SMS). Two different QRs on the exact same app and same bank account cannot be distinguished from OS notifications alone.
-                  </Text>
-                </View>
-              ) : null}
-
-              <ToggleRow
-                theme={theme}
-                label="Universal Mode (All UPI Apps)"
-                sub="Captures all installed payment & SMS notifications before applying the Added-QR filter"
-                value={settings.universalListenAllApps}
-                onValueChange={(v) =>
-                  updateSettings({ universalListenAllApps: v })
-                }
-              />
-              <ToggleRow
-                theme={theme}
-                label="Background Foreground Service"
-                sub="Auto-restarts on reboot & keeps listener alive"
+                label="Keep Background Sync Active"
+                sub="Keeps voice alerts working with screen off"
                 value={settings.foregroundServiceEnabled}
                 onValueChange={(v) =>
                   updateSettings({ foregroundServiceEnabled: v })
@@ -1122,7 +752,7 @@ export default function SettingsScreen() {
                     ]}
                   >
                     <Text style={styles.fullPrimaryBtnText}>
-                      2. Grant Android Notification Access
+                      2. Grant Notification Access
                     </Text>
                   </Pressable>
                 </>
@@ -1154,7 +784,7 @@ export default function SettingsScreen() {
                       { color: theme.primaryAccent },
                     ]}
                   >
-                    Enable Direct Bank SMS Backup (Android 15 Fix)
+                    Enable Bank SMS Backup
                   </Text>
                 </Pressable>
               ) : null}
@@ -1176,226 +806,6 @@ export default function SettingsScreen() {
                     Disable Battery Optimization
                   </Text>
                 </Pressable>
-              ) : null}
-
-              {!settings.universalListenAllApps ? (
-                <>
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Selected UPI Apps
-                  </Text>
-                  {WATCHED_UPI_APPS.map((app) => {
-                    const enabled = settings.watchedPackages.includes(
-                      app.packageName
-                    );
-                    return (
-                      <ToggleRow
-                        theme={theme}
-                        key={app.packageName}
-                        label={app.label}
-                        sub={app.packageName}
-                        value={enabled}
-                        onValueChange={() =>
-                          void toggleWatchedPackage(app.packageName)
-                        }
-                      />
-                    );
-                  })}
-                </>
-              ) : null}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* 4. Developer & Server Tools Sheet */}
-      <Modal
-        visible={activeSheet === 'developer'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveSheet(null)}
-      >
-        <View style={styles.sheetBackdrop}>
-          <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
-            <SheetHeader
-              theme={theme}
-              title="Developer & Server Tools"
-              onClose={() => setActiveSheet(null)}
-            />
-            <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Backend URL ({socketState.toUpperCase()})
-              </Text>
-              <TextInput
-                value={backendInput}
-                onChangeText={setBackendInput}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.background, color: theme.text },
-                ]}
-              />
-
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Device Name
-              </Text>
-              <TextInput
-                value={deviceNameInput}
-                onChangeText={setDeviceNameInput}
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.background, color: theme.text },
-                ]}
-              />
-
-              <View style={[styles.inlineRow, { marginTop: 12 }]}>
-                <Pressable
-                  onPress={async () => {
-                    await updateSettings({
-                      backendUrl: backendInput,
-                      deviceName: deviceNameInput.trim() || settings.deviceName,
-                    });
-                    showToast('Reconnecting to server...', 'info');
-                    setTimeout(() => void refreshFromServer(), 150);
-                  }}
-                  style={[
-                    styles.smallPrimaryBtn,
-                    { flex: 1, alignItems: 'center', backgroundColor: theme.primary },
-                  ]}
-                >
-                  <Text style={styles.smallPrimaryBtnText}>Save & Reconnect</Text>
-                </Pressable>
-                <Pressable
-                  onPress={async () => {
-                    const defaultUrl = getDefaultBackendUrl();
-                    setBackendInput(defaultUrl);
-                    await updateSettings({ backendUrl: defaultUrl });
-                    showToast('Reset to default cloud URL', 'info');
-                    setTimeout(() => void refreshFromServer(), 150);
-                  }}
-                  style={[
-                    styles.secondaryBtn,
-                    { backgroundColor: theme.primaryLight },
-                  ]}
-                >
-                  <Text style={[styles.secondaryBtnText, { color: theme.primaryAccent }]}>
-                    Default URL
-                  </Text>
-                </Pressable>
-              </View>
-
-              {!isCashier ? (
-                <>
-                  <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Universal Notification Parser Tester
-                  </Text>
-                  <TextInput
-                    value={sampleNotification}
-                    onChangeText={(t) => {
-                      setSamplePkg('');
-                      setSampleNotification(t);
-                    }}
-                    multiline
-                    placeholderTextColor={theme.textMuted}
-                    style={[
-                      styles.input,
-                      {
-                        minHeight: 68,
-                        textAlignVertical: 'top',
-                        backgroundColor: theme.background,
-                        color: theme.text,
-                      },
-                    ]}
-                  />
-                  <View style={[styles.inlineRow, { marginTop: 10 }]}>
-                    <Pressable
-                      onPress={() => {
-                        const digits = merchant.linkedAccountLast4 || '1234';
-                        const ref = String(Date.now()).slice(-12);
-                        setSamplePkg('sms.bank');
-                        setSampleNotification(
-                          `Bank Alert - Your A/c XX${digits} is credited with INR 500.00 via UPI/CR/${ref}`
-                        );
-                      }}
-                      style={[
-                        styles.secondaryBtn,
-                        { flex: 1, backgroundColor: theme.primaryLight },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.secondaryBtnText,
-                          { color: theme.primaryAccent },
-                        ]}
-                      >
-                        Bank SMS
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={handleTestParser}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        {
-                          flex: 1,
-                          alignItems: 'center',
-                          backgroundColor: theme.primary,
-                        },
-                      ]}
-                    >
-                      <Text style={styles.smallPrimaryBtnText}>Parse & Speak</Text>
-                    </Pressable>
-                  </View>
-
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginTop: 16,
-                      marginBottom: 6,
-                    }}
-                  >
-                    <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
-                      Captured Android Notifications ({recentNotificationsLog.length})
-                    </Text>
-                    <Pressable onPress={() => void refreshDiagnosticLog()}>
-                      <MaterialCommunityIcons
-                        name="refresh"
-                        size={16}
-                        color={theme.primaryAccent}
-                      />
-                    </Pressable>
-                  </View>
-                  {recentNotificationsLog.length === 0 ? (
-                    <Text style={[styles.toggleSub, { color: theme.textMuted }]}>
-                      No notifications captured yet. Ensure Notification Access is enabled above and receive a payment or test alert.
-                    </Text>
-                  ) : (
-                    recentNotificationsLog.map((item, idx) => (
-                      <View
-                        key={`${item.ts}_${idx}`}
-                        style={[
-                          styles.healthCard,
-                          {
-                            backgroundColor: theme.background,
-                            flexDirection: 'column',
-                            alignItems: 'flex-start',
-                            marginBottom: 6,
-                          },
-                        ]}
-                      >
-                        <Text style={[styles.toggleSub, { color: theme.primaryAccent, fontFamily: FontFamily.bold }]}>
-                          {item.pkg} • {item.outcome}
-                        </Text>
-                        <Text style={[styles.toggleSub, { color: theme.textSecondary }]} numberOfLines={2}>
-                          {item.preview}
-                        </Text>
-                      </View>
-                    ))
-                  )}
-                </>
               ) : null}
             </ScrollView>
           </View>

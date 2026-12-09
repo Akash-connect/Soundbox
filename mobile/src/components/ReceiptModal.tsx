@@ -34,23 +34,6 @@ function formatFullDate(iso: string): string {
   }
 }
 
-function formatSourceLabel(source: string): string {
-  switch (source) {
-    case 'android-listener':
-      return 'On-Device UPI Listener';
-    case 'razorpay-webhook':
-      return 'Razorpay Webhook';
-    case 'phonepe-webhook':
-      return 'PhonePe PG Webhook';
-    case 'fcm-push':
-      return 'Cloud FCM Push';
-    case 'simulator':
-      return 'Test Payment';
-    default:
-      return source || 'UPI Webhook';
-  }
-}
-
 export function ReceiptModal({
   transaction,
   onClose,
@@ -123,11 +106,6 @@ export function ReceiptModal({
               theme={theme}
               label="Time"
               value={formatFullDate(transaction.createdAt)}
-            />
-            <DetailRow
-              theme={theme}
-              label="Detection"
-              value={formatSourceLabel(transaction.source)}
             />
             <Pressable
               onPress={handleCopyUtr}

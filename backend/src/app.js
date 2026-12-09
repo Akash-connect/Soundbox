@@ -12,6 +12,11 @@ import {
 } from './webhooks.js';
 import { renderCheckoutHtml } from './checkoutPage.js';
 import { hashPin, signJwt, verifyJwt, verifyPin } from './auth.js';
+import {
+  normalizeMobileNumber,
+  normalizeVpa,
+  validateAdminRegistration,
+} from './qrHelpers.js';
 import { OtpService } from './otpService.js';
 import { dispatchPushAlerts } from './pushService.js';
 import { logger } from './logger.js';
@@ -151,6 +156,232 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const merchant = await store.getOrCreateMerchant(req.params.merchantId);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(renderCheckoutHtml(merchant));
+  });
+
+  app.post('/api/auth/check-mobile', authLimiter, async (req, res) => {
+    try {
+      const normalized = normalizeMobileNumber(req.body?.phone);
+      if (!normalized) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+      }
+      const existing = await store.findMerchantByPhone(normalized);
+      if (existing) {
+        return res.status(409).json({
+          available: false,
+          error: 'This mobile number is already registered. Please Login as Admin.',
+        });
+      }
+      res.json({ available: true, phone: normalized });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/register', authLimiter, async (req, res) => {
+    try {
+      const {
+        name,
+        phone,
+        password,
+        language = 'en-IN',
+        vpa,
+        rawQrUri,
+        merchantCode = '',
+        deviceName = 'Admin Phone',
+        deviceId,
+      } = req.body || {};
+
+      const { cleanName, cleanPhone, cleanPassword, cleanVpa } = validateAdminRegistration({
+        name,
+        phone,
+        password,
+        vpa,
+      });
+
+      const passwordHash = hashPin(cleanPassword);
+      const merchant = await store.registerAdminAccount({
+        name: cleanName,
+        phone: cleanPhone,
+        passwordHash,
+        language,
+        vpa: cleanVpa,
+        rawQrUri,
+        merchantCode,
+      });
+
+      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
+      const device = await store.registerDevice({
+        deviceId: assignedDeviceId,
+        merchantId: merchant.merchantId,
+        deviceName,
+        role: 'owner',
+      });
+
+      const token = signJwt(
+        {
+          merchantId: merchant.merchantId,
+          deviceId: device.deviceId,
+          role: 'owner',
+        },
+        jwtSecret
+      );
+
+      res.status(201).json({ merchant, device, token });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/login', authLimiter, async (req, res) => {
+    try {
+      const {
+        phone,
+        password,
+        deviceName = 'Admin Phone',
+        deviceId,
+      } = req.body || {};
+
+      const normalizedPhone = normalizeMobileNumber(phone);
+      if (!normalizedPhone) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+      }
+      if (!password || String(password).length < 6) {
+        return res.status(400).json({ error: 'Enter your password (min 6 characters)' });
+      }
+
+      const merchant = await store.findMerchantByPhone(normalizedPhone);
+      if (!merchant) {
+        return res.status(401).json({ error: 'Invalid mobile number or password' });
+      }
+
+      const authRec = await store.getMerchantAuthRecord(merchant.merchantId);
+      if (!authRec?.owner_password_hash || !verifyPin(String(password), authRec.owner_password_hash)) {
+        return res.status(401).json({ error: 'Invalid mobile number or password' });
+      }
+
+      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
+      const device = await store.registerDevice({
+        deviceId: assignedDeviceId,
+        merchantId: merchant.merchantId,
+        deviceName,
+        role: 'owner',
+      });
+
+      const token = signJwt(
+        {
+          merchantId: merchant.merchantId,
+          deviceId: device.deviceId,
+          role: 'owner',
+        },
+        jwtSecret
+      );
+
+      res.json({ merchant, device, token });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/forgot-password/request', authLimiter, async (req, res) => {
+    try {
+      const normalizedPhone = normalizeMobileNumber(req.body?.phone);
+      if (!normalizedPhone) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+      }
+      const merchant = await store.findMerchantByPhone(normalizedPhone);
+      if (!merchant) {
+        return res.status(404).json({ error: 'No Admin account found for this mobile number' });
+      }
+
+      if (otp?.msg91AuthKey) {
+        const result = await otp.requestOtp({
+          phone: normalizedPhone,
+          merchantId: merchant.merchantId,
+        });
+        return res.json({
+          mode: 'otp',
+          phone: normalizedPhone,
+          expiresInSeconds: result.expiresInSeconds,
+          ...(result.devOtpPreview ? { devOtpPreview: result.devOtpPreview } : {}),
+        });
+      }
+
+      res.json({
+        mode: 'vpa',
+        phone: normalizedPhone,
+      });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/forgot-password/reset', authLimiter, async (req, res) => {
+    try {
+      const {
+        phone,
+        newPassword,
+        otp: code,
+        vpa,
+        deviceName = 'Admin Phone',
+        deviceId,
+      } = req.body || {};
+
+      const normalizedPhone = normalizeMobileNumber(phone);
+      if (!normalizedPhone) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+      }
+      const cleanPassword = String(newPassword || '').trim();
+      if (cleanPassword.length < 6 || cleanPassword.length > 100) {
+        return res.status(400).json({ error: 'New password must be at least 6 characters' });
+      }
+
+      const merchant = await store.findMerchantByPhone(normalizedPhone);
+      if (!merchant) {
+        return res.status(401).json({ error: 'Invalid verification details for this mobile number' });
+      }
+
+      if (otp?.msg91AuthKey || (code && !vpa)) {
+        const verified = await otp.verifyOtp({
+          phone: normalizedPhone,
+          otp: code,
+          merchantId: merchant.merchantId,
+        });
+        if (!verified.valid) {
+          return res.status(401).json({ error: verified.reason || 'Invalid or expired OTP' });
+        }
+      } else {
+        const cleanVpa = normalizeVpa(vpa);
+        if (!cleanVpa || !merchant.vpa || cleanVpa !== normalizeVpa(merchant.vpa)) {
+          return res.status(401).json({ error: 'Registered Shop UPI ID did not match.' });
+        }
+      }
+
+      const passwordHash = hashPin(cleanPassword);
+      const updatedMerchant = await store.updateMerchant(merchant.merchantId, {
+        ownerPasswordHash: passwordHash,
+      });
+
+      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
+      const device = await store.registerDevice({
+        deviceId: assignedDeviceId,
+        merchantId: updatedMerchant.merchantId,
+        deviceName,
+        role: 'owner',
+      });
+
+      const token = signJwt(
+        {
+          merchantId: updatedMerchant.merchantId,
+          deviceId: device.deviceId,
+          role: 'owner',
+        },
+        jwtSecret
+      );
+
+      res.json({ merchant: updatedMerchant, device, token });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
   });
 
   app.post('/api/auth/otp/request', authLimiter, async (req, res) => {

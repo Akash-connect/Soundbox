@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -7,7 +8,13 @@ import {
   Text,
   View,
 } from 'react-native';
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  CameraView,
+  scanFromURLAsync,
+  useCameraPermissions,
+} from 'expo-camera';
+import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { parseUpiQrUri } from '../utils/upiParser';
@@ -19,6 +26,45 @@ export interface ScannedUpiResult {
   businessName?: string;
   merchantCode?: string;
   rawQrUri?: string;
+}
+
+export async function pickAndDecodeQrFromGallery(): Promise<{
+  cancelled?: boolean;
+  upi?: ScannedUpiResult;
+  error?: string;
+}> {
+  if (Platform.OS === 'web') {
+    return { error: 'Gallery QR scanning is available on Android/iOS.' };
+  }
+  const picked = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    quality: 1,
+    allowsEditing: false,
+  });
+  if (picked.canceled || !picked.assets?.length) {
+    return { cancelled: true };
+  }
+
+  const assetUri = picked.assets[0]?.uri;
+  if (!assetUri) {
+    return { error: 'Could not open selected image.' };
+  }
+
+  const results = await scanFromURLAsync(assetUri, ['qr']).catch(() => []);
+  if (!results || results.length === 0) {
+    return { error: 'No QR code detected in this image. Try a clearer crop.' };
+  }
+
+  for (const item of results) {
+    const raw = String(item?.data || '').trim();
+    if (!raw) continue;
+    const parsed = parseUpiQrUri(raw);
+    if (parsed) return { upi: parsed };
+  }
+
+  return {
+    error: 'Image does not contain a valid UPI QR code.',
+  };
 }
 
 interface QrScannerViewProps {
@@ -33,18 +79,22 @@ export function QrScannerView({
   onScannedUpi,
 }: QrScannerViewProps) {
   const { theme, showToast } = useSoundbox();
+  const insets = useSafeAreaInsets();
   const [permission, requestPermission] = useCameraPermissions();
   const [locked, setLocked] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [pickingGallery, setPickingGallery] = useState(false);
 
   useEffect(() => {
     if (active) {
       setLocked(false);
+    } else {
+      setTorchOn(false);
     }
   }, [active]);
 
-  const handleBarcodeScanned = ({ data }: { data: string }) => {
-    if (locked || !active) return;
-    const parsed = parseUpiQrUri(data);
+  const handleDecodedPayload = (rawData: string) => {
+    const parsed = parseUpiQrUri(rawData);
     if (!parsed) {
       setLocked(true);
       showToast('Not a valid UPI QR code. Try again.', 'error');
@@ -60,18 +110,70 @@ export function QrScannerView({
     onClose();
   };
 
+  const handleBarcodeScanned = ({ data }: { data: string }) => {
+    if (locked || !active) return;
+    handleDecodedPayload(data);
+  };
+
+  const handlePickFromGallery = async () => {
+    if (pickingGallery) return;
+    setPickingGallery(true);
+    try {
+      const res = await pickAndDecodeQrFromGallery();
+      if (res.cancelled) return;
+      if (res.error) {
+        showToast(res.error, 'error');
+        return;
+      }
+      if (res.upi) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        onScannedUpi(res.upi);
+        onClose();
+      }
+    } finally {
+      setPickingGallery(false);
+    }
+  };
+
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          { paddingTop: Math.max(insets.top + 12, 20) },
+        ]}
+      >
         <Text style={styles.title}>Scan Existing Shop QR</Text>
-        <Pressable
-          onPress={onClose}
-          accessibilityLabel="Close QR scanner"
-          accessibilityRole="button"
-          style={styles.closeBtn}
-        >
-          <MaterialCommunityIcons name="close" size={22} color="#FFFFFF" />
-        </Pressable>
+        <View style={styles.headerActions}>
+          {permission?.granted && Platform.OS !== 'web' ? (
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                setTorchOn((t) => !t);
+              }}
+              accessibilityLabel={torchOn ? 'Turn off flashlight' : 'Turn on flashlight'}
+              accessibilityRole="button"
+              style={[
+                styles.closeBtn,
+                torchOn && { backgroundColor: '#F59E0B' },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name={torchOn ? 'flashlight' : 'flashlight-off'}
+                size={20}
+                color="#FFFFFF"
+              />
+            </Pressable>
+          ) : null}
+          <Pressable
+            onPress={onClose}
+            accessibilityLabel="Close QR scanner"
+            accessibilityRole="button"
+            style={styles.closeBtn}
+          >
+            <MaterialCommunityIcons name="close" size={22} color="#FFFFFF" />
+          </Pressable>
+        </View>
       </View>
 
       {Platform.OS === 'web' ? (
@@ -79,7 +181,7 @@ export function QrScannerView({
           <MaterialCommunityIcons name="camera-off" size={44} color="#94A3B8" />
           <Text style={styles.permTitle}>Camera Scanner on Mobile Only</Text>
           <Text style={styles.permSub}>
-            Paste your upi://pay link or UPI ID directly, or scan on Android/iOS.
+            Enter your UPI ID directly, or scan on Android/iOS.
           </Text>
         </View>
       ) : !permission ? (
@@ -93,13 +195,23 @@ export function QrScannerView({
           />
           <Text style={styles.permTitle}>Camera Permission Needed</Text>
           <Text style={styles.permSub}>
-            Point your camera at any PhonePe, GPay, Paytm, BharatPe, or Bank UPI QR sticker to import it automatically.
+            Point your camera at any PhonePe, GPay, Paytm, BharatPe, or Bank UPI QR sticker, or upload from Gallery.
           </Text>
           <Pressable
             onPress={() => void requestPermission()}
             style={[styles.permBtn, { backgroundColor: theme.primary }]}
           >
             <Text style={styles.permBtnText}>Allow Camera</Text>
+          </Pressable>
+          <Pressable
+            disabled={pickingGallery}
+            onPress={() => void handlePickFromGallery()}
+            style={[styles.gallerySecondaryBtn, { marginTop: 12 }]}
+          >
+            <MaterialCommunityIcons name="image-outline" size={18} color="#FFFFFF" />
+            <Text style={styles.galleryBtnText}>
+              {pickingGallery ? 'Reading QR Image...' : 'Upload QR from Gallery'}
+            </Text>
           </Pressable>
         </View>
       ) : (
@@ -108,15 +220,37 @@ export function QrScannerView({
             <CameraView
               style={StyleSheet.absoluteFill}
               facing="back"
+              enableTorch={torchOn}
               barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
               onBarcodeScanned={handleBarcodeScanned}
             />
           ) : null}
-          <View style={styles.reticleOverlay}>
+          <View
+            style={[
+              styles.reticleOverlay,
+              { paddingBottom: Math.max(insets.bottom + 20, 28) },
+            ]}
+          >
+            <View style={{ flex: 1 }} />
             <View style={styles.reticleFrame} />
             <Text style={styles.scanHint}>
               Align any PhonePe, GPay, Paytm, BharatPe, or Bank UPI QR inside the frame
             </Text>
+            <View style={{ flex: 1 }} />
+            <Pressable
+              disabled={pickingGallery}
+              onPress={() => void handlePickFromGallery()}
+              style={styles.galleryFloatingBtn}
+            >
+              {pickingGallery ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <MaterialCommunityIcons name="image-outline" size={18} color="#FFFFFF" />
+              )}
+              <Text style={styles.galleryBtnText}>
+                {pickingGallery ? 'Scanning Photo...' : 'Upload QR from Gallery'}
+              </Text>
+            </Pressable>
           </View>
         </View>
       )}
@@ -141,7 +275,11 @@ export function QrScannerModal({
       animationType="slide"
       onRequestClose={onClose}
     >
-      <QrScannerView active={visible} onClose={onClose} onScannedUpi={onScannedUpi} />
+      <QrScannerView
+        active={visible}
+        onClose={onClose}
+        onScannedUpi={onScannedUpi}
+      />
     </Modal>
   );
 }
@@ -158,6 +296,11 @@ const styles = StyleSheet.create({
     paddingTop: 52,
     paddingBottom: 16,
     paddingHorizontal: 20,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   title: {
     color: '#FFFFFF',
@@ -235,5 +378,30 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 999,
+  },
+  galleryFloatingBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(15, 23, 42, 0.86)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 999,
+  },
+  gallerySecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 14,
+  },
+  galleryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
   },
 });

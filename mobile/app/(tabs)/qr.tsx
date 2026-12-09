@@ -25,10 +25,7 @@ import {
   tabularNumsStyle,
 } from '@/src/constants/theme';
 import {
-  QR_PROVIDER_APP_GROUPS,
   buildUpiQrUri,
-  inferQrProviderFromVpa,
-  parseUpiQrUri,
 } from '@/src/utils/upiParser';
 import { QrPinRequiredError } from '@/src/services/soundboxApi';
 import { QrScannerModal } from '@/src/components/QrScannerModal';
@@ -68,22 +65,6 @@ export default function QrStandeeScreen() {
   );
   const [draftOwnerPin, setDraftOwnerPin] = useState('');
   const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
-  const [importUri, setImportUri] = useState('');
-
-  const activeProviderLabel = useMemo(() => {
-    if (merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0) {
-      const match = QR_PROVIDER_APP_GROUPS.find(
-        (g) => g.packages.join(',') === merchant.qrAllowedPackages?.join(',')
-      );
-      if (match) return match.label;
-    }
-    return inferQrProviderFromVpa(merchant.vpa).label;
-  }, [merchant.vpa, merchant.qrAllowedPackages]);
-
-  const draftInferredProvider = useMemo(
-    () => inferQrProviderFromVpa(draftVpa),
-    [draftVpa]
-  );
 
   const parsedAmount = Number(fixedAmount);
 
@@ -157,24 +138,6 @@ export default function QrStandeeScreen() {
     } catch {
       await Share.share({ message: `Pay ${merchant.businessName}: ${merchant.vpa}` });
     }
-  };
-
-  const handleImportUpiUri = () => {
-    const parsed = parseUpiQrUri(importUri);
-    if (!parsed) {
-      showToast('Paste a valid upi://pay?pa=... link', 'error');
-      return;
-    }
-    setDraftVpa(parsed.vpa);
-    if (parsed.businessName) setDraftName(parsed.businessName);
-    setDraftMc(parsed.merchantCode || '');
-    setDraftRawQrUri(parsed.rawQrUri);
-    setDraftAllowedPackages(undefined);
-    setImportUri('');
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-      () => {}
-    );
-    showToast(`Imported ${parsed.vpa}`, 'success');
   };
 
   const handleSaveProfile = async () => {
@@ -276,7 +239,7 @@ export default function QrStandeeScreen() {
               color={theme.textSecondary}
             />
             <Text style={[styles.editPillText, { color: theme.textSecondary }]}>
-              Edit / Paste UPI
+              Edit Name
             </Text>
           </Pressable>
         </View>
@@ -295,7 +258,7 @@ export default function QrStandeeScreen() {
             No Shop QR Added Yet
           </Text>
           <Text style={[styles.isolationSub, { color: theme.textMuted, textAlign: 'center', marginTop: 6 }]}>
-            Scan your existing PhonePe, GPay, Paytm, BharatPe or Bank QR sticker or enter your UPI ID manually.
+            Scan your existing PhonePe, GPay, Paytm, BharatPe or Bank QR sticker.
           </Text>
           <Pressable
             onPress={() => {
@@ -424,53 +387,33 @@ export default function QrStandeeScreen() {
         ]}
       >
         <MaterialCommunityIcons
-          name={
-            isCashier
-              ? 'cloud-sync-outline'
-              : settings.onlyAddedQrAlerts
-                ? 'shield-check'
-                : 'shield-off-outline'
-          }
+          name={isCashier ? 'cloud-sync-outline' : 'cellphone-link'}
           size={18}
-          color={
-            isCashier
-              ? theme.primaryAccent
-              : settings.onlyAddedQrAlerts
-                ? theme.success
-                : theme.textMuted
-          }
+          color={theme.primaryAccent}
         />
         <View style={{ flex: 1 }}>
           {isCashier ? (
             <>
               <Text style={[styles.isolationTitle, { color: theme.text }]}>
-                Cashier Live Sync ({merchant.businessName || merchant.vpa})
+                Cashier Mode • {merchant.businessName || merchant.vpa}
               </Text>
               <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
-                Read-only Shop QR standee. Alerts arrive automatically when the shop admin phone receives payments on {merchant.vpa}.
-              </Text>
-              <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
-                Cloud Channel: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} connected)` : socketState}
+                {socketState === 'connected'
+                  ? 'Live payment alerts synced with shop admin phone.'
+                  : 'Syncing with shop admin phone...'}
               </Text>
             </>
           ) : (
             <>
               <Text style={[styles.isolationTitle, { color: theme.text }]}>
-                {settings.onlyAddedQrAlerts
-                  ? `Only Added QR Mode Active (${activeProviderLabel})`
-                  : 'Listening to All QRs & Apps'}
+                {merchant.pairingCode
+                  ? `Cashier Pairing Code: ${merchant.pairingCode}`
+                  : merchant.businessName || 'Shop QR Active'}
               </Text>
               <Text style={[styles.isolationSub, { color: theme.textMuted }]}>
-                {settings.onlyAddedQrAlerts
-                  ? merchant.linkedAccountLast4
-                    ? `Blocks other UPI apps and Bank SMS not ending in **${merchant.linkedAccountLast4}`
-                    : `Ignores payments received on other UPI apps. Tap Edit / Scan to add Bank A/c last 4 for Bank SMS.`
-                  : 'All incoming UPI & Bank SMS alerts will announce'}
-              </Text>
-              <Text style={[styles.isolationSub, { color: theme.primaryAccent, marginTop: 4 }]}>
-                Multi-Device Sync: {socketState === 'connected' ? `Live (${Math.max(1, connectedDevices.length)} device${connectedDevices.length === 1 ? '' : 's'} linked to ${merchant.vpa})` : `Channel ${merchant.merchantId} • ${socketState}`}
-                {merchant.pairingCode ? ` • Fixed Code: ${merchant.pairingCode}` : ''}
-                {merchant.hasOwnerPin ? ' • PIN Protected' : ''}
+                {socketState === 'connected' && connectedDevices.length > 1
+                  ? `${connectedDevices.length} devices connected live`
+                  : 'Share the pairing code in Settings to add Cashier phones'}
               </Text>
             </>
           )}
@@ -624,7 +567,7 @@ export default function QrStandeeScreen() {
               keyboardShouldPersistTaps="handled"
             >
               <Text style={[styles.sheetTitle, { color: theme.text }]}>
-                Merchant UPI Details
+                Shop Display Name
               </Text>
 
               <Pressable
@@ -641,12 +584,12 @@ export default function QrStandeeScreen() {
                   color={theme.primaryAccent}
                 />
                 <Text style={[styles.scanCtaText, { color: theme.primaryAccent }]}>
-                  Scan Existing Shop QR Sticker
+                  Scan Another Shop QR Sticker
                 </Text>
               </Pressable>
 
               <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                Shop Display Name
+                Shop Name
               </Text>
               <TextInput
                 value={draftName}
@@ -659,193 +602,59 @@ export default function QrStandeeScreen() {
                 ]}
               />
 
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  { color: theme.textMuted, marginTop: 12 },
-                ]}
-              >
-                Universal UPI ID (VPA)
-              </Text>
-              <TextInput
-                value={draftVpa}
-                onChangeText={(val) => {
-                  setDraftVpa(val);
-                  setDraftRawQrUri(undefined);
-                  setDraftAllowedPackages(undefined);
-                }}
-                autoCapitalize="none"
-                placeholder="merchant@ybl / @okaxis / @paytm"
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.textInput,
-                  { backgroundColor: theme.background, color: theme.text },
-                ]}
-              />
-
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  { color: theme.textMuted, marginTop: 12 },
-                ]}
-              >
-                QR Receiving App ({draftInferredProvider.label})
-              </Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={{ marginBottom: 4 }}
-              >
-                <View style={styles.chipRow}>
-                  {QR_PROVIDER_APP_GROUPS.map((grp) => {
-                    const active =
-                      (draftAllowedPackages &&
-                        draftAllowedPackages.join(',') === grp.packages.join(',')) ||
-                      (!draftAllowedPackages &&
-                        draftInferredProvider.packages.join(',') ===
-                          grp.packages.join(','));
-                    return (
-                      <Pressable
-                        key={grp.id}
-                        onPress={() => setDraftAllowedPackages(grp.packages)}
-                        style={[
-                          styles.providerChip,
-                          {
-                            backgroundColor: active
-                              ? theme.primary
-                              : theme.background,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.providerChipText,
-                            { color: active ? '#FFFFFF' : theme.textSecondary },
-                          ]}
-                        >
-                          {grp.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  { color: theme.textMuted, marginTop: 12 },
-                ]}
-              >
-                Linked Bank A/c Last 4 Digits (Bank SMS Filter)
-              </Text>
-              <TextInput
-                value={draftLast4}
-                onChangeText={(val) =>
-                  setDraftLast4(val.replace(/\D/g, '').slice(0, 4))
-                }
-                keyboardType="number-pad"
-                maxLength={4}
-                placeholder="Last 4 digits of linked bank account (optional)"
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.textInput,
-                  { backgroundColor: theme.background, color: theme.text },
-                ]}
-              />
-
               {pinRequiredMsg ? (
-                <View
-                  style={[
-                    styles.isolationCard,
-                    { backgroundColor: theme.dangerLight || theme.primaryLight },
-                  ]}
-                >
-                  <MaterialCommunityIcons
-                    name="lock-alert-outline"
-                    size={18}
-                    color={theme.danger || theme.primaryAccent}
-                  />
-                  <Text
+                <>
+                  <View
                     style={[
-                      styles.isolationSub,
-                      {
-                        flex: 1,
-                        marginTop: 0,
-                        color: theme.danger || theme.primaryAccent,
-                        fontFamily: FontFamily.bold,
-                      },
+                      styles.isolationCard,
+                      { backgroundColor: theme.dangerLight || theme.primaryLight },
                     ]}
                   >
-                    {pinRequiredMsg}
-                  </Text>
-                </View>
-              ) : null}
+                    <MaterialCommunityIcons
+                      name="lock-alert-outline"
+                      size={18}
+                      color={theme.danger || theme.primaryAccent}
+                    />
+                    <Text
+                      style={[
+                        styles.isolationSub,
+                        {
+                          flex: 1,
+                          marginTop: 0,
+                          color: theme.danger || theme.primaryAccent,
+                          fontFamily: FontFamily.bold,
+                        },
+                      ]}
+                    >
+                      {pinRequiredMsg}
+                    </Text>
+                  </View>
 
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  { color: theme.textMuted, marginTop: 12 },
-                ]}
-              >
-                {pinRequiredMsg
-                  ? 'Enter Owner PIN to Join Shared QR'
-                  : 'Owner / Sync PIN (Optional, Protects Shared QR)'}
-              </Text>
-              <TextInput
-                value={draftOwnerPin}
-                onChangeText={(val) =>
-                  setDraftOwnerPin(val.replace(/\D/g, '').slice(0, 6))
-                }
-                keyboardType="number-pad"
-                secureTextEntry
-                maxLength={6}
-                placeholder="4-6 digits (leave blank for instant auto-sync)"
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.textInput,
-                  { backgroundColor: theme.background, color: theme.text },
-                ]}
-              />
-
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  { color: theme.textMuted, marginTop: 14 },
-                ]}
-              >
-                Or Paste UPI QR Link
-              </Text>
-              <View style={styles.importRow}>
-                <TextInput
-                  value={importUri}
-                  onChangeText={setImportUri}
-                  autoCapitalize="none"
-                  placeholder="Paste upi://pay?pa=..."
-                  placeholderTextColor={theme.textMuted}
-                  style={[
-                    styles.textInput,
-                    {
-                      flex: 1,
-                      backgroundColor: theme.background,
-                      color: theme.text,
-                    },
-                  ]}
-                />
-                <Pressable
-                  onPress={handleImportUpiUri}
-                  style={[
-                    styles.importBtn,
-                    { backgroundColor: theme.primaryLight },
-                  ]}
-                >
                   <Text
-                    style={[styles.importBtnText, { color: theme.primaryAccent }]}
+                    style={[
+                      styles.fieldLabel,
+                      { color: theme.textMuted, marginTop: 12 },
+                    ]}
                   >
-                    Import
+                    Enter Owner PIN
                   </Text>
-                </Pressable>
-              </View>
+                  <TextInput
+                    value={draftOwnerPin}
+                    onChangeText={(val) =>
+                      setDraftOwnerPin(val.replace(/\D/g, '').slice(0, 6))
+                    }
+                    keyboardType="number-pad"
+                    secureTextEntry
+                    maxLength={6}
+                    placeholder="4-6 digit Owner PIN"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.textInput,
+                      { backgroundColor: theme.background, color: theme.text },
+                    ]}
+                  />
+                </>
+              ) : null}
 
               <Pressable
                 onPress={handleSaveProfile}
@@ -858,7 +667,7 @@ export default function QrStandeeScreen() {
                   },
                 ]}
               >
-                <Text style={styles.primaryBtnText}>Save QR Details</Text>
+                <Text style={styles.primaryBtnText}>Save</Text>
               </Pressable>
             </ScrollView>
           </Pressable>

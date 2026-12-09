@@ -8,7 +8,6 @@ import {
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -27,16 +26,7 @@ import { TransactionRow } from '@/src/components/TransactionRow';
 import { ReceiptModal } from '@/src/components/ReceiptModal';
 import { SkeletonList } from '@/src/components/SkeletonList';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
-import {
-  QR_PROVIDER_APP_GROUPS,
-  WATCHED_UPI_APPS,
-  inferQrProviderFromVpa,
-} from '@/src/utils/upiParser';
 import { PaymentTransaction } from '@/src/types/soundbox';
-
-const SIM_APPS = Array.from(
-  new Set(WATCHED_UPI_APPS.slice(0, 8).map((a) => a.label.replace(' Business', '')))
-).slice(0, 6);
 
 export default function SoundboxHomeScreen() {
   const router = useRouter();
@@ -54,7 +44,6 @@ export default function SoundboxHomeScreen() {
     isListenerBound,
     smsPermissionGranted,
     sensitiveRedactedSeen,
-    recentNotificationsLog,
     ttsLanguageAvailable,
     mediaVolumePercent,
     volumeDndBlocked,
@@ -64,10 +53,8 @@ export default function SoundboxHomeScreen() {
     syncError,
     updateSettings,
     refreshFromServer,
-    simulatePayment,
     replayTransactionVoice,
     stopVoiceAlerts,
-    playChimeTest,
     testSampleAnnouncement,
     openAndroidNotificationSettings,
     openAppInfoSettings,
@@ -80,12 +67,6 @@ export default function SoundboxHomeScreen() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
-  const [showSimModal, setShowSimModal] = useState(false);
-  const [simAmount, setSimAmount] = useState('100');
-  const [simPayerName, setSimPayerName] = useState('');
-  const [simApp, setSimApp] = useState(
-    () => inferQrProviderFromVpa(merchant.vpa).label || SIM_APPS[0] || 'UPI'
-  );
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -115,8 +96,6 @@ export default function SoundboxHomeScreen() {
         (androidListenerStatus === 'authorized' ||
           smsPermissionGranted ||
           socketState === 'connected'));
-
-  const latestDiag = recentNotificationsLog[0] || null;
 
   const appBreakdownEntries = useMemo(() => {
     const entries = Object.entries(summary.byApp).sort((a, b) => b[1] - a[1]);
@@ -176,36 +155,15 @@ export default function SoundboxHomeScreen() {
                       ? 'Soundbox Muted'
                       : isCashier
                         ? `Cashier • ${
-                            socketState === 'connected'
-                              ? 'Live Cloud Alerts'
-                              : `Syncing (${socketState})`
+                            socketState === 'connected' ? 'Live Alerts' : 'Syncing'
                           }`
                         : needsAndroidPermission
                           ? 'Notification Access Needed'
-                          : androidListenerStatus === 'authorized'
-                            ? `${
-                                settings.onlyAddedQrAlerts
-                                  ? `Listening • Only ${
-                                      (merchant.qrAllowedPackages?.length
-                                        ? QR_PROVIDER_APP_GROUPS.find(
-                                            (g) =>
-                                              g.packages.join(',') ===
-                                              merchant.qrAllowedPackages?.join(',')
-                                          )?.label
-                                        : undefined) ||
-                                      inferQrProviderFromVpa(merchant.vpa).label
-                                    }`
-                                  : 'Listening • All QRs'
-                              }${
-                                socketState === 'connected'
-                                  ? ` • ${Math.max(1, connectedDevices.length)} Live`
-                                  : ''
-                              }`
-                            : isListening
-                              ? `Listening • ${Math.max(1, connectedDevices.length)} device${
-                                  connectedDevices.length > 1 ? 's' : ''
-                                }`
-                              : 'Cloud Sync Ready'}
+                          : isListening
+                            ? connectedDevices.length > 1
+                              ? `Listening • ${connectedDevices.length} Live`
+                              : 'Listening for Payments'
+                            : 'Ready'}
                 </Text>
               </View>
             </View>
@@ -359,28 +317,6 @@ export default function SoundboxHomeScreen() {
               <Text style={styles.primaryPillText}>Test Voice</Text>
             </Pressable>
 
-            {!isCashier ? (
-              <Pressable
-                onPress={() => setShowSimModal(true)}
-                style={({ pressed }) => [
-                  styles.secondaryPill,
-                  { backgroundColor: theme.primaryLight },
-                  pressed && { opacity: 0.75 },
-                ]}
-              >
-                <MaterialCommunityIcons
-                  name="flash-outline"
-                  size={16}
-                  color={theme.primaryAccent}
-                />
-                <Text
-                  style={[styles.secondaryPillText, { color: theme.primaryAccent }]}
-                >
-                  Simulate Pay
-                </Text>
-              </Pressable>
-            ) : null}
-
             <Pressable
               onPress={() => router.push('/qr')}
               style={({ pressed }) => [
@@ -468,16 +404,14 @@ export default function SoundboxHomeScreen() {
           </View>
         ) : null}
 
-        {/* Direct Bank SMS Backup Card (Required on Android 15+ when SMS notifications are redacted, or when personal GPay/PhonePe only sends SMS) */}
-        {!isCashier && Platform.OS === 'android' && !smsPermissionGranted ? (
+        {/* Direct Bank SMS Backup Card (shown only when Android redacts bank notifications) */}
+        {!isCashier && Platform.OS === 'android' && !smsPermissionGranted && sensitiveRedactedSeen ? (
           <View
             style={[
               styles.permGuardCard,
               cardShadowStyle,
               {
-                backgroundColor: sensitiveRedactedSeen
-                  ? theme.dangerLight
-                  : theme.surface,
+                backgroundColor: theme.dangerLight,
               },
             ]}
           >
@@ -485,38 +419,21 @@ export default function SoundboxHomeScreen() {
               <MaterialCommunityIcons
                 name="message-text-lock-outline"
                 size={20}
-                color={sensitiveRedactedSeen ? theme.danger : theme.primaryAccent}
+                color={theme.danger}
               />
               <Text
                 style={[
                   styles.permGuardTitle,
-                  {
-                    color: sensitiveRedactedSeen ? theme.danger : theme.text,
-                  },
+                  { color: theme.danger },
                 ]}
               >
-                {sensitiveRedactedSeen
-                  ? 'Android 15 Hid Bank SMS from Notifications!'
-                  : 'Enable Direct Bank SMS Backup'}
+                Bank SMS Hidden by Android
               </Text>
             </View>
             <Text style={[styles.permGuardSub, { color: theme.textSecondary }]}>
-              {sensitiveRedactedSeen
-                ? 'Your phone redacted a financial notification ("Sensitive notification content hidden"). Allow Direct Bank SMS Backup so real UPI payments still speak reliably.'
-                : 'Catches real UPI payments from SBI, HDFC, ICICI, Axis, Kotak, etc. even if GPay/PhonePe hides or suppresses push alerts on Android 14/15.'}
+              Your phone hid a bank payment alert. Allow Bank SMS Backup so payment voice alerts still ring reliably.
             </Text>
             <View style={styles.permGuardBtns}>
-              <Pressable
-                onPress={() => void openAppInfoSettings()}
-                style={[
-                  styles.permGuardSecondaryBtn,
-                  { backgroundColor: theme.background },
-                ]}
-              >
-                <Text style={[styles.permGuardSecondaryText, { color: theme.text }]}>
-                  App Info
-                </Text>
-              </Pressable>
               <Pressable
                 onPress={() => void requestSmsBackupAccess()}
                 style={[
@@ -529,78 +446,6 @@ export default function SoundboxHomeScreen() {
                 </Text>
               </Pressable>
             </View>
-          </View>
-        ) : null}
-
-        {/* Live Capture / Cashier Sync Status Strip on Android */}
-        {Platform.OS === 'android' ? (
-          <View
-            style={[
-              styles.liveDiagCard,
-              cardShadowStyle,
-              { backgroundColor: theme.surface },
-            ]}
-          >
-            {isCashier ? (
-              <>
-                <View style={styles.liveDiagRow}>
-                  <Text style={[styles.liveDiagBadge, { color: theme.primaryAccent }]}>
-                    ● Mode: Cashier (Read-only)
-                  </Text>
-                  <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent > 0 ? theme.success : theme.danger }]}>
-                    ● Vol: {mediaVolumePercent}%
-                  </Text>
-                  <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
-                    ● Sync: {socketState === 'connected' ? 'Live Cloud Alerts' : socketState}
-                  </Text>
-                </View>
-                <Text
-                  style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
-                  numberOfLines={1}
-                >
-                  Connected QR: {merchant.vpa || merchant.businessName || 'Shop Account'}
-                </Text>
-                <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
-                  Real-time payment alerts sync automatically when admin phone receives UPI payments.
-                </Text>
-              </>
-            ) : (
-              <>
-                <View style={styles.liveDiagRow}>
-                  <Text style={[styles.liveDiagBadge, { color: isListenerBound ? theme.success : theme.warning }]}>
-                    ● Listener: {androidListenerStatus === 'denied' ? 'Denied' : isListenerBound ? 'Connected' : 'Reconnecting'}
-                  </Text>
-                  <Text style={[styles.liveDiagBadge, { color: smsPermissionGranted ? theme.success : theme.textMuted }]}>
-                    ● Bank SMS: {smsPermissionGranted ? 'Active' : 'Off'}
-                  </Text>
-                  <Text style={[styles.liveDiagBadge, { color: mediaVolumePercent > 0 ? theme.success : theme.danger }]}>
-                    ● Vol: {mediaVolumePercent}%
-                  </Text>
-                  <Text style={[styles.liveDiagBadge, { color: socketState === 'connected' ? theme.success : theme.warning }]}>
-                    ● Sync: {socketState === 'connected' ? `${Math.max(1, connectedDevices.length)} Live` : socketState}
-                  </Text>
-                </View>
-                <Text
-                  style={[styles.liveDiagPreview, { color: theme.primaryAccent, marginTop: 4 }]}
-                  numberOfLines={1}
-                >
-                  {settings.onlyAddedQrAlerts
-                    ? merchant.vpa
-                      ? `QR Filter: ${merchant.vpa}${
-                          merchant.linkedAccountLast4
-                            ? ` • Bank A/c **${merchant.linkedAccountLast4}`
-                            : ' (App-matched)'
-                        }`
-                      : 'QR Filter: Sign in with your Shop QR'
-                    : 'QR Filter: Off (Announcing all UPI & Bank alerts)'}
-                </Text>
-                <Text style={[styles.liveDiagPreview, { color: theme.textSecondary }]} numberOfLines={2}>
-                  {latestDiag
-                    ? `Last signal: ${latestDiag.outcome} (${latestDiag.pkg})`
-                    : 'Waiting for incoming UPI notification or bank credit SMS...'}
-                </Text>
-              </>
-            )}
           </View>
         ) : null}
 
@@ -685,8 +530,8 @@ export default function SoundboxHomeScreen() {
             />
             <Text style={[styles.alertText, { color: theme.danger }]}>
               {volumeDndBlocked
-                ? `Phone media is at ${mediaVolumePercent}% (DND blocked).`
-                : `Phone media is muted (${mediaVolumePercent}%). App boost needs media above 0%.`}
+                ? 'Phone volume is muted (DND active).'
+                : 'Phone media volume is muted (0%). Tap Unmute to hear voice alerts.'}
             </Text>
             <Pressable
               onPress={() =>
@@ -739,7 +584,7 @@ export default function SoundboxHomeScreen() {
               Ready for payments
             </Text>
             <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
-              Display your universal UPI QR or tap Simulate Pay to test voice alerts across any UPI app.
+              Display your Shop QR sticker to receive instant UPI voice alerts across any app.
             </Text>
           </View>
         ) : (
@@ -769,130 +614,6 @@ export default function SoundboxHomeScreen() {
         onClose={() => setSelectedTx(null)}
         onReplay={replayTransactionVoice}
       />
-
-      {/* Custom Payment Simulator Modal */}
-      <Modal
-        visible={showSimModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowSimModal(false)}
-      >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setShowSimModal(false)}
-        >
-          <Pressable
-            style={[styles.modalCard, { backgroundColor: theme.surface }]}
-            onPress={() => {}}
-          >
-            <Text style={[styles.modalTitle, { color: theme.text }]}>
-              Simulate Universal UPI Payment
-            </Text>
-            <Text style={[styles.modalSub, { color: theme.textSecondary }]}>
-              Test voice announcement and multi-device cashier sync
-            </Text>
-
-            <View
-              style={[styles.simInputWrap, { backgroundColor: theme.background }]}
-            >
-              <Text style={[styles.rupee, { color: theme.primaryAccent }]}>₹</Text>
-              <TextInput
-                value={simAmount}
-                onChangeText={setSimAmount}
-                keyboardType="numeric"
-                style={[styles.simInput, tabularNumsStyle, { color: theme.text }]}
-                placeholder="100"
-                placeholderTextColor={theme.textMuted}
-              />
-            </View>
-
-            <View style={styles.simChips}>
-              {['50', '100', '250', '500', '1250'].map((amt) => (
-                <Pressable
-                  key={amt}
-                  onPress={() => setSimAmount(amt)}
-                  style={[
-                    styles.simChip,
-                    { backgroundColor: theme.surfaceAlt },
-                    simAmount === amt && { backgroundColor: theme.primaryLight },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.simChipText,
-                      { color: theme.textSecondary },
-                      simAmount === amt && { color: theme.primaryAccent },
-                    ]}
-                  >
-                    ₹{amt}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Text style={[styles.appPickLabel, { color: theme.textMuted }]}>
-              CUSTOMER NAME (OPTIONAL)
-            </Text>
-            <TextInput
-              value={simPayerName}
-              onChangeText={setSimPayerName}
-              placeholder="Customer name"
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.simInputWrap,
-                {
-                  backgroundColor: theme.background,
-                  color: theme.text,
-                  paddingHorizontal: 14,
-                  paddingVertical: 11,
-                  fontSize: 15,
-                  fontFamily: FontFamily.semiBold,
-                  marginBottom: 14,
-                },
-              ]}
-            />
-
-            <Text style={[styles.appPickLabel, { color: theme.textMuted }]}>
-              UPI APP
-            </Text>
-            <View style={styles.simApps}>
-              {SIM_APPS.map((app) => (
-                <Pressable
-                  key={app}
-                  onPress={() => setSimApp(app)}
-                  style={[
-                    styles.simAppBtn,
-                    { backgroundColor: theme.surfaceAlt },
-                    simApp === app && { backgroundColor: theme.primary },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.simAppText,
-                      { color: theme.textSecondary },
-                      simApp === app && { color: '#FFFFFF' },
-                    ]}
-                  >
-                    {app}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <Pressable
-              onPress={() => {
-                const amt = Number(simAmount) || 100;
-                const payer = simPayerName.trim() || 'Customer';
-                setShowSimModal(false);
-                void simulatePayment(amt, simApp, payer);
-              }}
-              style={[styles.simSubmitBtn, { backgroundColor: theme.primary }]}
-            >
-              <Text style={styles.simSubmitText}>Trigger Payment Alert</Text>
-            </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
     </SafeAreaView>
   );
 }

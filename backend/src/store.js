@@ -7,6 +7,7 @@ import {
   findNearDuplicateTransaction,
   normalizeAccountLast4,
   normalizeAllowedPackages,
+  normalizeMobileNumber,
   normalizePairingCodeInput,
   normalizeVpa,
   parseValidCustomPairingCode,
@@ -44,7 +45,7 @@ function createInitialData() {
 
 function sanitizeMerchant(m) {
   if (!m) return null;
-  const { ownerPinHash, ...rest } = m;
+  const { ownerPinHash, ownerPasswordHash, ...rest } = m;
   return {
     ...rest,
     pairingCodeExpiresAt: null,
@@ -160,8 +161,84 @@ export class SoundboxStore {
     return {
       merchant_id: raw.merchantId,
       owner_pin_hash: raw.ownerPinHash,
+      owner_password_hash: raw.ownerPasswordHash || null,
       owner_phone: raw.ownerPhone,
     };
+  }
+
+  async findMerchantByPhone(phone) {
+    const normalized = normalizeMobileNumber(phone);
+    if (!normalized) return null;
+    const match = Object.values(this.data.merchants).find(
+      (m) => m.ownerPhone && (m.ownerPhone === normalized || normalizeMobileNumber(m.ownerPhone) === normalized)
+    );
+    return sanitizeMerchant(match || null);
+  }
+
+  async registerAdminAccount({
+    name,
+    phone,
+    passwordHash,
+    language = 'en-IN',
+    vpa,
+    merchantCode = '',
+    rawQrUri,
+  }) {
+    const normalizedPhone = normalizeMobileNumber(phone);
+    if (!normalizedPhone) {
+      const err = new Error('Enter a valid 10-digit Indian mobile number');
+      err.statusCode = 400;
+      throw err;
+    }
+    const existingPhone = await this.findMerchantByPhone(normalizedPhone);
+    if (existingPhone) {
+      const err = new Error('This mobile number is already registered. Please Login as Admin.');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const cleanVpaNorm = normalizeVpa(vpa);
+    const existingVpa = await this.findMerchantByVpa(cleanVpaNorm);
+    if (existingVpa) {
+      const authRec = await this.getMerchantAuthRecord(existingVpa.merchantId);
+      if (authRec?.owner_password_hash || authRec?.owner_phone) {
+        const err = new Error('This UPI ID is already registered. Please Login as Admin.');
+        err.statusCode = 409;
+        throw err;
+      }
+      const target = this.data.merchants[existingVpa.merchantId];
+      target.businessName = String(name).trim();
+      target.ownerPhone = normalizedPhone;
+      target.ownerPasswordHash = passwordHash;
+      target.language = String(language || 'en-IN').trim() || 'en-IN';
+      if (rawQrUri) target.rawQrUri = String(rawQrUri).trim();
+      if (merchantCode) target.merchantCode = String(merchantCode).trim();
+      target.updatedAt = new Date().toISOString();
+      this._save();
+      return sanitizeMerchant(target);
+    }
+
+    const merchantId = deriveQrMerchantId(cleanVpaNorm);
+    const fixedCode = this._allocateFixedPairingCode(cleanVpaNorm, merchantId);
+    const cleanRawQr = rawQrUri ? String(rawQrUri).trim() : '';
+
+    this.data.merchants[merchantId] = {
+      merchantId,
+      businessName: String(name).trim(),
+      vpa: String(vpa).trim(),
+      merchantCode: String(merchantCode || '').trim(),
+      language: String(language || 'en-IN').trim() || 'en-IN',
+      pairingCode: fixedCode,
+      pairingCodeExpiresAt: null,
+      ownerPinHash: null,
+      ownerPasswordHash: passwordHash,
+      ownerPhone: normalizedPhone,
+      ...(cleanRawQr ? { rawQrUri: cleanRawQr } : {}),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this._save();
+    return sanitizeMerchant(this.data.merchants[merchantId]);
   }
 
   async updateMerchant(merchantId, updates = {}) {
@@ -199,6 +276,9 @@ export class SoundboxStore {
     }
     if (typeof updates.ownerPinHash === 'string' && updates.ownerPinHash) {
       existing.ownerPinHash = updates.ownerPinHash;
+    }
+    if (typeof updates.ownerPasswordHash === 'string' && updates.ownerPasswordHash) {
+      existing.ownerPasswordHash = updates.ownerPasswordHash;
     }
     if (updates.pairingCode !== undefined && String(updates.pairingCode).trim() !== '') {
       const customCode = parseValidCustomPairingCode(updates.pairingCode);

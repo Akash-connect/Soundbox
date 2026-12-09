@@ -77,6 +77,7 @@ import {
 } from '../services/androidNotificationListener';
 import {
   QrPinRequiredError,
+  checkAdminMobileOnServer,
   createOwnerSession,
   exportTransactionsCsvFromServer,
   fetchMerchantAndTransactions,
@@ -84,10 +85,14 @@ import {
   getDefaultBackendUrl,
   ingestAndroidTransaction,
   isStaleLocalBackendUrl,
+  loginAdminOnServer,
   normalizeBaseUrl,
   pairByCodeOnServer,
+  registerAdminOnServer,
   registerExpoPushToken,
+  requestAdminPasswordResetOnServer,
   requestOtpOnServer,
+  resetAdminPasswordOnServer,
   resolveQrChannelOnServer,
   revokeDeviceOnServer,
   toWsUrl,
@@ -276,6 +281,29 @@ interface SoundboxContextValue {
     ownerPin?: string;
     language?: VoiceLanguageCode;
   }) => Promise<void>;
+  checkMobileAvailable: (phone: string) => Promise<void>;
+  registerAdminAccount: (input: {
+    name: string;
+    phone: string;
+    password: string;
+    language: VoiceLanguageCode;
+    vpa: string;
+    rawQrUri?: string;
+    merchantCode?: string;
+  }) => Promise<MerchantProfile>;
+  loginAdmin: (phone: string, password: string) => Promise<MerchantProfile>;
+  requestAdminPasswordReset: (phone: string) => Promise<{
+    mode: 'otp' | 'vpa';
+    phone: string;
+    expiresInSeconds?: number;
+    devOtpPreview?: string;
+  }>;
+  resetAdminPassword: (input: {
+    phone: string;
+    newPassword: string;
+    otp?: string;
+    vpa?: string;
+  }) => Promise<MerchantProfile>;
   signOut: () => Promise<void>;
   authenticateOwner: (ownerPin?: string) => Promise<void>;
   requestOwnerOtp: (phone: string) => Promise<{ devOtpPreview?: string }>;
@@ -1758,6 +1786,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     }
     seenKeysRef.current.clear();
     recentTxSignaturesRef.current = [];
+    transactionsRef.current = [];
     pendingIngestRef.current = [];
     setPendingSyncCount(0);
     setSocketState('disconnected');
@@ -1783,14 +1812,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     });
   }, [persistAuth, updateSettings]);
 
-  const pairWithMerchantCode = useCallback(
-    async (code: string) => {
-      const session = await pairByCodeOnServer(
-        settingsRef.current.backendUrl,
-        code,
-        settingsRef.current.deviceName,
-        authRef.current.deviceId || undefined
-      );
+  const applyAuthenticatedSession = useCallback(
+    async (
+      session: { merchant: MerchantProfile; device: RegisteredDevice; token: string },
+      role: 'owner' | 'cashier',
+      preferredLanguage?: VoiceLanguageCode
+    ) => {
       autoResolvedVpaRef.current = '';
       autoResolveAttemptRef.current = 0;
       pinBlockedVpaRef.current = '';
@@ -1806,6 +1833,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       await persistAuth(nextAuth);
 
       seenKeysRef.current.clear();
+      recentTxSignaturesRef.current = [];
+      transactionsRef.current = [];
       setTransactions([]);
       await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => {});
 
@@ -1813,15 +1842,18 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setMerchant(session.merchant);
       await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
 
+      const nextLang = preferredLanguage || session.merchant.language || settingsRef.current.language;
       settingsRef.current = {
         ...settingsRef.current,
-        deviceRole: 'cashier',
+        deviceRole: role,
+        language: nextLang,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
         onlyAddedQrAlerts: true,
       };
       await updateSettings({
-        deviceRole: 'cashier',
+        deviceRole: role,
+        language: nextLang,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
         onlyAddedQrAlerts: true,
@@ -1832,6 +1864,81 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       return session.merchant;
     },
     [persistAuth, updateSettings, refreshFromServer]
+  );
+
+  const checkMobileAvailable = useCallback(async (phone: string) => {
+    await checkAdminMobileOnServer(settingsRef.current.backendUrl, phone);
+  }, []);
+
+  const registerAdminAccount = useCallback(
+    async (input: {
+      name: string;
+      phone: string;
+      password: string;
+      language: VoiceLanguageCode;
+      vpa: string;
+      rawQrUri?: string;
+      merchantCode?: string;
+    }) => {
+      const session = await registerAdminOnServer(settingsRef.current.backendUrl, {
+        name: input.name,
+        phone: input.phone,
+        password: input.password,
+        language: input.language,
+        vpa: input.vpa,
+        rawQrUri: input.rawQrUri,
+        merchantCode: input.merchantCode,
+        deviceName: settingsRef.current.deviceName,
+        deviceId: authRef.current.deviceId || undefined,
+      });
+      return applyAuthenticatedSession(session, 'owner', input.language);
+    },
+    [applyAuthenticatedSession]
+  );
+
+  const loginAdmin = useCallback(
+    async (phone: string, password: string) => {
+      const session = await loginAdminOnServer(settingsRef.current.backendUrl, {
+        phone,
+        password,
+        deviceName: settingsRef.current.deviceName,
+        deviceId: authRef.current.deviceId || undefined,
+      });
+      return applyAuthenticatedSession(session, 'owner', session.merchant.language);
+    },
+    [applyAuthenticatedSession]
+  );
+
+  const requestAdminPasswordReset = useCallback(async (phone: string) => {
+    return requestAdminPasswordResetOnServer(settingsRef.current.backendUrl, phone);
+  }, []);
+
+  const resetAdminPassword = useCallback(
+    async (input: { phone: string; newPassword: string; otp?: string; vpa?: string }) => {
+      const session = await resetAdminPasswordOnServer(settingsRef.current.backendUrl, {
+        phone: input.phone,
+        newPassword: input.newPassword,
+        otp: input.otp,
+        vpa: input.vpa,
+        deviceName: settingsRef.current.deviceName,
+        deviceId: authRef.current.deviceId || undefined,
+      });
+      return applyAuthenticatedSession(session, 'owner', session.merchant.language);
+    },
+    [applyAuthenticatedSession]
+  );
+
+  const pairWithMerchantCode = useCallback(
+    async (code: string) => {
+      const session = await pairByCodeOnServer(
+        settingsRef.current.backendUrl,
+        code,
+        settingsRef.current.deviceName,
+        authRef.current.deviceId || undefined
+      );
+      return applyAuthenticatedSession(session, 'cashier');
+    },
+    [applyAuthenticatedSession]
   );
 
   const revokeRegisteredDevice = useCallback(
@@ -2035,6 +2142,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     updateSettings,
     saveMerchantProfile,
     signInWithQr,
+    checkMobileAvailable,
+    registerAdminAccount,
+    loginAdmin,
+    requestAdminPasswordReset,
+    resetAdminPassword,
     signOut,
     authenticateOwner,
     requestOwnerOtp,

@@ -6,6 +6,7 @@ import {
   findNearDuplicateTransaction,
   normalizeAccountLast4,
   normalizeAllowedPackages,
+  normalizeMobileNumber,
   normalizePairingCodeInput,
   normalizeVpa,
   parseValidCustomPairingCode,
@@ -132,11 +133,15 @@ export class PostgresSoundboxStore {
       );
 
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS owner_phone TEXT;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS owner_password_hash TEXT;
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS raw_qr_uri TEXT;
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS linked_account_last4 TEXT;
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS qr_allowed_packages TEXT;
       ALTER TABLE merchants ALTER COLUMN pairing_code_expires_at DROP NOT NULL;
       ALTER TABLE merchants ALTER COLUMN merchant_code SET DEFAULT '';
+
+      CREATE INDEX IF NOT EXISTS idx_merchants_owner_phone
+        ON merchants (owner_phone);
 
       CREATE TABLE IF NOT EXISTS transactions (
         id TEXT PRIMARY KEY,
@@ -252,6 +257,101 @@ export class PostgresSoundboxStore {
     return res.rows[0] || null;
   }
 
+  async findMerchantByPhone(phone) {
+    const normalized = normalizeMobileNumber(phone);
+    if (!normalized) return null;
+    const bareTen = normalized.replace(/^\+91/, '');
+    const res = await this.pool.query(
+      `SELECT * FROM merchants
+       WHERE owner_phone = $1 OR owner_phone = $2
+       ORDER BY updated_at DESC
+       LIMIT 1`,
+      [normalized, bareTen]
+    );
+    return mapMerchantRow(res.rows[0]);
+  }
+
+  async registerAdminAccount({
+    name,
+    phone,
+    passwordHash,
+    language = 'en-IN',
+    vpa,
+    merchantCode = '',
+    rawQrUri,
+  }) {
+    const normalizedPhone = normalizeMobileNumber(phone);
+    if (!normalizedPhone) {
+      const err = new Error('Enter a valid 10-digit Indian mobile number');
+      err.statusCode = 400;
+      throw err;
+    }
+    const existingPhone = await this.findMerchantByPhone(normalizedPhone);
+    if (existingPhone) {
+      const err = new Error('This mobile number is already registered. Please Login as Admin.');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const cleanVpaNorm = normalizeVpa(vpa);
+    const existingVpa = await this.findMerchantByVpa(cleanVpaNorm);
+    const cleanRawQr = rawQrUri ? String(rawQrUri).trim() || null : null;
+
+    if (existingVpa) {
+      const authRec = await this.getMerchantAuthRecord(existingVpa.merchantId);
+      if (authRec?.owner_password_hash || authRec?.owner_phone) {
+        const err = new Error('This UPI ID is already registered. Please Login as Admin.');
+        err.statusCode = 409;
+        throw err;
+      }
+      const updated = await this.pool.query(
+        `UPDATE merchants
+         SET business_name = $2,
+             owner_phone = $3,
+             owner_password_hash = $4,
+             language = $5,
+             merchant_code = COALESCE(NULLIF($6, ''), merchant_code),
+             raw_qr_uri = COALESCE($7, raw_qr_uri),
+             updated_at = NOW()
+         WHERE merchant_id = $1
+         RETURNING *`,
+        [
+          existingVpa.merchantId,
+          String(name).trim(),
+          normalizedPhone,
+          passwordHash,
+          String(language || 'en-IN').trim() || 'en-IN',
+          String(merchantCode || '').trim(),
+          cleanRawQr,
+        ]
+      );
+      return mapMerchantRow(updated.rows[0]);
+    }
+
+    const merchantId = deriveQrMerchantId(cleanVpaNorm);
+    const fixedCode = await this.allocateFixedPairingCode(cleanVpaNorm, merchantId);
+
+    const inserted = await this.pool.query(
+      `INSERT INTO merchants (
+        merchant_id, business_name, vpa, merchant_code, language,
+        pairing_code, pairing_code_expires_at, owner_phone, owner_password_hash, raw_qr_uri
+      ) VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9)
+      RETURNING *`,
+      [
+        merchantId,
+        String(name).trim(),
+        String(vpa).trim(),
+        String(merchantCode || '').trim(),
+        String(language || 'en-IN').trim() || 'en-IN',
+        fixedCode,
+        normalizedPhone,
+        passwordHash,
+        cleanRawQr,
+      ]
+    );
+    return mapMerchantRow(inserted.rows[0]);
+  }
+
   async updateMerchant(merchantId, updates = {}) {
     await this.getOrCreateMerchant(merchantId);
 
@@ -293,6 +393,10 @@ export class PostgresSoundboxStore {
     if (typeof updates.ownerPinHash === 'string' && updates.ownerPinHash) {
       fields.push(`owner_pin_hash = $${idx++}`);
       values.push(updates.ownerPinHash);
+    }
+    if (typeof updates.ownerPasswordHash === 'string' && updates.ownerPasswordHash) {
+      fields.push(`owner_password_hash = $${idx++}`);
+      values.push(updates.ownerPasswordHash);
     }
     if (typeof updates.ownerPhone === 'string' && updates.ownerPhone.trim()) {
       fields.push(`owner_phone = $${idx++}`);

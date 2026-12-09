@@ -385,6 +385,134 @@ export async function pairByCodeOnServer(
   return data;
 }
 
+export async function checkAdminMobileOnServer(
+  baseUrl: string,
+  phone: string
+): Promise<{ available: boolean; phone: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/auth/check-mobile`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone }),
+  }, 15000);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || 'Mobile check failed') as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function registerAdminOnServer(
+  baseUrl: string,
+  payload: {
+    name: string;
+    phone: string;
+    password: string;
+    language: string;
+    vpa: string;
+    rawQrUri?: string;
+    merchantCode?: string;
+    deviceName?: string;
+    deviceId?: string;
+  }
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || 'Registration failed') as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function loginAdminOnServer(
+  baseUrl: string,
+  payload: {
+    phone: string;
+    password: string;
+    deviceName?: string;
+    deviceId?: string;
+  }
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || 'Invalid mobile number or password') as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function requestAdminPasswordResetOnServer(
+  baseUrl: string,
+  phone: string
+): Promise<{
+  mode: 'otp' | 'vpa';
+  phone: string;
+  expiresInSeconds?: number;
+  devOtpPreview?: string;
+}> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/auth/forgot-password/request`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || 'Could not start password reset') as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function resetAdminPasswordOnServer(
+  baseUrl: string,
+  payload: {
+    phone: string;
+    newPassword: string;
+    otp?: string;
+    vpa?: string;
+    deviceName?: string;
+    deviceId?: string;
+  }
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/auth/forgot-password/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || 'Password reset failed') as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
 export async function revokeDeviceOnServer(
   baseUrl: string,
   merchantId: string,

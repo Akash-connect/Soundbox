@@ -766,3 +766,151 @@ test('Single UPI payment collapses duplicate fallback UTR & companion Bank SMS w
     await srv.close();
   }
 });
+
+test('Admin registration with mobile & password + two-role login (Admin phone/pass vs Cashier pairing code)', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    // 1. Mobile check & validation
+    const badCheck = await fetch(`${srv.baseUrl}/api/auth/check-mobile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '12345' }),
+    });
+    assert.equal(badCheck.status, 400);
+
+    const okCheck = await fetch(`${srv.baseUrl}/api/auth/check-mobile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234' }),
+    });
+    assert.equal(okCheck.status, 200);
+    assert.equal((await okCheck.json()).available, true);
+
+    // 2. Weak password rejected
+    const weakPwd = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ganesh Kirana',
+        phone: '9876501234',
+        password: '123',
+        language: 'mr-IN',
+        vpa: 'ganeshkirana@ybl',
+      }),
+    });
+    assert.equal(weakPwd.status, 400);
+
+    // 3. Register new Admin account
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ganesh Kirana',
+        phone: '9876501234',
+        password: 'ShopPass@123',
+        language: 'mr-IN',
+        vpa: 'ganeshkirana@ybl',
+        deviceName: 'Owner Counter',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regData = await regRes.json();
+    assert.equal(regData.merchant.businessName, 'Ganesh Kirana');
+    assert.equal(regData.merchant.vpa, 'ganeshkirana@ybl');
+    assert.equal(regData.merchant.language, 'mr-IN');
+    assert.equal(regData.merchant.ownerPhone, '+919876501234');
+    assert.equal(regData.merchant.ownerPasswordHash, undefined);
+    assert.equal(regData.device.role, 'owner');
+    assert.match(regData.merchant.pairingCode, /^\d{6}$/);
+
+    // Duplicate mobile registration rejected with 409
+    const dupPhoneCheck = await fetch(`${srv.baseUrl}/api/auth/check-mobile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '+91 9876501234' }),
+    });
+    assert.equal(dupPhoneCheck.status, 409);
+
+    // 4. Admin login with wrong password fails
+    const badLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234', password: 'WrongPassword' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    // 5. Admin login with mobile & password succeeds with owner role
+    const adminLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234', password: 'ShopPass@123' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminData = await adminLogin.json();
+    assert.equal(adminData.device.role, 'owner');
+    assert.equal(adminData.merchant.merchantId, regData.merchant.merchantId);
+
+    // 6. Cashier login with pairing code strictly returns cashier role
+    const cashierPair = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairingCode: regData.merchant.pairingCode }),
+    });
+    assert.equal(cashierPair.status, 200);
+    const cashierData = await cashierPair.json();
+    assert.equal(cashierData.device.role, 'cashier');
+    assert.equal(cashierData.merchant.merchantId, regData.merchant.merchantId);
+
+    // 7. Admin Forgot Password flow: request + reset via registered UPI ID
+    const resetReq = await fetch(`${srv.baseUrl}/api/auth/forgot-password/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234' }),
+    });
+    assert.equal(resetReq.status, 200);
+    const resetReqBody = await resetReq.json();
+    assert.equal(resetReqBody.mode, 'vpa');
+
+    const badReset = await fetch(`${srv.baseUrl}/api/auth/forgot-password/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '9876501234',
+        vpa: 'wrongshop@ybl',
+        newPassword: 'NewShopPass@999',
+      }),
+    });
+    assert.equal(badReset.status, 401);
+
+    const okReset = await fetch(`${srv.baseUrl}/api/auth/forgot-password/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '9876501234',
+        vpa: 'GANESHKIRANA@YBL',
+        newPassword: 'NewShopPass@999',
+      }),
+    });
+    assert.equal(okReset.status, 200);
+    const okResetBody = await okReset.json();
+    assert.equal(okResetBody.device.role, 'owner');
+    assert.ok(okResetBody.token);
+
+    // Old password rejected, new password succeeds
+    const oldPwdLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234', password: 'ShopPass@123' }),
+    });
+    assert.equal(oldPwdLogin.status, 401);
+
+    const newPwdLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9876501234', password: 'NewShopPass@999' }),
+    });
+    assert.equal(newPwdLogin.status, 200);
+  } finally {
+    await srv.close();
+  }
+});

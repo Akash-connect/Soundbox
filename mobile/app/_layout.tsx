@@ -28,6 +28,9 @@ SplashScreen.preventAutoHideAsync();
 
 function AppShell() {
   const {
+    hydrated,
+    isSignedIn,
+    settings,
     theme,
     isDark,
     latestArrival,
@@ -35,6 +38,8 @@ function AppShell() {
     replayTransactionVoice,
   } = useSoundbox();
   const insets = useSafeAreaInsets();
+  const onboardingOpen =
+    hydrated && (!isSignedIn || !settings.hasCompletedOnboarding);
 
   const navTheme = isDark
     ? {
@@ -62,8 +67,7 @@ function AppShell() {
 
   return (
     <ThemeProvider value={navTheme}>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
-      <OnboardingOverlay />
+      <StatusBar style={isDark || onboardingOpen ? 'light' : 'dark'} />
       <Stack>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen
@@ -71,6 +75,7 @@ function AppShell() {
           options={{ presentation: 'modal', title: 'About Soundbox' }}
         />
       </Stack>
+      <OnboardingOverlay />
       {latestArrival ? (
         <View
           pointerEvents="box-none"
