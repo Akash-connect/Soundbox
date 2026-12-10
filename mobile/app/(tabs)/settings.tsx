@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -26,14 +28,19 @@ import {
   VOICE_LANGUAGES,
   filterAndFormatDeviceVoices,
 } from '@/src/utils/voiceTemplates';
+import {
+  InstalledPaymentApp,
+  getInstalledPaymentApps,
+} from '@/src/services/androidNotificationListener';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
 
-type ActiveSheet = 'voice' | 'devices' | 'reliability' | null;
+type ActiveSheet = 'voice' | 'apps' | 'devices' | 'reliability' | null;
 
 export default function SettingsScreen() {
   const {
     isSignedIn,
     theme,
+    isDark,
     merchant,
     settings,
     authSession,
@@ -70,6 +77,79 @@ export default function SettingsScreen() {
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoiceOption[]>([]);
   const [loadingVoices, setLoadingVoices] = useState(false);
+  const [installedApps, setInstalledApps] = useState<InstalledPaymentApp[]>([]);
+  const [loadingInstalledApps, setLoadingInstalledApps] = useState(false);
+  const [draftWatchedPackages, setDraftWatchedPackages] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (activeSheet === 'apps' || installedApps.length === 0) {
+      setLoadingInstalledApps(true);
+      getInstalledPaymentApps()
+        .then((apps) => {
+          if (cancelled) return;
+          setInstalledApps(apps);
+          if (activeSheet === 'apps') {
+            const enabledSet = new Set(settings.watchedPackages || []);
+            const activePkgs = apps
+              .filter(
+                (a) =>
+                  settings.universalListenAllApps || enabledSet.has(a.packageName)
+              )
+              .map((a) => a.packageName);
+            setDraftWatchedPackages(activePkgs);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setInstalledApps([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingInstalledApps(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSheet, settings.watchedPackages, settings.universalListenAllApps]);
+
+  const activeInstalledCount = installedApps.filter(
+    (app) =>
+      settings.universalListenAllApps ||
+      (settings.watchedPackages || []).includes(app.packageName)
+  ).length;
+
+  const toggleInstalledApp = (packageName: string) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setDraftWatchedPackages((prev) =>
+      prev.includes(packageName)
+        ? prev.filter((p) => p !== packageName)
+        : [...prev, packageName]
+    );
+  };
+
+  const handleSavePaymentApps = async () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (installedApps.length === 0) {
+      setActiveSheet(null);
+      return;
+    }
+    if (draftWatchedPackages.length === 0) {
+      showToast('Select at least 1 installed app to monitor', 'error');
+      return;
+    }
+    const allSelected =
+      installedApps.length > 0 &&
+      draftWatchedPackages.length >= installedApps.length;
+    await updateSettings({
+      watchedPackages: draftWatchedPackages,
+      universalListenAllApps: allSelected,
+    });
+    setActiveSheet(null);
+    showToast(
+      `Monitoring ${draftWatchedPackages.length} installed app${draftWatchedPackages.length === 1 ? '' : 's'}`,
+      'success'
+    );
+  };
 
   useEffect(() => {
     if (activeSheet === 'devices') {
@@ -332,6 +412,25 @@ export default function SettingsScreen() {
           }}
           showDivider
         />
+        {!isCashier ? (
+          <MenuRow
+            theme={theme}
+            icon="wallet-outline"
+            title="Manage Payment Apps"
+            subtitle={
+              installedApps.length > 0
+                ? settings.universalListenAllApps
+                  ? `All ${installedApps.length} installed UPI apps`
+                  : `${activeInstalledCount} of ${installedApps.length} installed apps`
+                : 'Select installed UPI apps to monitor'
+            }
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => { });
+              setActiveSheet('apps');
+            }}
+            showDivider
+          />
+        ) : null}
         <MenuRow
           theme={theme}
           icon="cellphone-link"
@@ -1031,6 +1130,151 @@ export default function SettingsScreen() {
         </View>
       </Modal>
 
+      {/* Manage Payment Apps Sheet */}
+      <Modal
+        visible={activeSheet === 'apps'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveSheet(null)}
+      >
+        <View style={styles.sheetBackdrop}>
+          <View
+            style={[
+              styles.appsSheetContainer,
+              { backgroundColor: theme.surface },
+            ]}
+          >
+            <View style={[styles.sheetHandle, { backgroundColor: theme.textMuted }]} />
+
+            <View style={styles.appsSheetHeader}>
+              <Text style={[styles.appsSheetTitle, { color: theme.text }]}>
+                Manage Payment Apps
+              </Text>
+              <Text style={[styles.appsSheetSub, { color: theme.textSecondary }]}>
+                Select additional apps to monitor for payment alerts
+              </Text>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.appsSheetList}
+            >
+              {loadingInstalledApps && installedApps.length === 0 ? (
+                <View style={styles.emptyInstalledBox}>
+                  <ActivityIndicator size="small" color={theme.primaryAccent} />
+                  <Text style={[styles.emptyInstalledText, { color: theme.textMuted }]}>
+                    Scanning installed UPI apps on this device...
+                  </Text>
+                </View>
+              ) : installedApps.length === 0 ? (
+                <View
+                  style={[
+                    styles.emptyInstalledBox,
+                    { backgroundColor: theme.background, borderRadius: 16, padding: 18 },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="cellphone-information"
+                    size={24}
+                    color={theme.textMuted}
+                  />
+                  <Text style={[styles.emptyInstalledText, { color: theme.textSecondary }]}>
+                    {Platform.OS === 'android'
+                      ? 'No installed UPI apps detected. Install or update PhonePe, GPay, Paytm, BHIM, or rebuild the Android APK to enable native app detection.'
+                      : 'Installed UPI app detection is available on Android devices.'}
+                  </Text>
+                </View>
+              ) : (
+                installedApps.map((app) => {
+                  const checked = draftWatchedPackages.includes(app.packageName);
+                  return (
+                    <Pressable
+                      key={app.packageName}
+                      onPress={() => toggleInstalledApp(app.packageName)}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked }}
+                      style={[
+                        styles.paymentAppCard,
+                        {
+                          backgroundColor: isDark ? theme.background : '#F7F3FD',
+                          borderColor: checked && isDark ? theme.primaryAccent : 'transparent',
+                          borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+                        },
+                      ]}
+                    >
+                      {app.iconDataUri ? (
+                        <Image
+                          source={{ uri: app.iconDataUri }}
+                          style={styles.paymentAppIconImg}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <View
+                          style={[
+                            styles.paymentAppBadge,
+                            { backgroundColor: theme.primaryLight },
+                          ]}
+                        >
+                          <MaterialCommunityIcons
+                            name="apps"
+                            size={20}
+                            color={theme.primaryAccent}
+                          />
+                        </View>
+                      )}
+
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          style={[styles.paymentAppName, { color: theme.text }]}
+                          numberOfLines={1}
+                        >
+                          {app.label}
+                        </Text>
+                        {app.isDefault ? (
+                          <Text
+                            style={[
+                              styles.paymentAppDefaultTag,
+                              { color: theme.primaryAccent },
+                            ]}
+                          >
+                            Default
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      <View
+                        style={[
+                          styles.paymentAppCheckbox,
+                          {
+                            backgroundColor: checked ? theme.primary : 'transparent',
+                            borderColor: checked ? theme.primary : theme.textMuted,
+                          },
+                        ]}
+                      >
+                        {checked ? (
+                          <MaterialCommunityIcons name="check" size={14} color="#FFFFFF" />
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  );
+                })
+              )}
+            </ScrollView>
+
+            <Pressable
+              onPress={() => void handleSavePaymentApps()}
+              style={({ pressed }) => [
+                styles.appsSaveBtn,
+                { backgroundColor: theme.primary },
+                pressed && { opacity: 0.9 },
+              ]}
+            >
+              <Text style={styles.appsSaveBtnText}>Save</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
       {/* Google Play Prominent Disclosure Modal */}
       <Modal
         visible={showDisclosureModal}
@@ -1627,6 +1871,104 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     borderRadius: 9,
     alignItems: 'center',
+  },
+  appsSheetContainer: {
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 24,
+    maxHeight: '88%',
+  },
+  sheetHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    opacity: 0.45,
+    marginBottom: 14,
+  },
+  appsSheetHeader: {
+    marginBottom: 14,
+  },
+  appsSheetTitle: {
+    fontSize: 22,
+    fontFamily: FontFamily.extraBold,
+    letterSpacing: -0.3,
+  },
+  appsSheetSub: {
+    fontSize: 13,
+    fontFamily: FontFamily.regular,
+    marginTop: 4,
+  },
+  appsSheetList: {
+    gap: 10,
+    paddingBottom: 16,
+  },
+  paymentAppCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  paymentAppIconImg: {
+    width: 40,
+    height: 40,
+    borderRadius: 11,
+  },
+  emptyInstalledBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 24,
+    paddingHorizontal: 14,
+    gap: 10,
+  },
+  emptyInstalledText: {
+    fontSize: 13,
+    fontFamily: FontFamily.medium,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  paymentAppBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paymentAppBadgeText: {
+    fontFamily: FontFamily.extraBold,
+  },
+  paymentAppName: {
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
+  paymentAppDefaultTag: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.semiBold,
+    marginTop: 1,
+  },
+  paymentAppCheckbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  appsSaveBtn: {
+    height: 52,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  appsSaveBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontFamily: FontFamily.bold,
   },
   deviceRow: {
     flexDirection: 'row',

@@ -31,6 +31,8 @@ export const WATCHED_UPI_APPS: WatchedUpiApp[] = [
   { packageName: 'com.whatsapp', label: 'WhatsApp Pay', defaultEnabled: true },
   { packageName: 'com.naviapp', label: 'Navi UPI', defaultEnabled: true },
   { packageName: 'money.super.payments', label: 'super.money', defaultEnabled: true },
+  { packageName: 'com.flipkart.android', label: 'Flipkart UPI', defaultEnabled: true },
+  { packageName: 'com.whizdm.moneyview.loans', label: 'Moneyview', defaultEnabled: true },
   { packageName: 'com.fampay.in', label: 'FamPay', defaultEnabled: true },
   { packageName: 'com.mobikwik_new', label: 'MobiKwik', defaultEnabled: true },
   { packageName: 'com.myairtelapp', label: 'Airtel Thanks', defaultEnabled: true },
@@ -69,6 +71,8 @@ const KNOWN_UPI_PACKAGES = new Set([
   'com.myairtelapp',
   'com.jio.myjio',
   'com.freecharge.android',
+  'com.flipkart.android',
+  'com.whizdm.moneyview.loans',
 ]);
 
 const MERCHANT_BUSINESS_PACKAGES = new Set([
@@ -97,6 +101,8 @@ const PACKAGE_TO_APP: Record<string, string> = {
   'com.whatsapp': 'WhatsApp Pay',
   'com.naviapp': 'Navi',
   'money.super.payments': 'super.money',
+  'com.flipkart.android': 'Flipkart UPI',
+  'com.whizdm.moneyview.loans': 'Moneyview',
   'com.fampay.in': 'FamPay',
   'com.mobikwik_new': 'MobiKwik',
   'com.myairtelapp': 'Airtel Pay',
@@ -119,6 +125,136 @@ const PACKAGE_TO_APP: Record<string, string> = {
   'com.miui.mms': 'Bank SMS',
   'com.vivo.mms': 'Bank SMS',
 };
+
+export interface PaymentAppMonitorGroup {
+  id: string;
+  title: string;
+  isDefault: boolean;
+  packages: string[];
+  badgeBg: string;
+  badgeTextColor: string;
+  badgeLabel: string;
+}
+
+export const MANAGE_PAYMENT_APP_GROUPS: PaymentAppMonitorGroup[] = [
+  {
+    id: 'amazon_pay',
+    title: 'Amazon Pay UPI',
+    isDefault: true,
+    packages: ['in.amazon.mShop.android.shopping', 'com.amazon.mShop.android.shopping'],
+    badgeBg: '#F6BA75',
+    badgeTextColor: '#111827',
+    badgeLabel: 'a',
+  },
+  {
+    id: 'bhim',
+    title: 'BHIM',
+    isDefault: true,
+    packages: ['in.org.npci.upiapp'],
+    badgeBg: '#FFFFFF',
+    badgeTextColor: '#F97316',
+    badgeLabel: 'BHIM',
+  },
+  {
+    id: 'gpay',
+    title: 'GPay',
+    isDefault: true,
+    packages: ['com.google.android.apps.nbu.paisa.user', 'com.google.android.apps.nbu.paisa.merchant'],
+    badgeBg: '#FFFFFF',
+    badgeTextColor: '#1A73E8',
+    badgeLabel: 'GPay',
+  },
+  {
+    id: 'paytm',
+    title: 'Paytm',
+    isDefault: true,
+    packages: ['net.one97.paytm', 'com.paytm.business'],
+    badgeBg: '#002E6E',
+    badgeTextColor: '#38BDF8',
+    badgeLabel: 'Paytm',
+  },
+  {
+    id: 'phonepe',
+    title: 'PhonePe',
+    isDefault: true,
+    packages: ['com.phonepe.app', 'com.phonepe.app.business'],
+    badgeBg: '#5F259F',
+    badgeTextColor: '#FFFFFF',
+    badgeLabel: 'पे',
+  },
+  {
+    id: 'flipkart_upi',
+    title: 'Flipkart UPI',
+    isDefault: false,
+    packages: ['com.flipkart.android', 'money.super.payments'],
+    badgeBg: '#FFE500',
+    badgeTextColor: '#1D4ED8',
+    badgeLabel: 'f',
+  },
+  {
+    id: 'moneyview',
+    title: 'Moneyview',
+    isDefault: false,
+    packages: ['com.whizdm.moneyview.loans'],
+    badgeBg: '#064E3B',
+    badgeTextColor: '#FFFFFF',
+    badgeLabel: 'M',
+  },
+  {
+    id: 'bharatpe',
+    title: 'BharatPe',
+    isDefault: false,
+    packages: ['com.bharatpe.app', 'com.bharatpe.merchant', 'com.postpe.app'],
+    badgeBg: '#0EA5E9',
+    badgeTextColor: '#FFFFFF',
+    badgeLabel: 'BP',
+  },
+  {
+    id: 'cred',
+    title: 'CRED UPI',
+    isDefault: false,
+    packages: ['com.dreamplug.androidapp'],
+    badgeBg: '#18181B',
+    badgeTextColor: '#FFFFFF',
+    badgeLabel: 'CRED',
+  },
+  {
+    id: 'whatsapp_pay',
+    title: 'WhatsApp Pay',
+    isDefault: false,
+    packages: ['com.whatsapp'],
+    badgeBg: '#16A34A',
+    badgeTextColor: '#FFFFFF',
+    badgeLabel: 'WA',
+  },
+  {
+    id: 'navi',
+    title: 'Navi UPI',
+    isDefault: false,
+    packages: ['com.naviapp'],
+    badgeBg: '#4338CA',
+    badgeTextColor: '#FFFFFF',
+    badgeLabel: 'Navi',
+  },
+  {
+    id: 'bank_sms',
+    title: 'Bank SMS Alerts',
+    isDefault: true,
+    packages: [
+      'com.google.android.apps.messaging',
+      'com.samsung.android.messaging',
+      'com.android.mms',
+      'com.oplus.mms',
+      'com.coloros.mms',
+      'com.oneplus.mms',
+      'com.miui.mms',
+      'com.vivo.mms',
+    ],
+    badgeBg: '#374151',
+    badgeTextColor: '#FFFFFF',
+    badgeLabel: 'SMS',
+  },
+];
 
 const CREDIT_KEYWORDS =
   /\b(received|recieved|credited|deposited|added|paid you|sent you|paid by|money received|payment received|settled|prapt|upi\/cr|cr\s+alert|you got)\b|(?!\s*card)\bcredit\s+alert\b|\b(?:sent|paid)\s+(?:₹|rs\.?|inr\.?)?\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?:you|your\s+(?:bank|account|a\/?c|wallet|upi))\b|\bpayment\s+of\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+(?:from|by)\b|\bgot\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?|(?:प्राप्त|जमा|मिले|मिळाले)/i;

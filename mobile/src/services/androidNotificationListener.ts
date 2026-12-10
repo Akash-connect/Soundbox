@@ -75,6 +75,7 @@ interface NativeUpiListenerModule {
   isBatteryOptimizationIgnored?: () => Promise<boolean>;
   requestIgnoreBatteryOptimization?: () => Promise<boolean>;
   getMediaVolumePercent?: () => Promise<number>;
+  getInstalledPaymentApps?: () => Promise<InstalledPaymentApp[]>;
   drainPendingNativeTransactions?: () => Promise<string>;
   getRecentNotificationsDiagnostic?: () => Promise<string>;
 }
@@ -168,6 +169,23 @@ export async function requestAndroidNotificationAccess(): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+export interface InstalledPaymentApp {
+  packageName: string;
+  label: string;
+  iconDataUri?: string;
+  isDefault?: boolean;
+}
+
+export async function getInstalledPaymentApps(): Promise<InstalledPaymentApp[]> {
+  if (!nativeModule?.getInstalledPaymentApps) return [];
+  try {
+    const rows = await nativeModule.getInstalledPaymentApps();
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
   }
 }
 
@@ -501,7 +519,7 @@ export function subscribeToAndroidUpiNotifications(
   ) => void
 ): () => void {
   if (!nativeModule) {
-    return () => {};
+    return () => { };
   }
 
   const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
@@ -547,14 +565,14 @@ export function subscribeToAndroidUpiNotifications(
 }
 
 export function subscribeToForegroundStopped(onStopped: () => void): () => void {
-  if (!nativeModule) return () => {};
+  if (!nativeModule) return () => { };
   const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
   const sub = emitter.addListener('onSoundboxForegroundStopped', onStopped);
   return () => sub.remove();
 }
 
 export function subscribeToVolumeChanged(onChanged: (percent: number) => void): () => void {
-  if (!nativeModule) return () => {};
+  if (!nativeModule) return () => { };
   const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
   const sub = emitter.addListener(
     'onSoundboxVolumeChanged',
@@ -573,7 +591,7 @@ export function subscribeToNativeRemoteEvents(handlers: {
   onDeviceRevoked?: () => void;
   onWsStateChanged?: (state: 'connected' | 'connecting' | 'disconnected' | 'error') => void;
 }): () => void {
-  if (!nativeModule) return () => {};
+  if (!nativeModule) return () => { };
   const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
 
   const subPay = emitter.addListener(

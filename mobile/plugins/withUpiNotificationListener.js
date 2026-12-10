@@ -1,13 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 const {
-  withAndroidManifest,
-  withDangerousMod,
-  withMainApplication,
+    withAndroidManifest,
+    withDangerousMod,
+    withMainApplication,
 } = require('@expo/config-plugins');
 
 function buildVoiceTemplatesKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import java.util.Locale
 import kotlin.math.floor
@@ -81,7 +81,7 @@ object VoiceTemplates {
 }
 
 function buildUpiTextParserKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -668,7 +668,7 @@ object UpiTextParser {
 }
 
 function buildSoundboxAudioPlayerKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import android.content.Context
 import android.database.ContentObserver
@@ -1545,7 +1545,7 @@ object SoundboxAudioPlayer {
 }
 
 function buildBootReceiverKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -1580,7 +1580,7 @@ class BootReceiver : BroadcastReceiver() {
 }
 
 function buildSmsCreditReceiverKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -1609,7 +1609,7 @@ class SmsCreditReceiver : BroadcastReceiver() {
 }
 
 function buildForegroundServiceKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -2172,7 +2172,7 @@ class SoundboxForegroundService : Service() {
 }
 
 function buildListenerServiceKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import android.app.Notification
 import android.content.ComponentName
@@ -2777,12 +2777,16 @@ class UpiNotificationListenerService : NotificationListenerService() {
 }
 
 function buildModuleKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -2790,7 +2794,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.provider.Telephony
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
@@ -2799,6 +2805,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
@@ -3208,6 +3215,125 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun drawableToBase64Png(drawable: Drawable?): String {
+        if (drawable == null) return ""
+        return try {
+            val size = 96
+            val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                Bitmap.createScaledBitmap(drawable.bitmap, size, size, true)
+            } else {
+                Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bmp ->
+                    val canvas = Canvas(bmp)
+                    drawable.setBounds(0, 0, canvas.width, canvas.height)
+                    drawable.draw(canvas)
+                }
+            }
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 90, out)
+            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            "data:image/png;base64,$b64"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    @ReactMethod
+    fun getInstalledPaymentApps(promise: Promise) {
+        Thread {
+            try {
+                val pm = reactContext.packageManager
+                val selfPkg = reactContext.packageName
+                val seen = HashSet<String>()
+                val items = mutableListOf<Triple<String, String, Pair<String, Boolean>>>()
+
+                val defaultCorePackages = setOf(
+                    "com.phonepe.app",
+                    "com.phonepe.app.business",
+                    "com.google.android.apps.nbu.paisa.user",
+                    "com.google.android.apps.nbu.paisa.merchant",
+                    "net.one97.paytm",
+                    "com.paytm.business",
+                    "in.org.npci.upiapp",
+                    "in.amazon.mShop.android.shopping",
+                    "com.amazon.mShop.android.shopping"
+                )
+
+                val upiIntent = Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay?pa=test@upi&pn=Merchant&cu=INR"))
+                val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(
+                        upiIntent,
+                        PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(upiIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+
+                for (ri in resolved) {
+                    val pkg = ri.activityInfo?.packageName ?: continue
+                    if (pkg == selfPkg || !seen.add(pkg)) continue
+                    val label = try {
+                        ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (label.isEmpty()) continue
+                    val iconUri = drawableToBase64Png(
+                        try {
+                            ri.loadIcon(pm)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    )
+                    items.add(Triple(pkg, label, Pair(iconUri, defaultCorePackages.contains(pkg))))
+                }
+
+                // Also include the device's active SMS app if available for Bank SMS alerts
+                val smsPkg = try {
+                    Telephony.Sms.getDefaultSmsPackage(reactContext)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!smsPkg.isNullOrBlank() && smsPkg != selfPkg && seen.add(smsPkg)) {
+                    try {
+                        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pm.getApplicationInfo(smsPkg, PackageManager.ApplicationInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pm.getApplicationInfo(smsPkg, 0)
+                        }
+                        val appName = pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty()
+                        val iconUri = drawableToBase64Png(pm.getApplicationIcon(appInfo))
+                        items.add(
+                            Triple(
+                                smsPkg,
+                                if (appName.isNotEmpty()) "$appName (Bank SMS)" else "Bank SMS",
+                                Pair(iconUri, true)
+                            )
+                        )
+                    } catch (_: Exception) {}
+                }
+
+                items.sortWith(compareByDescending<Triple<String, String, Pair<String, Boolean>>> {
+                    it.third.second
+                }.thenBy { it.second.lowercase(Locale.ROOT) })
+
+                val result = Arguments.createArray()
+                for ((pkg, label, meta) in items) {
+                    val map = Arguments.createMap()
+                    map.putString("packageName", pkg)
+                    map.putString("label", label)
+                    map.putString("iconDataUri", meta.first)
+                    map.putBoolean("isDefault", meta.second)
+                    result.pushMap(map)
+                }
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.reject("INSTALLED_APPS_ERROR", e.message, e)
+            }
+        }.start()
+    }
+
     @ReactMethod
     fun getMediaVolumePercent(promise: Promise) {
         try {
@@ -3462,7 +3588,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
 }
 
 function buildPackageKt(packageName) {
-  return `package ${packageName}.soundbox
+    return `package ${packageName}.soundbox
 
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
@@ -3495,266 +3621,288 @@ const NOTIFICATION_ICON_XML = `<vector xmlns:android="http://schemas.android.com
 `;
 
 module.exports = function withUpiNotificationListener(config) {
-  const androidPackage = config.android?.package || 'com.bolpaisa.app';
+    const androidPackage = config.android?.package || 'com.bolpaisa.app';
 
-  // 1. Add Services, Receivers, TTS query & permissions to AndroidManifest.xml
-  config = withAndroidManifest(config, (mod) => {
-    const manifest = mod.modResults.manifest;
-    manifest.$ = manifest.$ || {};
-    manifest.$['xmlns:tools'] =
-      manifest.$['xmlns:tools'] || 'http://schemas.android.com/tools';
-    manifest['uses-permission'] = (manifest['uses-permission'] || []).filter(
-      (p) => p.$?.['android:name'] !== 'android.permission.POST_NOTIFICATIONS'
-    );
-    manifest['uses-permission'].push({
-      $: {
-        'android:name': 'android.permission.POST_NOTIFICATIONS',
-        'tools:node': 'remove',
-      },
-    });
-    const requiredPerms = [
-      'android.permission.FOREGROUND_SERVICE',
-      'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
-      'android.permission.WAKE_LOCK',
-      'android.permission.RECEIVE_BOOT_COMPLETED',
-      'android.permission.RECEIVE_SMS',
-      'android.permission.ACCESS_NOTIFICATION_POLICY',
-    ];
-    for (const perm of requiredPerms) {
-      if (!manifest['uses-permission'].some((p) => p.$?.['android:name'] === perm)) {
-        manifest['uses-permission'].push({ $: { 'android:name': perm } });
-      }
-    }
-
-    manifest.queries = manifest.queries || [];
-    const hasTtsQuery = manifest.queries.some((q) =>
-      (q.intent || []).some((i) =>
-        (i.action || []).some((a) => a.$?.['android:name'] === 'android.intent.action.TTS_SERVICE')
-      )
-    );
-    if (!hasTtsQuery) {
-      if (manifest.queries.length > 0) {
-        manifest.queries[0].intent = manifest.queries[0].intent || [];
-        manifest.queries[0].intent.push({
-          action: [{ $: { 'android:name': 'android.intent.action.TTS_SERVICE' } }],
-        });
-      } else {
-        manifest.queries.push({
-          intent: [
-            {
-              action: [{ $: { 'android:name': 'android.intent.action.TTS_SERVICE' } }],
-            },
-          ],
-        });
-      }
-    }
-
-    const app = manifest.application?.[0];
-    if (app) {
-      app.$ = app.$ || {};
-      app.$['android:allowBackup'] = 'false';
-      app.$['android:fullBackupContent'] = 'false';
-      app.service = app.service || [];
-      app.receiver = app.receiver || [];
-
-      const listenerServiceName = `${androidPackage}.soundbox.UpiNotificationListenerService`;
-      if (!app.service.some((s) => s.$?.['android:name'] === listenerServiceName)) {
-        app.service.push({
-          $: {
-            'android:name': listenerServiceName,
-            'android:label': 'BOL PAISA UPI Listener',
-            'android:permission': 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
-            'android:exported': 'true',
-          },
-          'intent-filter': [
-            {
-              action: [
-                {
-                  $: {
-                    'android:name':
-                      'android.service.notification.NotificationListenerService',
-                  },
-                },
-              ],
-            },
-          ],
-        });
-      }
-
-      const fgServiceName = `${androidPackage}.soundbox.SoundboxForegroundService`;
-      if (!app.service.some((s) => s.$?.['android:name'] === fgServiceName)) {
-        app.service.push({
-          $: {
-            'android:name': fgServiceName,
-            'android:exported': 'false',
-            'android:foregroundServiceType': 'mediaPlayback',
-          },
-        });
-      }
-
-      const bootReceiverName = `${androidPackage}.soundbox.BootReceiver`;
-      if (!app.receiver.some((r) => r.$?.['android:name'] === bootReceiverName)) {
-        app.receiver.push({
-          $: {
-            'android:name': bootReceiverName,
-            'android:enabled': 'true',
-            'android:exported': 'true',
-          },
-          'intent-filter': [
-            {
-              action: [
-                {
-                  $: {
-                    'android:name': 'android.intent.action.BOOT_COMPLETED',
-                  },
-                },
-              ],
-            },
-          ],
-        });
-      }
-
-      const smsReceiverName = `${androidPackage}.soundbox.SmsCreditReceiver`;
-      if (!app.receiver.some((r) => r.$?.['android:name'] === smsReceiverName)) {
-        app.receiver.push({
-          $: {
-            'android:name': smsReceiverName,
-            'android:enabled': 'true',
-            'android:exported': 'true',
-            'android:permission': 'android.permission.BROADCAST_SMS',
-          },
-          'intent-filter': [
-            {
-              $: {
-                'android:priority': '999',
-              },
-              action: [
-                {
-                  $: {
-                    'android:name': 'android.provider.Telephony.SMS_RECEIVED',
-                  },
-                },
-              ],
-            },
-          ],
-        });
-      }
-    }
-    return mod;
-  });
-
-  // 2. Write Kotlin native files, notification icon drawable, and copy res/raw/soundbox_chime.wav
-  config = withDangerousMod(config, [
-    'android',
-    async (mod) => {
-      const pkgPath = androidPackage.replace(/\./g, path.sep);
-      const targetDir = path.join(
-        mod.modRequest.platformProjectRoot,
-        'app',
-        'src',
-        'main',
-        'java',
-        pkgPath,
-        'soundbox'
-      );
-      fs.mkdirSync(targetDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(targetDir, 'VoiceTemplates.kt'),
-        buildVoiceTemplatesKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'UpiTextParser.kt'),
-        buildUpiTextParserKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'SoundboxAudioPlayer.kt'),
-        buildSoundboxAudioPlayerKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'BootReceiver.kt'),
-        buildBootReceiverKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'SmsCreditReceiver.kt'),
-        buildSmsCreditReceiverKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'SoundboxForegroundService.kt'),
-        buildForegroundServiceKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'UpiNotificationListenerService.kt'),
-        buildListenerServiceKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'UpiNotificationModule.kt'),
-        buildModuleKt(androidPackage),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(targetDir, 'UpiNotificationPackage.kt'),
-        buildPackageKt(androidPackage),
-        'utf8'
-      );
-
-      const drawableDir = path.join(
-        mod.modRequest.platformProjectRoot,
-        'app',
-        'src',
-        'main',
-        'res',
-        'drawable'
-      );
-      fs.mkdirSync(drawableDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(drawableDir, 'ic_soundbox_notification.xml'),
-        NOTIFICATION_ICON_XML,
-        'utf8'
-      );
-
-      const chimeSrc = path.join(mod.modRequest.projectRoot, 'assets', 'sounds', 'chime.wav');
-      if (fs.existsSync(chimeSrc)) {
-        const rawDir = path.join(
-          mod.modRequest.platformProjectRoot,
-          'app',
-          'src',
-          'main',
-          'res',
-          'raw'
+    // 1. Add Services, Receivers, TTS query & permissions to AndroidManifest.xml
+    config = withAndroidManifest(config, (mod) => {
+        const manifest = mod.modResults.manifest;
+        manifest.$ = manifest.$ || {};
+        manifest.$['xmlns:tools'] =
+            manifest.$['xmlns:tools'] || 'http://schemas.android.com/tools';
+        manifest['uses-permission'] = (manifest['uses-permission'] || []).filter(
+            (p) => p.$?.['android:name'] !== 'android.permission.POST_NOTIFICATIONS'
         );
-        fs.mkdirSync(rawDir, { recursive: true });
-        fs.copyFileSync(chimeSrc, path.join(rawDir, 'soundbox_chime.wav'));
-      }
-      return mod;
-    },
-  ]);
+        manifest['uses-permission'].push({
+            $: {
+                'android:name': 'android.permission.POST_NOTIFICATIONS',
+                'tools:node': 'remove',
+            },
+        });
+        const requiredPerms = [
+            'android.permission.FOREGROUND_SERVICE',
+            'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+            'android.permission.WAKE_LOCK',
+            'android.permission.RECEIVE_BOOT_COMPLETED',
+            'android.permission.RECEIVE_SMS',
+            'android.permission.ACCESS_NOTIFICATION_POLICY',
+        ];
+        for (const perm of requiredPerms) {
+            if (!manifest['uses-permission'].some((p) => p.$?.['android:name'] === perm)) {
+                manifest['uses-permission'].push({ $: { 'android:name': perm } });
+            }
+        }
 
-  // 3. Register UpiNotificationPackage in MainApplication.kt
-  config = withMainApplication(config, (mod) => {
-    let contents = mod.modResults.contents;
-    const importLine = `import ${androidPackage}.soundbox.UpiNotificationPackage`;
-    if (!contents.includes(importLine)) {
-      contents = contents.replace(
-        /^package\s+[^\n]+\n/,
-        (match) => `${match}${importLine}\n`
-      );
-    }
-    if (!contents.includes('UpiNotificationPackage()')) {
-      contents = contents.replace(
-        /PackageList\(this\)\.packages\.apply\s*\{/,
-        (match) => `${match}\n              add(UpiNotificationPackage())`
-      );
-    }
-    mod.modResults.contents = contents;
-    return mod;
-  });
+        manifest.queries = manifest.queries || [];
+        const ensureQueryIntent = (intentObj) => {
+            if (manifest.queries.length > 0) {
+                manifest.queries[0].intent = manifest.queries[0].intent || [];
+                manifest.queries[0].intent.push(intentObj);
+            } else {
+                manifest.queries.push({ intent: [intentObj] });
+            }
+        };
 
-  return config;
+        const hasTtsQuery = manifest.queries.some((q) =>
+            (q.intent || []).some((i) =>
+                (i.action || []).some((a) => a.$?.['android:name'] === 'android.intent.action.TTS_SERVICE')
+            )
+        );
+        if (!hasTtsQuery) {
+            ensureQueryIntent({
+                action: [{ $: { 'android:name': 'android.intent.action.TTS_SERVICE' } }],
+            });
+        }
+
+        const hasUpiQuery = manifest.queries.some((q) =>
+            (q.intent || []).some((i) =>
+                (i.data || []).some((d) => d.$?.['android:scheme'] === 'upi')
+            )
+        );
+        if (!hasUpiQuery) {
+            ensureQueryIntent({
+                action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
+                data: [{ $: { 'android:scheme': 'upi' } }],
+            });
+        }
+
+        const hasSmsQuery = manifest.queries.some((q) =>
+            (q.intent || []).some((i) =>
+                (i.data || []).some((d) => d.$?.['android:scheme'] === 'smsto')
+            )
+        );
+        if (!hasSmsQuery) {
+            ensureQueryIntent({
+                action: [{ $: { 'android:name': 'android.intent.action.SENDTO' } }],
+                data: [{ $: { 'android:scheme': 'smsto' } }],
+            });
+        }
+
+        const app = manifest.application?.[0];
+        if (app) {
+            app.$ = app.$ || {};
+            app.$['android:allowBackup'] = 'false';
+            app.$['android:fullBackupContent'] = 'false';
+            app.service = app.service || [];
+            app.receiver = app.receiver || [];
+
+            const listenerServiceName = `${androidPackage}.soundbox.UpiNotificationListenerService`;
+            if (!app.service.some((s) => s.$?.['android:name'] === listenerServiceName)) {
+                app.service.push({
+                    $: {
+                        'android:name': listenerServiceName,
+                        'android:label': 'BOL PAISA UPI Listener',
+                        'android:permission': 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
+                        'android:exported': 'true',
+                    },
+                    'intent-filter': [
+                        {
+                            action: [
+                                {
+                                    $: {
+                                        'android:name':
+                                            'android.service.notification.NotificationListenerService',
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                });
+            }
+
+            const fgServiceName = `${androidPackage}.soundbox.SoundboxForegroundService`;
+            if (!app.service.some((s) => s.$?.['android:name'] === fgServiceName)) {
+                app.service.push({
+                    $: {
+                        'android:name': fgServiceName,
+                        'android:exported': 'false',
+                        'android:foregroundServiceType': 'mediaPlayback',
+                    },
+                });
+            }
+
+            const bootReceiverName = `${androidPackage}.soundbox.BootReceiver`;
+            if (!app.receiver.some((r) => r.$?.['android:name'] === bootReceiverName)) {
+                app.receiver.push({
+                    $: {
+                        'android:name': bootReceiverName,
+                        'android:enabled': 'true',
+                        'android:exported': 'true',
+                    },
+                    'intent-filter': [
+                        {
+                            action: [
+                                {
+                                    $: {
+                                        'android:name': 'android.intent.action.BOOT_COMPLETED',
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                });
+            }
+
+            const smsReceiverName = `${androidPackage}.soundbox.SmsCreditReceiver`;
+            if (!app.receiver.some((r) => r.$?.['android:name'] === smsReceiverName)) {
+                app.receiver.push({
+                    $: {
+                        'android:name': smsReceiverName,
+                        'android:enabled': 'true',
+                        'android:exported': 'true',
+                        'android:permission': 'android.permission.BROADCAST_SMS',
+                    },
+                    'intent-filter': [
+                        {
+                            $: {
+                                'android:priority': '999',
+                            },
+                            action: [
+                                {
+                                    $: {
+                                        'android:name': 'android.provider.Telephony.SMS_RECEIVED',
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                });
+            }
+        }
+        return mod;
+    });
+
+    // 2. Write Kotlin native files, notification icon drawable, and copy res/raw/soundbox_chime.wav
+    config = withDangerousMod(config, [
+        'android',
+        async (mod) => {
+            const pkgPath = androidPackage.replace(/\./g, path.sep);
+            const targetDir = path.join(
+                mod.modRequest.platformProjectRoot,
+                'app',
+                'src',
+                'main',
+                'java',
+                pkgPath,
+                'soundbox'
+            );
+            fs.mkdirSync(targetDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(targetDir, 'VoiceTemplates.kt'),
+                buildVoiceTemplatesKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'UpiTextParser.kt'),
+                buildUpiTextParserKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'SoundboxAudioPlayer.kt'),
+                buildSoundboxAudioPlayerKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'BootReceiver.kt'),
+                buildBootReceiverKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'SmsCreditReceiver.kt'),
+                buildSmsCreditReceiverKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'SoundboxForegroundService.kt'),
+                buildForegroundServiceKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'UpiNotificationListenerService.kt'),
+                buildListenerServiceKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'UpiNotificationModule.kt'),
+                buildModuleKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'UpiNotificationPackage.kt'),
+                buildPackageKt(androidPackage),
+                'utf8'
+            );
+
+            const drawableDir = path.join(
+                mod.modRequest.platformProjectRoot,
+                'app',
+                'src',
+                'main',
+                'res',
+                'drawable'
+            );
+            fs.mkdirSync(drawableDir, { recursive: true });
+            fs.writeFileSync(
+                path.join(drawableDir, 'ic_soundbox_notification.xml'),
+                NOTIFICATION_ICON_XML,
+                'utf8'
+            );
+
+            const chimeSrc = path.join(mod.modRequest.projectRoot, 'assets', 'sounds', 'chime.wav');
+            if (fs.existsSync(chimeSrc)) {
+                const rawDir = path.join(
+                    mod.modRequest.platformProjectRoot,
+                    'app',
+                    'src',
+                    'main',
+                    'res',
+                    'raw'
+                );
+                fs.mkdirSync(rawDir, { recursive: true });
+                fs.copyFileSync(chimeSrc, path.join(rawDir, 'soundbox_chime.wav'));
+            }
+            return mod;
+        },
+    ]);
+
+    // 3. Register UpiNotificationPackage in MainApplication.kt
+    config = withMainApplication(config, (mod) => {
+        let contents = mod.modResults.contents;
+        const importLine = `import ${androidPackage}.soundbox.UpiNotificationPackage`;
+        if (!contents.includes(importLine)) {
+            contents = contents.replace(
+                /^package\s+[^\n]+\n/,
+                (match) => `${match}${importLine}\n`
+            );
+        }
+        if (!contents.includes('UpiNotificationPackage()')) {
+            contents = contents.replace(
+                /PackageList\(this\)\.packages\.apply\s*\{/,
+                (match) => `${match}\n              add(UpiNotificationPackage())`
+            );
+        }
+        mod.modResults.contents = contents;
+        return mod;
+    });
+
+    return config;
 };
