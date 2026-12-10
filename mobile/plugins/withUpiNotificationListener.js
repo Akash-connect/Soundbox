@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const {
     withAndroidManifest,
+    withAppBuildGradle,
     withDangerousMod,
     withMainApplication,
 } = require('@expo/config-plugins');
@@ -3929,6 +3930,20 @@ module.exports = function withUpiNotificationListener(config) {
                     ],
                 });
             }
+        }
+        return mod;
+    });
+
+    // 1b. Expose Firebase Messaging to :app so SoundboxFirebaseMessagingService compiles cleanly
+    config = withAppBuildGradle(config, (mod) => {
+        if (
+            mod.modResults.contents &&
+            !mod.modResults.contents.includes('com.google.firebase:firebase-messaging')
+        ) {
+            mod.modResults.contents = mod.modResults.contents.replace(
+                /dependencies\s*\{/,
+                'dependencies {\n    implementation("com.google.firebase:firebase-messaging:25.0.1")'
+            );
         }
         return mod;
     });
