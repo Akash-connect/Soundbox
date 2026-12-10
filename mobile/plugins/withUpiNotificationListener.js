@@ -1561,7 +1561,7 @@ class BootReceiver : BroadcastReceiver() {
 
         UpiNotificationListenerService.requestRebindIfAllowed(context)
 
-        val businessName = prefs.getString(UpiNotificationModule.KEY_BUSINESS_NAME, "Soundbox Pay") ?: "Soundbox Pay"
+        val businessName = prefs.getString(UpiNotificationModule.KEY_BUSINESS_NAME, "BOL PAISA") ?: "BOL PAISA"
         val serviceIntent = Intent(context, SoundboxForegroundService::class.java).apply {
             putExtra(SoundboxForegroundService.EXTRA_BUSINESS_NAME, businessName)
         }
@@ -1682,7 +1682,7 @@ class SoundboxForegroundService : Service() {
         serviceStartedAtMs = System.currentTimeMillis()
         activeInstance = this
 
-        val businessName = intent?.getStringExtra(EXTRA_BUSINESS_NAME) ?: "Soundbox Pay"
+        val businessName = intent?.getStringExtra(EXTRA_BUSINESS_NAME) ?: "BOL PAISA"
         val prefs = getSharedPreferences(UpiNotificationModule.PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putBoolean(UpiNotificationModule.KEY_SOUNDBOX_ACTIVE, true)
@@ -1917,7 +1917,7 @@ class SoundboxForegroundService : Service() {
     private fun refreshNotificationStatus(connected: Boolean) {
         try {
             val prefs = getSharedPreferences(UpiNotificationModule.PREFS_NAME, Context.MODE_PRIVATE)
-            val businessName = prefs.getString(UpiNotificationModule.KEY_BUSINESS_NAME, "Soundbox Pay") ?: "Soundbox Pay"
+            val businessName = prefs.getString(UpiNotificationModule.KEY_BUSINESS_NAME, "BOL PAISA") ?: "BOL PAISA"
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(NOTIFICATION_ID, buildNotification(businessName, connected))
         } catch (_: Exception) {}
@@ -1968,8 +1968,8 @@ class SoundboxForegroundService : Service() {
                 val root = JSONObject(body)
                 val list = root.optJSONArray("transactions") ?: return@execute
                 val nowMs = System.currentTimeMillis()
-                val minTimeMs = maxOf(serviceStartedAtMs - 15000L, nowMs - 120000L)
-                val maxTimeMs = nowMs + 120000L
+                val minTimeMs = maxOf(serviceStartedAtMs - 60000L, nowMs - 180000L)
+                val maxTimeMs = nowMs + 300000L
 
                 for (i in (list.length() - 1) downTo 0) {
                     val tx = list.optJSONObject(i) ?: continue
@@ -2693,9 +2693,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                             preview = "₹\${tx.amount} from \${tx.payerName}",
                             outcome = "Cloud upload failed (\${lastError.ifBlank { "HTTP \$lastStatus" }})"
                         )
-                        if (UpiNotificationModule.hasActiveBridge()) {
-                            persistPendingTransaction(context, tx)
-                        }
+                        persistPendingTransaction(context, tx)
                     }
                 } finally {
                     try {
@@ -3608,6 +3606,130 @@ class UpiNotificationPackage : ReactPackage {
 `;
 }
 
+function buildFirebaseMessagingServiceKt(packageName) {
+  return `package ${packageName}.soundbox
+
+import android.content.Context
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+import org.json.JSONArray
+import org.json.JSONObject
+
+class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
+
+    override fun onMessageReceived(remoteMessage: RemoteMessage) {
+        val data = remoteMessage.data
+        if (data.isEmpty() || data["type"] != "PAYMENT_RECEIVED") {
+            return
+        }
+
+        val amount = data["amount"]?.toDoubleOrNull() ?: return
+        if (!amount.isFinite() || amount <= 0.0) return
+
+        val incomingMerchantId = (data["merchantId"] ?: "").trim()
+        val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
+        val activeMerchantId = cfg.merchantId.trim()
+        if (incomingMerchantId.isNotEmpty() && activeMerchantId.isNotEmpty() && incomingMerchantId != activeMerchantId) {
+            return
+        }
+
+        val appName = (data["appName"] ?: "UPI").ifBlank { "UPI" }
+        val payerName = (data["payerName"] ?: "Customer").ifBlank { "Customer" }
+        val utr = (data["utr"] ?: "").trim()
+        val txId = (data["txId"] ?: data["id"] ?: "").trim()
+
+        val isNewLocally = UpiNotificationListenerService.markRemoteCreditIfNew(
+            context = applicationContext,
+            txId = txId,
+            utr = utr,
+            amount = amount,
+            appName = appName,
+            payerName = payerName
+        )
+        if (!isNewLocally) return
+
+        val soundboxActive = UpiNotificationModule.isSoundboxActive(applicationContext)
+        val audioPrefs = UpiNotificationModule.getAudioPrefs(applicationContext)
+
+        if (soundboxActive) {
+            val localizedSpeech = VoiceTemplates.buildAnnouncement(
+                amount = amount,
+                appName = appName,
+                langTag = audioPrefs.langTag,
+                payerName = payerName,
+                announceAppName = audioPrefs.announceAppName,
+                announcePayerName = audioPrefs.announcePayerName
+            )
+            val englishFallback = VoiceTemplates.buildAnnouncement(
+                amount = amount,
+                appName = appName,
+                langTag = "en-IN",
+                payerName = payerName,
+                announceAppName = audioPrefs.announceAppName,
+                announcePayerName = audioPrefs.announcePayerName
+            )
+            SoundboxAudioPlayer.speak(
+                context = applicationContext,
+                text = localizedSpeech,
+                fallbackEnglishText = englishFallback,
+                langTag = audioPrefs.langTag,
+                rate = audioPrefs.rate,
+                pitch = audioPrefs.pitch,
+                playChime = audioPrefs.playChime
+            )
+        }
+
+        UpiNotificationListenerService.appendDiagnosticLog(
+            context = applicationContext,
+            pkg = "fcm.push",
+            preview = "₹\$amount via \$appName from \$payerName",
+            outcome = if (soundboxActive) "FCM background spoken ₹\$amount (\$appName)" else "FCM received muted ₹\$amount"
+        )
+
+        val txJson = JSONObject().apply {
+            put("id", txId.ifBlank { "fcm_\${utr.ifBlank { System.currentTimeMillis().toString() }}" })
+            put("merchantId", activeMerchantId.ifBlank { incomingMerchantId })
+            put("amount", amount)
+            put("currency", "INR")
+            put("payerName", payerName)
+            put("payerVpa", "")
+            put("appName", appName)
+            put("source", "fcm-push")
+            put("utr", utr)
+            put("rawText", "Cloud push payment ₹\$amount")
+        }
+
+        if (UpiNotificationModule.hasActiveBridge()) {
+            UpiNotificationModule.emitRemotePayment(
+                txJson = txJson.toString(),
+                alreadyAnnounced = soundboxActive
+            )
+        } else {
+            val prefs = getSharedPreferences(
+                UpiNotificationListenerService.PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+            val existingRaw = prefs.getString(UpiNotificationListenerService.KEY_PENDING_TX, "[]") ?: "[]"
+            val arr = try { JSONArray(existingRaw) } catch (_: Exception) { JSONArray() }
+            arr.put(JSONObject().apply {
+                put("amount", amount)
+                put("payerName", payerName)
+                put("payerVpa", "")
+                put("appName", appName)
+                put("utr", utr)
+                put("rawText", "Cloud push payment ₹\$amount")
+                put("source", "fcm-push")
+                put("createdAt", System.currentTimeMillis())
+            })
+            prefs.edit().putString(UpiNotificationListenerService.KEY_PENDING_TX, arr.toString()).apply()
+        }
+
+        SoundboxForegroundService.reconnectIfRunning(applicationContext)
+    }
+}
+`;
+}
+
 const NOTIFICATION_ICON_XML = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -3740,6 +3862,26 @@ module.exports = function withUpiNotificationListener(config) {
                 });
             }
 
+            const fcmServiceName = `${androidPackage}.soundbox.SoundboxFirebaseMessagingService`;
+            if (!app.service.some((s) => s.$?.['android:name'] === fcmServiceName)) {
+                app.service.push({
+                    $: {
+                        'android:name': fcmServiceName,
+                        'android:exported': 'false',
+                    },
+                    'intent-filter': [
+                        {
+                            $: { 'android:priority': '100' },
+                            action: [
+                                {
+                                    $: { 'android:name': 'com.google.firebase.MESSAGING_EVENT' },
+                                },
+                            ],
+                        },
+                    ],
+                });
+            }
+
             const bootReceiverName = `${androidPackage}.soundbox.BootReceiver`;
             if (!app.receiver.some((r) => r.$?.['android:name'] === bootReceiverName)) {
                 app.receiver.push({
@@ -3849,6 +3991,11 @@ module.exports = function withUpiNotificationListener(config) {
             fs.writeFileSync(
                 path.join(targetDir, 'UpiNotificationPackage.kt'),
                 buildPackageKt(androidPackage),
+                'utf8'
+            );
+            fs.writeFileSync(
+                path.join(targetDir, 'SoundboxFirebaseMessagingService.kt'),
+                buildFirebaseMessagingServiceKt(androidPackage),
                 'utf8'
             );
 

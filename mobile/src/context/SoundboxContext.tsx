@@ -1090,6 +1090,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           if (nextState === 'connected' && prevState !== 'connected') {
             setSyncError(null);
             void refreshFromServer();
+          } else if (nextState === 'error' && settingsRef.current.deviceRole === 'cashier') {
+            void refreshFromServer();
           }
           prevState = nextState;
         },
@@ -1431,7 +1433,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         merchant.vpa.includes('@')
       ) {
         const started = await startAndroidForegroundService(
-          merchant.businessName || 'Soundbox Pay'
+          merchant.businessName || 'BOL PAISA'
         );
         setNativeServiceFailed(!started);
       } else {

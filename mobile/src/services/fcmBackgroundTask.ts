@@ -1,5 +1,4 @@
 import * as TaskManager from 'expo-task-manager';
-import * as Notifications from 'expo-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { PaymentTransaction, SoundboxSettings } from '../types/soundbox';
@@ -45,18 +44,31 @@ export function extractPaymentFromRemoteData(
   };
 }
 
-if (Platform.OS !== 'web') {
-  TaskManager.defineTask<Notifications.NotificationTaskPayload>(
+let cachedNotifications: typeof import('expo-notifications') | null | undefined;
+function getNotificationsModule(): typeof import('expo-notifications') | null {
+  if (cachedNotifications !== undefined) return cachedNotifications;
+  try {
+    cachedNotifications = require('expo-notifications') as typeof import('expo-notifications');
+  } catch {
+    cachedNotifications = null;
+  }
+  return cachedNotifications;
+}
+
+const _Notifications = getNotificationsModule();
+
+if (Platform.OS !== 'web' && _Notifications) {
+  TaskManager.defineTask<import('expo-notifications').NotificationTaskPayload>(
     BACKGROUND_NOTIFICATION_TASK,
     async ({ data, error }) => {
       if (error || !data || 'actionIdentifier' in data) {
-        return Notifications.BackgroundNotificationTaskResult.NoData;
+        return _Notifications.BackgroundNotificationTaskResult.NoData;
       }
 
       const payloadData = (data as { data?: Record<string, unknown> }).data;
       const tx = extractPaymentFromRemoteData(payloadData);
       if (!tx) {
-        return Notifications.BackgroundNotificationTaskResult.NoData;
+        return _Notifications.BackgroundNotificationTaskResult.NoData;
       }
 
       try {
@@ -68,10 +80,10 @@ if (Platform.OS !== 'web') {
 
         const storedMerchant = mRaw ? JSON.parse(mRaw) : null;
         if (!storedMerchant?.merchantId || !storedMerchant?.vpa) {
-          return Notifications.BackgroundNotificationTaskResult.NoData;
+          return _Notifications.BackgroundNotificationTaskResult.NoData;
         }
         if (tx.merchantId && storedMerchant.merchantId !== tx.merchantId) {
-          return Notifications.BackgroundNotificationTaskResult.NoData;
+          return _Notifications.BackgroundNotificationTaskResult.NoData;
         }
 
         const existingTx: PaymentTransaction[] = tRaw ? JSON.parse(tRaw) : [];
@@ -82,7 +94,7 @@ if (Platform.OS !== 'web') {
             isNearDuplicatePayment(item, tx)
         );
         if (isDuplicate) {
-          return Notifications.BackgroundNotificationTaskResult.NoData;
+          return _Notifications.BackgroundNotificationTaskResult.NoData;
         }
 
         if (isNativeAndroidListenerAvailable()) {
@@ -94,7 +106,7 @@ if (Platform.OS !== 'web') {
             tx.payerName
           );
           if (!claimed) {
-            return Notifications.BackgroundNotificationTaskResult.NoData;
+            return _Notifications.BackgroundNotificationTaskResult.NoData;
           }
         }
 
@@ -159,9 +171,9 @@ if (Platform.OS !== 'web') {
           }
         }
 
-        return Notifications.BackgroundNotificationTaskResult.NewData;
+        return _Notifications.BackgroundNotificationTaskResult.NewData;
       } catch {
-        return Notifications.BackgroundNotificationTaskResult.Failed;
+        return _Notifications.BackgroundNotificationTaskResult.Failed;
       }
     }
   );
@@ -171,8 +183,10 @@ let taskRegistered = false;
 
 export async function registerFcmBackgroundTask(): Promise<void> {
   if (Platform.OS === 'web' || taskRegistered) return;
+  const NotificationsMod = getNotificationsModule();
+  if (!NotificationsMod) return;
   try {
-    await Notifications.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);
+    await NotificationsMod.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK);
     taskRegistered = true;
   } catch {
     // Task registration is skipped on unsupported Expo Go environments
