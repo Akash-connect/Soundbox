@@ -77,7 +77,11 @@
         "asyncRoutes": {
           "web": true
         }
+      },
+      "eas": {
+        "projectId": "15f0a4fd-0f34-47c1-8778-70a45ff3e2af"
       }
-    }
+    },
+    "owner": "aakash1309"
   }
 }
