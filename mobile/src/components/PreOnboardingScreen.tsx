@@ -1,0 +1,1107 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Image,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  FontFamily,
+  LightColors,
+  cardShadowStyle,
+  tabularNumsStyle,
+} from '@/src/constants/theme';
+import { useSoundbox } from '@/src/context/SoundboxContext';
+import { soundboxAudio } from '@/src/services/soundboxAudio';
+import { VoiceLanguageCode } from '@/src/types/soundbox';
+import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
+
+const FEATURE_HIGHLIGHTS: Array<{
+  icon: React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+  line1: string;
+  line2: string;
+}> = [
+    { icon: 'bell-badge-outline', line1: 'Instant', line2: 'UPI Alerts' },
+    { icon: 'cellphone-check', line1: 'No Hardware', line2: 'Needed' },
+    { icon: 'card-account-details-outline', line1: 'No KYC', line2: 'Required' },
+    { icon: 'account-voice', line1: 'Alerts in Your', line2: 'Language' },
+  ];
+
+const SUPPORTED_UPI_CHIPS: Array<{
+  id: string;
+  label: string;
+  badgeText: string;
+  badgeColor: string;
+}> = [
+    { id: 'gpay', label: 'GPay', badgeText: 'G', badgeColor: '#1A73E8' },
+    { id: 'phonepe', label: 'PhonePe', badgeText: 'पे', badgeColor: '#5F259F' },
+    { id: 'paytm', label: 'Paytm', badgeText: 'P', badgeColor: '#00BAF2' },
+    { id: 'bhim', label: 'BHIM', badgeText: 'B', badgeColor: '#F97316' },
+  ];
+
+const PAY_VIA_OPTIONS: Array<{
+  id: string;
+  label: string;
+  subtitle: string;
+  accentColor: string;
+  badgeText: string;
+}> = [
+    {
+      id: 'paytm',
+      label: 'Paytm',
+      subtitle: 'Instant UPI AutoPay mandate',
+      accentColor: '#00BAF2',
+      badgeText: 'P',
+    },
+    {
+      id: 'phonepe',
+      label: 'PhonePe',
+      subtitle: 'Recommended UPI AutoPay app',
+      accentColor: '#5F259F',
+      badgeText: 'पे',
+    },
+    {
+      id: 'gpay',
+      label: 'GPay',
+      subtitle: 'Google Pay UPI AutoPay',
+      accentColor: '#1A73E8',
+      badgeText: 'G',
+    },
+    {
+      id: 'upi',
+      label: 'Any UPI App',
+      subtitle: 'BHIM, Amazon Pay, Cred & others',
+      accentColor: '#0E9F6E',
+      badgeText: '₹',
+    },
+  ];
+
+const PREONBOARDING_FAQS = [
+  {
+    q: 'How does the ₹0 Free Trial work?',
+    a: 'You start at ₹0 today with zero setup charges. After your trial ends, plans continue at ₹79/month and can be cancelled anytime in one tap.',
+  },
+  {
+    q: 'Do I need any physical soundbox hardware?',
+    a: 'No hardware required. Your Android phone acts as an instant pocket soundbox and announces received UPI payments clearly at counter volume.',
+  },
+  {
+    q: 'Is KYC or bank login password needed?',
+    a: 'No KYC or bank credentials are asked. BOL PAISA listens only to incoming UPI payment notifications locally on your phone after you grant permission.',
+  },
+  {
+    q: 'Can my shop cashiers also hear alerts?',
+    a: 'Yes. Once your admin account is set up, you get a dedicated shop pairing code so cashiers at any counter hear payments in real time.',
+  },
+  {
+    q: 'Which UPI apps and languages are supported?',
+    a: 'Works with PhonePe, GPay, Paytm, BHIM, Amazon Pay and 30+ UPI apps across 8 Indian languages including Hindi, English, Marathi, Tamil, Telugu, Kannada, Bengali, and Gujarati.',
+  },
+];
+
+export interface PreOnboardingScreenProps {
+  onContinue?: () => void;
+}
+
+export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {}) {
+  const insets = useSafeAreaInsets();
+  const { settings, isSpeaking, updateSettings } = useSoundbox();
+
+  const [selectedLang, setSelectedLang] = useState<VoiceLanguageCode>(
+    settings.language || 'en-IN'
+  );
+  const [selectedPayAppId, setSelectedPayAppId] = useState<string>('paytm');
+  const [faqModalVisible, setFaqModalVisible] = useState(false);
+  const [langModalVisible, setLangModalVisible] = useState(false);
+  const [payViaModalVisible, setPayViaModalVisible] = useState(false);
+  const [expandedFaqIdx, setExpandedFaqIdx] = useState<number>(0);
+
+  useEffect(() => {
+    setSelectedLang(settings.language || 'en-IN');
+  }, [settings.language]);
+
+  const selectedLangOption = useMemo(
+    () =>
+      VOICE_LANGUAGES.find((item) => item.code === selectedLang) || VOICE_LANGUAGES[0],
+    [selectedLang]
+  );
+
+  const selectedPayOption = useMemo(
+    () =>
+      PAY_VIA_OPTIONS.find((item) => item.id === selectedPayAppId) || PAY_VIA_OPTIONS[0],
+    [selectedPayAppId]
+  );
+
+  const handleSelectLanguage = (code: VoiceLanguageCode) => {
+    setSelectedLang(code);
+    setLangModalVisible(false);
+    void Haptics.selectionAsync().catch(() => { });
+    void updateSettings({ language: code });
+  };
+
+  const handlePlaySample = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
+    if (isSpeaking) {
+      soundboxAudio.stopAll();
+      return;
+    }
+    void updateSettings({ language: selectedLang });
+    soundboxAudio.announceTransaction(
+      {
+        amount: 500,
+        appName: 'UPI',
+        payerName: 'Customer',
+      },
+      {
+        ...settings,
+        language: selectedLang,
+        playChime: true,
+        announceAppName: false,
+        announcePayerName: false,
+      },
+      true
+    );
+  };
+
+  const handleStartTrial = async () => {
+    soundboxAudio.stopAll();
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => { });
+    await updateSettings({
+      language: selectedLang,
+      hasSeenPreOnboarding: true,
+    });
+    onContinue?.();
+  };
+
+  return (
+    <View style={styles.root}>
+      {/* Subtle Top Lavender Glow Accent matching LightColors */}
+      <View pointerEvents="none" style={styles.topGlowLeft} />
+      <View pointerEvents="none" style={styles.topGlowRight} />
+
+      {/* Top Navigation Row */}
+      <View
+        style={[
+          styles.topBar,
+          { paddingTop: Math.max(insets.top + 8, Platform.OS === 'android' ? 16 : 12) },
+        ]}
+      >
+        <View style={styles.brandMiniPill}>
+          <View style={styles.brandMiniIcon}>
+            <Image
+              source={require('../../assets/images/icon.png')}
+              style={styles.brandMiniImage}
+              resizeMode="cover"
+            />
+          </View>
+          <Text style={styles.brandMiniText}>BOL PAISA</Text>
+        </View>
+
+        <Pressable
+          onPress={() => {
+            void Haptics.selectionAsync().catch(() => { });
+            setFaqModalVisible(true);
+          }}
+          style={({ pressed }) => [
+            styles.faqBtn,
+            pressed && { opacity: 0.78 },
+          ]}
+          hitSlop={8}
+        >
+          <MaterialCommunityIcons
+            name="help-circle-outline"
+            size={15}
+            color={LightColors.primary}
+          />
+          <Text style={styles.faqBtnText}>FAQs</Text>
+        </Pressable>
+      </View>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        bounces={false}
+      >
+        {/* Hero Kicker */}
+        <Text style={styles.kickerText}>POCKET SOUNDBOX</Text>
+
+        {/* Pricing Focal Block (₹79 crossed out -> ₹0 centered) */}
+        <View style={styles.heroPricingWrap}>
+          <Text style={styles.heroTrialHeadline}>
+            Start your FREE trial for{' '}
+            <Text style={styles.heroStrikePrice}>₹79</Text>
+          </Text>
+
+          <Text style={[styles.heroZeroText, tabularNumsStyle]}>₹0</Text>
+
+          <View style={styles.heroTrustPill}>
+            <View style={styles.heroTrustDot} />
+            <Text style={styles.heroSubCapsule}>
+              Free today • Cancel anytime
+            </Text>
+          </View>
+        </View>
+
+        {/* Interactive Language & Live Soundbox Sample Card (No Sample Video UI) */}
+        <View style={[styles.sampleCard, cardShadowStyle]}>
+          <Text style={styles.sampleCardTitle}>
+            Experience BOL PAISA in your language
+          </Text>
+
+          {/* Preview Sentence Box */}
+          <View style={styles.sampleQuoteBox}>
+            <MaterialCommunityIcons
+              name="format-quote-open"
+              size={14}
+              color={LightColors.primary}
+              style={{ marginTop: 1 }}
+            />
+            <Text style={styles.sampleQuoteText} numberOfLines={2}>
+              {selectedLangOption.samplePreview}
+            </Text>
+          </View>
+
+          <View style={styles.sampleActionRow}>
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => { });
+                setLangModalVisible(true);
+              }}
+              style={({ pressed }) => [
+                styles.langSelectBtn,
+                pressed && { backgroundColor: LightColors.surfaceAlt },
+              ]}
+            >
+              <View style={styles.langSelectLabelCol}>
+                <Text style={styles.langSelectNative} numberOfLines={1}>
+                  {selectedLangOption.nativeLabel}
+                </Text>
+                <Text style={styles.langSelectSub} numberOfLines={1}>
+                  {selectedLangOption.label}
+                </Text>
+              </View>
+              <MaterialCommunityIcons
+                name="chevron-down"
+                size={18}
+                color={LightColors.textSecondary}
+              />
+            </Pressable>
+
+            <Pressable
+              onPress={handlePlaySample}
+              style={({ pressed }) => [
+                styles.playSampleBtn,
+                isSpeaking && styles.playSampleBtnActive,
+                pressed && { opacity: 0.88 },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name={isSpeaking ? 'stop-circle-outline' : 'play'}
+                size={18}
+                color={isSpeaking ? '#FFFFFF' : LightColors.primary}
+              />
+              <Text
+                style={[
+                  styles.playSampleBtnText,
+                  isSpeaking && { color: '#FFFFFF' },
+                ]}
+              >
+                {isSpeaking ? 'Playing...' : 'Play Sample'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
+        <Text style={styles.autopayCaption}>
+          Autopays ₹79 every month, cancel anytime
+        </Text>
+
+        {/* 4-Column Feature Row */}
+        <View style={styles.featureGrid}>
+          {FEATURE_HIGHLIGHTS.map((item) => (
+            <View key={item.line1 + item.line2} style={styles.featureItem}>
+              <View style={styles.featureIconCircle}>
+                <MaterialCommunityIcons
+                  name={item.icon}
+                  size={20}
+                  color={LightColors.primary}
+                />
+              </View>
+              <Text style={styles.featureText}>
+                {item.line1}
+                {'\n'}
+                {item.line2}
+              </Text>
+            </View>
+          ))}
+        </View>
+
+        {/* Supports all UPI Apps */}
+        <View style={styles.upiSupportSection}>
+          <Text style={styles.upiSupportTitle}>Supports all UPI Apps</Text>
+          <View style={styles.upiChipWrap}>
+            {SUPPORTED_UPI_CHIPS.map((app) => (
+              <View key={app.id} style={styles.upiChip}>
+                <View
+                  style={[styles.upiChipDot, { backgroundColor: app.badgeColor }]}
+                >
+                  <Text style={styles.upiChipDotText}>{app.badgeText}</Text>
+                </View>
+                <Text style={styles.upiChipLabel}>{app.label}</Text>
+              </View>
+            ))}
+          </View>
+          <Text style={styles.moreAppsText}>+30 more</Text>
+        </View>
+      </ScrollView>
+
+      {/* Sticky Bottom Action Bar */}
+      <View
+        style={[
+          styles.bottomBar,
+          { paddingBottom: Math.max(insets.bottom + 12, 16) },
+        ]}
+      >
+        <View style={styles.payViaRow}>
+          <View>
+            <Text style={styles.payViaLabel}>Pay via</Text>
+            <Text style={styles.payViaSub}>₹0 today • ₹79/month after trial</Text>
+          </View>
+
+          <Pressable
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => { });
+              setPayViaModalVisible(true);
+            }}
+            style={({ pressed }) => [
+              styles.payViaSelector,
+              pressed && { opacity: 0.8 },
+            ]}
+          >
+            <View
+              style={[
+                styles.payViaBadge,
+                { backgroundColor: selectedPayOption.accentColor },
+              ]}
+            >
+              <Text style={styles.payViaBadgeText}>
+                {selectedPayOption.badgeText}
+              </Text>
+            </View>
+            <Text style={styles.payViaValue}>{selectedPayOption.label}</Text>
+            <MaterialCommunityIcons
+              name="chevron-down"
+              size={16}
+              color={LightColors.textSecondary}
+            />
+          </Pressable>
+        </View>
+
+        <Pressable
+          onPress={() => void handleStartTrial()}
+          style={({ pressed }) => [
+            styles.primaryCtaBtn,
+            pressed && { opacity: 0.9, transform: [{ scale: 0.992 }] },
+          ]}
+        >
+          <Text style={styles.primaryCtaText}>START 1-DAY FREE TRIAL</Text>
+          <MaterialCommunityIcons name="arrow-right" size={19} color="#FFFFFF" />
+        </Pressable>
+      </View>
+
+      {/* Language Picker Bottom Sheet */}
+      <Modal
+        visible={langModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLangModalVisible(false)}
+      >
+        <Pressable
+          style={styles.sheetBackdrop}
+          onPress={() => setLangModalVisible(false)}
+        >
+          <Pressable style={styles.sheetCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.sheetHeaderRow}>
+              <Text style={styles.sheetTitle}>Select Voice Language</Text>
+              <Pressable onPress={() => setLangModalVisible(false)} hitSlop={8}>
+                <MaterialCommunityIcons
+                  name="close"
+                  size={22}
+                  color={LightColors.textSecondary}
+                />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              style={{ maxHeight: 380 }}
+              showsVerticalScrollIndicator={false}
+            >
+              {VOICE_LANGUAGES.map((lang) => {
+                const active = lang.code === selectedLang;
+                return (
+                  <Pressable
+                    key={lang.code}
+                    onPress={() => handleSelectLanguage(lang.code)}
+                    style={[
+                      styles.langRowOption,
+                      active && styles.langRowOptionActive,
+                    ]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[
+                          styles.langRowNative,
+                          active && { color: LightColors.primary },
+                        ]}
+                      >
+                        {lang.nativeLabel}
+                      </Text>
+                      <Text style={styles.langRowSub}>{lang.label}</Text>
+                    </View>
+                    <MaterialCommunityIcons
+                      name={active ? 'check-circle' : 'radiobox-blank'}
+                      size={22}
+                      color={active ? LightColors.primary : LightColors.textMuted}
+                    />
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Pay Via Bottom Sheet */}
+      <Modal
+        visible={payViaModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPayViaModalVisible(false)}
+      >
+        <Pressable
+          style={styles.sheetBackdrop}
+          onPress={() => setPayViaModalVisible(false)}
+        >
+          <Pressable style={styles.sheetCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.sheetHeaderRow}>
+              <Text style={styles.sheetTitle}>Choose UPI App</Text>
+              <Pressable onPress={() => setPayViaModalVisible(false)} hitSlop={8}>
+                <MaterialCommunityIcons
+                  name="close"
+                  size={22}
+                  color={LightColors.textSecondary}
+                />
+              </Pressable>
+            </View>
+
+            {PAY_VIA_OPTIONS.map((opt) => {
+              const active = opt.id === selectedPayAppId;
+              return (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => {
+                    setSelectedPayAppId(opt.id);
+                    setPayViaModalVisible(false);
+                    void Haptics.selectionAsync().catch(() => { });
+                  }}
+                  style={[styles.langRowOption, active && styles.langRowOptionActive]}
+                >
+                  <View
+                    style={[
+                      styles.paySheetBadge,
+                      { backgroundColor: opt.accentColor },
+                    ]}
+                  >
+                    <Text style={styles.paySheetBadgeText}>{opt.badgeText}</Text>
+                  </View>
+                  <View style={{ flex: 1, marginLeft: 12 }}>
+                    <Text
+                      style={[
+                        styles.langRowNative,
+                        active && { color: LightColors.primary },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                    <Text style={styles.langRowSub}>{opt.subtitle}</Text>
+                  </View>
+                  <MaterialCommunityIcons
+                    name={active ? 'check-circle' : 'radiobox-blank'}
+                    size={22}
+                    color={active ? LightColors.primary : LightColors.textMuted}
+                  />
+                </Pressable>
+              );
+            })}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* FAQs Bottom Sheet */}
+      <Modal
+        visible={faqModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFaqModalVisible(false)}
+      >
+        <Pressable
+          style={styles.sheetBackdrop}
+          onPress={() => setFaqModalVisible(false)}
+        >
+          <Pressable style={styles.sheetCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.sheetHandle} />
+            <View style={styles.sheetHeaderRow}>
+              <Text style={styles.sheetTitle}>Frequently Asked Questions</Text>
+              <Pressable onPress={() => setFaqModalVisible(false)} hitSlop={8}>
+                <MaterialCommunityIcons
+                  name="close"
+                  size={22}
+                  color={LightColors.textSecondary}
+                />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              style={{ maxHeight: 420 }}
+              showsVerticalScrollIndicator={false}
+            >
+              {PREONBOARDING_FAQS.map((item, idx) => {
+                const isOpen = expandedFaqIdx === idx;
+                return (
+                  <Pressable
+                    key={item.q}
+                    onPress={() => setExpandedFaqIdx(isOpen ? -1 : idx)}
+                    style={styles.faqItemCard}
+                  >
+                    <View style={styles.faqQuestionRow}>
+                      <Text style={styles.faqQuestionText}>{item.q}</Text>
+                      <MaterialCommunityIcons
+                        name={isOpen ? 'chevron-up' : 'chevron-down'}
+                        size={19}
+                        color={LightColors.primary}
+                      />
+                    </View>
+                    {isOpen ? (
+                      <Text style={styles.faqAnswerText}>{item.a}</Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: LightColors.background,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 920,
+  },
+  topGlowLeft: {
+    position: 'absolute',
+    top: -90,
+    left: -70,
+    width: 240,
+    height: 240,
+    borderRadius: 120,
+    backgroundColor: '#EFE6FD',
+    opacity: 0.9,
+  },
+  topGlowRight: {
+    position: 'absolute',
+    top: -60,
+    right: -80,
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    backgroundColor: '#F3EAFF',
+    opacity: 0.75,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingBottom: 8,
+  },
+  brandMiniPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: LightColors.surface,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: LightColors.primaryMuted,
+  },
+  brandMiniIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandMiniImage: {
+    width: '100%',
+    height: '100%',
+  },
+  brandMiniText: {
+    fontSize: 12,
+    fontFamily: FontFamily.extraBold,
+    color: LightColors.primary,
+    letterSpacing: 0.5,
+  },
+  faqBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: LightColors.surface,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: LightColors.primaryMuted,
+  },
+  faqBtnText: {
+    fontSize: 12.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.primary,
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    paddingBottom: 28,
+    alignItems: 'center',
+  },
+  kickerText: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.extraBold,
+    color: LightColors.primary,
+    letterSpacing: 1.5,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  heroPricingWrap: {
+    alignItems: 'center',
+    marginBottom: 24,
+  },
+  heroTrialHeadline: {
+    fontSize: 22,
+    fontFamily: FontFamily.extraBold,
+    color: LightColors.text,
+    textAlign: 'center',
+    letterSpacing: -0.3,
+    marginBottom: 8,
+  },
+  heroPriceRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'center',
+    gap: 10,
+    marginBottom: 8,
+  },
+  heroStrikePrice: {
+    fontSize: 22,
+    fontFamily: FontFamily.semiBold,
+    color: LightColors.textMuted,
+    textDecorationLine: 'line-through',
+  },
+  heroZeroText: {
+    fontSize: 52,
+    lineHeight: 56,
+    fontFamily: FontFamily.extraBold,
+    color: LightColors.primary,
+    letterSpacing: -1.5,
+  },
+  heroTrustPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: LightColors.surfaceAlt,
+  },
+  heroTrustDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: LightColors.text,
+  },
+  heroSubCapsule: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+    color: LightColors.text,
+  },
+  sampleCard: {
+    width: '100%',
+    backgroundColor: LightColors.surface,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: LightColors.border,
+    padding: 20,
+    marginBottom: 12,
+  },
+  sampleCardTitle: {
+    fontSize: 15.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+    textAlign: 'center',
+    marginBottom: 12,
+  },
+  sampleQuoteBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    backgroundColor: '#F8F7FC',
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: LightColors.hairline,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  sampleQuoteText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    fontFamily: FontFamily.medium,
+    color: LightColors.text,
+  },
+  sampleActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  langSelectBtn: {
+    flex: 1.05,
+    height: 48,
+    borderRadius: 13,
+    backgroundColor: '#F8F9FC',
+    borderWidth: 1,
+    borderColor: LightColors.border,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  langSelectLabelCol: {
+    flex: 1,
+    paddingRight: 4,
+  },
+  langSelectNative: {
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+  },
+  langSelectSub: {
+    fontSize: 10.5,
+    fontFamily: FontFamily.medium,
+    color: LightColors.textMuted,
+  },
+  playSampleBtn: {
+    flex: 1,
+    height: 48,
+    borderRadius: 13,
+    backgroundColor: LightColors.background,
+    borderWidth: 1,
+    borderColor: LightColors.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+  },
+  playSampleBtnActive: {
+    backgroundColor: LightColors.primary,
+    borderColor: LightColors.primary,
+  },
+  playSampleBtnText: {
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.primary,
+  },
+  autopayCaption: {
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    color: LightColors.textSecondary,
+    textAlign: 'center',
+    marginBottom: 26,
+  },
+  featureGrid: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 26,
+    paddingHorizontal: 4,
+  },
+  featureItem: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 3,
+  },
+  featureIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: LightColors.surface,
+    borderWidth: 1,
+    borderColor: LightColors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 7,
+  },
+  featureText: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontFamily: FontFamily.semiBold,
+    color: LightColors.text,
+    textAlign: 'center',
+  },
+  upiSupportSection: {
+    width: '100%',
+    alignItems: 'center',
+  },
+  upiSupportTitle: {
+    fontSize: 14.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+    marginBottom: 12,
+  },
+  upiChipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  upiChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: LightColors.surface,
+    borderWidth: 1,
+    borderColor: LightColors.hairline,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  upiChipDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  upiChipDotText: {
+    fontSize: 10,
+    fontFamily: FontFamily.extraBold,
+    color: '#FFFFFF',
+  },
+  upiChipLabel: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+  },
+  moreAppsText: {
+    width: '100%',
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    color: LightColors.textMuted,
+    textAlign: 'center',
+  },
+  bottomBar: {
+    backgroundColor: LightColors.surface,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: LightColors.hairline,
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    shadowColor: '#1E1B4B',
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 8,
+  },
+  payViaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 11,
+  },
+  payViaLabel: {
+    fontSize: 12.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+  },
+  payViaSub: {
+    fontSize: 11,
+    fontFamily: FontFamily.medium,
+    color: LightColors.textMuted,
+    marginTop: 1,
+  },
+  payViaSelector: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: '#F7F8FC',
+    borderWidth: 1,
+    borderColor: LightColors.border,
+    borderRadius: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  payViaBadge: {
+    width: 19,
+    height: 19,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  payViaBadgeText: {
+    fontSize: 10.5,
+    fontFamily: FontFamily.extraBold,
+    color: '#FFFFFF',
+  },
+  payViaValue: {
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+  },
+  primaryCtaBtn: {
+    height: 52,
+    borderRadius: 14,
+    backgroundColor: LightColors.primary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  primaryCtaText: {
+    fontSize: 14.5,
+    fontFamily: FontFamily.extraBold,
+    color: '#FFFFFF',
+    letterSpacing: 0.5,
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(17, 24, 39, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  sheetCard: {
+    backgroundColor: LightColors.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 28,
+  },
+  sheetHandle: {
+    alignSelf: 'center',
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: LightColors.border,
+    marginBottom: 14,
+  },
+  sheetHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  sheetTitle: {
+    fontSize: 17,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+  },
+  langRowOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: LightColors.hairline,
+    marginBottom: 8,
+    backgroundColor: LightColors.surface,
+  },
+  langRowOptionActive: {
+    backgroundColor: LightColors.primaryLight,
+    borderColor: LightColors.primary,
+  },
+  langRowNative: {
+    fontSize: 14.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+  },
+  langRowSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    color: LightColors.textSecondary,
+    marginTop: 1,
+  },
+  paySheetBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paySheetBadgeText: {
+    fontSize: 14,
+    fontFamily: FontFamily.extraBold,
+    color: '#FFFFFF',
+  },
+  faqItemCard: {
+    backgroundColor: '#F8F9FC',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: LightColors.hairline,
+    padding: 14,
+    marginBottom: 10,
+  },
+  faqQuestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  faqQuestionText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.text,
+  },
+  faqAnswerText: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontFamily: FontFamily.regular,
+    color: LightColors.textSecondary,
+    marginTop: 8,
+  },
+});

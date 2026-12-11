@@ -101,6 +101,7 @@ import {
   triggerSimulatedPayment,
   updateMerchantOnServer,
   verifyOtpOnServer,
+  sendTestCashierRingOnServer,
 } from '../services/soundboxApi';
 
 const STORAGE_MERCHANT_KEY = 'soundbox.merchant.v1';
@@ -176,8 +177,9 @@ const DEFAULT_SETTINGS: SoundboxSettings = {
   deviceRole: 'owner',
   androidListenerEnabled: true,
   universalListenAllApps: true,
-  onlyAddedQrAlerts: true,
+  onlyAddedQrAlerts: false,
   foregroundServiceEnabled: true,
+  hasSeenPreOnboarding: false,
   hasCompletedOnboarding: false,
   themePreference: 'system',
   watchedPackages: WATCHED_UPI_APPS.filter((a) => a.defaultEnabled).map(
@@ -344,6 +346,8 @@ interface SoundboxContextValue {
   stopVoiceAlerts: () => void;
   playChimeTest: () => Promise<void>;
   testSampleAnnouncement: () => void;
+  testCashierRing: () => Promise<{ deliveredDevices: number; pushTokenCount: number }>;
+  retryPendingSync: () => Promise<void>;
   ingestLocalNotificationTest: (input: {
     packageName?: string;
     title?: string;
@@ -492,13 +496,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             ...DEFAULT_SETTINGS,
             ...parsedSettings,
             backendUrl: migratedBackendUrl,
+            hasSeenPreOnboarding: migratedFromLegacyDemo
+              ? false
+              : typeof parsedSettings.hasSeenPreOnboarding === 'boolean'
+                ? parsedSettings.hasSeenPreOnboarding
+                : Boolean(parsedSettings.hasCompletedOnboarding),
             ...(migratedFromLegacyDemo
               ? { hasCompletedOnboarding: false, isSoundboxActive: false }
               : {}),
-            onlyAddedQrAlerts:
-              typeof parsedSettings.onlyAddedQrAlerts === 'boolean'
-                ? parsedSettings.onlyAddedQrAlerts
-                : true,
+            onlyAddedQrAlerts: false,
           });
         }
         if (aRaw && !migratedFromLegacyDemo) setAuthSession(JSON.parse(aRaw));
@@ -1866,9 +1872,10 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         language: input.language || settingsRef.current.language,
       });
       await updateSettings({
+        hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: true,
+        onlyAddedQrAlerts: false,
         deviceRole: 'owner',
       });
     },
@@ -1977,16 +1984,18 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         ...settingsRef.current,
         deviceRole: role,
         language: nextLang,
+        hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: true,
+        onlyAddedQrAlerts: false,
       };
       await updateSettings({
         deviceRole: role,
         language: nextLang,
+        hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: true,
+        onlyAddedQrAlerts: false,
       });
 
       setIsSyncingInitial(true);
@@ -2138,6 +2147,29 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     );
     if (spoken) setLastSpokenText(spoken);
   }, []);
+
+  const testCashierRing = useCallback(async () => {
+    if (!merchantRef.current.merchantId || !authRef.current.token) {
+      throw new Error('Sign in as Admin first');
+    }
+    return sendTestCashierRingOnServer(
+      settingsRef.current.backendUrl,
+      merchantRef.current.merchantId,
+      authRef.current.token
+    );
+  }, []);
+
+  const retryPendingSync = useCallback(async () => {
+    await flushPendingIngest();
+    if (pendingIngestRef.current.length === 0) {
+      showToast('All pending payments synced to cloud', 'success');
+    } else {
+      showToast(
+        `${pendingIngestRef.current.length} payment(s) still waiting for network`,
+        'info'
+      );
+    }
+  }, [flushPendingIngest, showToast]);
 
   const ingestLocalNotificationTest = useCallback(
     (input: { packageName?: string; title?: string; body?: string }) => {
@@ -2395,6 +2427,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     stopVoiceAlerts,
     playChimeTest,
     testSampleAnnouncement,
+    testCashierRing,
+    retryPendingSync,
     ingestLocalNotificationTest,
     refreshAndroidDiagnostics,
     refreshDiagnosticLog,

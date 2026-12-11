@@ -60,6 +60,7 @@ export default function SettingsScreen() {
     revokeRegisteredDevice,
     refreshFromServer,
     testSampleAnnouncement,
+    testCashierRing,
     openAndroidNotificationSettings,
     openAppInfoSettings,
     requestSmsBackupAccess,
@@ -75,6 +76,7 @@ export default function SettingsScreen() {
   const [pairingInput, setPairingInput] = useState('');
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
+  const [testingCashierRing, setTestingCashierRing] = useState(false);
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoiceOption[]>([]);
   const [loadingVoices, setLoadingVoices] = useState(false);
   const [installedApps, setInstalledApps] = useState<InstalledPaymentApp[]>([]);
@@ -905,23 +907,53 @@ export default function SettingsScreen() {
                     <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
                       Connected Cashier Devices ({registeredDevices.filter((d) => !d.revoked && d.deviceId !== authSession.deviceId).length})
                     </Text>
-                    <Pressable
-                      onPress={() => {
-                        setRefreshingDevices(true);
-                        void refreshFromServer().finally(() => setRefreshingDevices(false));
-                      }}
-                      disabled={refreshingDevices}
-                      style={[styles.refreshMiniBtn, { backgroundColor: theme.background }]}
-                    >
-                      <MaterialCommunityIcons
-                        name="refresh"
-                        size={14}
-                        color={theme.primaryAccent}
-                      />
-                      <Text style={[styles.refreshMiniText, { color: theme.primaryAccent }]}>
-                        {refreshingDevices ? 'Syncing...' : 'Refresh'}
-                      </Text>
-                    </Pressable>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Pressable
+                        onPress={() => {
+                          if (testingCashierRing) return;
+                          setTestingCashierRing(true);
+                          void testCashierRing()
+                            .then((res) => {
+                              showToast(
+                                `Test ₹1 ring sent (${res.deliveredDevices} live, ${res.pushTokenCount} push)`,
+                                'success'
+                              );
+                            })
+                            .catch((err: any) => {
+                              showToast(err?.message || 'Could not send test ring', 'error');
+                            })
+                            .finally(() => setTestingCashierRing(false));
+                        }}
+                        disabled={testingCashierRing}
+                        style={[styles.refreshMiniBtn, { backgroundColor: theme.primaryLight }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="bell-ring-outline"
+                          size={14}
+                          color={theme.primaryAccent}
+                        />
+                        <Text style={[styles.refreshMiniText, { color: theme.primaryAccent }]}>
+                          {testingCashierRing ? 'Ringing...' : 'Test Ring'}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          setRefreshingDevices(true);
+                          void refreshFromServer().finally(() => setRefreshingDevices(false));
+                        }}
+                        disabled={refreshingDevices}
+                        style={[styles.refreshMiniBtn, { backgroundColor: theme.background }]}
+                      >
+                        <MaterialCommunityIcons
+                          name="refresh"
+                          size={14}
+                          color={theme.primaryAccent}
+                        />
+                        <Text style={[styles.refreshMiniText, { color: theme.primaryAccent }]}>
+                          {refreshingDevices ? 'Syncing...' : 'Refresh'}
+                        </Text>
+                      </Pressable>
+                    </View>
                   </View>
 
                   {(() => {

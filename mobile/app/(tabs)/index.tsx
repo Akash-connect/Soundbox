@@ -51,8 +51,10 @@ export default function SoundboxHomeScreen() {
     speakingQueueCount,
     lastSpokenText,
     syncError,
+    pendingSyncCount,
     updateSettings,
     refreshFromServer,
+    retryPendingSync,
     replayTransactionVoice,
     stopVoiceAlerts,
     testSampleAnnouncement,
@@ -242,6 +244,31 @@ export default function SoundboxHomeScreen() {
             </View>
           ) : null}
 
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void retryPendingSync()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
           {/* Active Speaking Status & Stop Pill */}
           {isSpeaking ? (
             <View
@@ -291,6 +318,31 @@ export default function SoundboxHomeScreen() {
               </Text>
             </View>
           ) : null}
+
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void retryPendingSync()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
           <View style={styles.actionsRow}>
             <Pressable
@@ -395,6 +447,31 @@ export default function SoundboxHomeScreen() {
           </View>
         ) : null}
 
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void retryPendingSync()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {/* Direct Bank SMS Backup Card (shown only when Android redacts bank notifications) */}
         {!isCashier && Platform.OS === 'android' && !smsPermissionGranted && sensitiveRedactedSeen ? (
           <View
@@ -437,6 +514,31 @@ export default function SoundboxHomeScreen() {
                 </Text>
               </Pressable>
             </View>
+          </View>
+        ) : null}
+
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void retryPendingSync()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Retry</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -486,6 +588,31 @@ export default function SoundboxHomeScreen() {
           </View>
         ) : null}
 
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void retryPendingSync()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {/* Voice Pack Notice (with auto English fallback) */}
         {!ttsLanguageAvailable ? (
           <Pressable
@@ -504,6 +631,31 @@ export default function SoundboxHomeScreen() {
               {currentLang} offline voice missing (speaking English fallback). Tap to install.
             </Text>
           </Pressable>
+        ) : null}
+
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void retryPendingSync()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Retry</Text>
+            </Pressable>
+          </View>
         ) : null}
 
         {/* Passive mute notice (app-only +18 dB boost handles low volumes automatically) */}
@@ -533,6 +685,31 @@ export default function SoundboxHomeScreen() {
               <Text style={styles.chimeCheckText}>
                 {volumeDndBlocked ? 'Allow DND' : 'Unmute'}
               </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void retryPendingSync()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Retry</Text>
             </Pressable>
           </View>
         ) : null}

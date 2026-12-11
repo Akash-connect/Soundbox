@@ -719,6 +719,38 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     res.json({ ok: true });
   });
 
+  app.post('/api/devices/test-ring', async (req, res) => {
+    const merchantId = String(req.body?.merchantId || req.auth?.merchantId || '').trim();
+    if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
+    if (!requireMerchantAccess(req, res, merchantId, { ownerOnly: true })) return;
+
+    const testTx = {
+      id: `test_ring_${Date.now()}`,
+      merchantId,
+      amount: 1,
+      currency: 'INR',
+      payerName: 'Test Ring',
+      payerVpa: '',
+      appName: 'BOL PAISA',
+      source: 'test-ring',
+      status: 'SUCCESS',
+      rawText: 'Test ₹1 ring from Admin',
+      createdAt: new Date().toISOString(),
+    };
+
+    const deliveredDevices = wsHub ? wsHub.broadcastPayment(merchantId, testTx) : 0;
+    const tokens = await store.getPushTokens(merchantId);
+    if (config.enableExpoPush !== false && tokens.length > 0) {
+      void dispatchPushAlerts(tokens, testTx, config);
+    }
+
+    res.json({
+      ok: true,
+      deliveredDevices,
+      pushTokenCount: tokens.length,
+    });
+  });
+
   app.post('/api/devices/push-token', async (req, res) => {
     const { merchantId, token, deviceName = 'Phone' } = req.body || {};
     const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();

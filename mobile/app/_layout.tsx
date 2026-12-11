@@ -13,6 +13,7 @@ import { useEffect } from 'react';
 import 'react-native-reanimated';
 import { SoundboxProvider, useSoundbox } from '@/src/context/SoundboxContext';
 import { OnboardingOverlay } from '@/src/components/OnboardingModal';
+import { PreOnboardingScreen } from '@/src/components/PreOnboardingScreen';
 import { ToastBanner } from '@/src/components/ToastBanner';
 import { PaymentSpotlight } from '@/src/components/PaymentSpotlight';
 import { View } from 'react-native';
@@ -38,8 +39,15 @@ function AppShell() {
     replayTransactionVoice,
   } = useSoundbox();
   const insets = useSafeAreaInsets();
+  const preOnboardingOpen =
+    hydrated &&
+    !isSignedIn &&
+    !settings.hasSeenPreOnboarding &&
+    !settings.hasCompletedOnboarding;
   const onboardingOpen =
-    hydrated && (!isSignedIn || !settings.hasCompletedOnboarding);
+    hydrated &&
+    !preOnboardingOpen &&
+    (!isSignedIn || !settings.hasCompletedOnboarding);
 
   const navTheme = isDark
     ? {
@@ -67,7 +75,7 @@ function AppShell() {
 
   return (
     <ThemeProvider value={navTheme}>
-      <StatusBar style={isDark || onboardingOpen ? 'light' : 'dark'} />
+      <StatusBar style={preOnboardingOpen ? 'dark' : isDark || onboardingOpen ? 'light' : 'dark'} />
       <Stack>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen
@@ -75,7 +83,11 @@ function AppShell() {
           options={{ presentation: 'modal', title: 'About BOL PAISA' }}
         />
       </Stack>
-      <OnboardingOverlay />
+      {preOnboardingOpen ? (
+        <PreOnboardingScreen />
+      ) : (
+        <OnboardingOverlay />
+      )}
       {latestArrival ? (
         <View
           pointerEvents="box-none"

@@ -385,6 +385,24 @@ export async function pairByCodeOnServer(
   return data;
 }
 
+export async function sendTestCashierRingOnServer(
+  baseUrl: string,
+  merchantId: string,
+  token?: string | null
+): Promise<{ ok: boolean; deliveredDevices: number; pushTokenCount: number }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/devices/test-ring`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ merchantId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to send test ring (${res.status})`);
+  }
+  return data;
+}
+
 export async function checkAdminMobileOnServer(
   baseUrl: string,
   phone: string

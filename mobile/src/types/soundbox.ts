@@ -116,6 +116,7 @@ export interface SoundboxSettings {
   universalListenAllApps: boolean;
   onlyAddedQrAlerts: boolean;
   foregroundServiceEnabled: boolean;
+  hasSeenPreOnboarding?: boolean;
   hasCompletedOnboarding: boolean;
   themePreference: ThemePreference;
   watchedPackages: string[];

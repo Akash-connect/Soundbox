@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -336,7 +337,10 @@ export function OnboardingOverlay() {
     opacity: 2 - pulse.value,
   }));
 
-  const shouldShowModal = hydrated && (!isSignedIn || !settings.hasCompletedOnboarding);
+  const shouldShowModal =
+    hydrated &&
+    Boolean(isSignedIn || settings.hasSeenPreOnboarding || settings.hasCompletedOnboarding) &&
+    (!isSignedIn || !settings.hasCompletedOnboarding);
 
   const resetAllFormState = () => {
     setEntryMode('register');
@@ -484,27 +488,37 @@ export function OnboardingOverlay() {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [entryMode, regStep, loginRole, adminSubMode]);
 
+  const handleBackNavigation = useCallback(() => {
+    if (scannerTarget) {
+      setScannerTarget(null);
+      return true;
+    }
+    if (entryMode === 'login' && loginRole === 'admin' && adminSubMode !== 'signin') {
+      setAdminSubMode('signin');
+      setForgotError(null);
+      return true;
+    }
+    if (entryMode === 'register' && regStep > 1) {
+      setRegStep((prev) => (prev > 1 ? ((prev - 1) as RegStep) : 1));
+      return true;
+    }
+    if (!isSignedIn) {
+      void Haptics.selectionAsync().catch(() => {});
+      void updateSettings({
+        hasSeenPreOnboarding: false,
+        hasCompletedOnboarding: false,
+      });
+      return true;
+    }
+    return true;
+  }, [scannerTarget, entryMode, loginRole, adminSubMode, regStep, isSignedIn, updateSettings]);
+
   // Hardware Back handling on Android overlay
   useEffect(() => {
     if (!shouldShowModal || Platform.OS !== 'android') return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (scannerTarget) {
-        setScannerTarget(null);
-        return true;
-      }
-      if (entryMode === 'login' && loginRole === 'admin' && adminSubMode !== 'signin') {
-        setAdminSubMode('signin');
-        setForgotError(null);
-        return true;
-      }
-      if (entryMode === 'register' && regStep > 1) {
-        setRegStep((prev) => (prev > 1 ? ((prev - 1) as RegStep) : 1));
-        return true;
-      }
-      return true;
-    });
+    const sub = BackHandler.addEventListener('hardwareBackPress', handleBackNavigation);
     return () => sub.remove();
-  }, [shouldShowModal, scannerTarget, entryMode, loginRole, adminSubMode, regStep]);
+  }, [shouldShowModal, handleBackNavigation]);
 
   const scrollLowerFieldIntoView = () => {
     setTimeout(() => {
@@ -832,10 +846,28 @@ export function OnboardingOverlay() {
             <View pointerEvents="none" style={styles.heroDecorCircleB} />
 
             <View style={styles.brandRow}>
+              {!isSignedIn ? (
+                <Pressable
+                  onPress={handleBackNavigation}
+                  style={({ pressed }) => [
+                    styles.headerBackBtn,
+                    pressed && { opacity: 0.72 },
+                  ]}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Go back to Pre-Onboarding"
+                >
+                  <MaterialCommunityIcons name="arrow-left" size={20} color="#FFFFFF" />
+                </Pressable>
+              ) : null}
               <View style={styles.emblemStack}>
                 <Animated.View style={[styles.emblemPulseRing, pulseRingStyle]} />
                 <View style={styles.emblemCore}>
-                  <MaterialCommunityIcons name="volume-high" size={20} color={theme.primary} />
+                  <Image
+                    source={require('../../assets/images/icon.png')}
+                    style={styles.emblemImage}
+                    resizeMode="cover"
+                  />
                 </View>
               </View>
               <View style={styles.brandTextCol}>
@@ -1289,6 +1321,70 @@ export function OnboardingOverlay() {
                             </View>
                           ) : null}
                         </View>
+
+                        {Platform.OS === 'android' ? (
+                          <View
+                            style={[
+                              styles.card,
+                              cardShadowStyle,
+                              {
+                                backgroundColor: batteryOptimizedOff
+                                  ? theme.successLight
+                                  : theme.surface,
+                                borderColor: batteryOptimizedOff
+                                  ? theme.success
+                                  : theme.hairline,
+                                marginBottom: 14,
+                              },
+                            ]}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                              <MaterialCommunityIcons
+                                name={batteryOptimizedOff ? 'shield-check' : 'battery-alert-variant-outline'}
+                                size={20}
+                                color={batteryOptimizedOff ? theme.success : theme.primaryAccent}
+                              />
+                              <View style={{ flex: 1 }}>
+                                <Text style={[styles.permTitle, { color: theme.text }]}>
+                                  {batteryOptimizedOff
+                                    ? 'Background Ring Ready'
+                                    : 'Keep Cashier Rings Reliable'}
+                                </Text>
+                                <Text style={[styles.permDesc, { color: theme.textSecondary }]}>
+                                  {batteryOptimizedOff
+                                    ? 'Battery restriction is off so alerts ring even when the app is closed.'
+                                    : 'Xiaomi, Vivo, Oppo & Realme phones may stop killed-app alerts. Allow unrestricted battery & Autostart.'}
+                                </Text>
+                              </View>
+                            </View>
+                            {!batteryOptimizedOff ? (
+                              <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                                <Pressable
+                                  onPress={() => void requestBatteryWhitelist()}
+                                  style={[
+                                    styles.secondaryActionBtn,
+                                    { flex: 1, backgroundColor: theme.primaryLight, borderColor: theme.primary },
+                                  ]}
+                                >
+                                  <Text style={[styles.secondaryActionText, { color: theme.primaryAccent }]}>
+                                    Allow Battery
+                                  </Text>
+                                </Pressable>
+                                <Pressable
+                                  onPress={() => void openAppInfoSettings()}
+                                  style={[
+                                    styles.secondaryActionBtn,
+                                    { flex: 1, backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                                  ]}
+                                >
+                                  <Text style={[styles.secondaryActionText, { color: theme.text }]}>
+                                    Autostart / Info
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            ) : null}
+                          </View>
+                        ) : null}
 
                         <Pressable
                           disabled={submitting}
@@ -3025,6 +3121,70 @@ export function OnboardingOverlay() {
                           ) : null}
                         </View>
 
+                        {Platform.OS === 'android' ? (
+                          <View
+                            style={[
+                              styles.card,
+                              cardShadowStyle,
+                              {
+                                backgroundColor: batteryOptimizedOff
+                                  ? theme.successLight
+                                  : theme.surface,
+                                borderColor: batteryOptimizedOff
+                                  ? theme.success
+                                  : theme.hairline,
+                                marginBottom: 14,
+                              },
+                            ]}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                              <MaterialCommunityIcons
+                                name={batteryOptimizedOff ? 'shield-check' : 'battery-alert-variant-outline'}
+                                size={20}
+                                color={batteryOptimizedOff ? theme.success : theme.primaryAccent}
+                              />
+                              <View style={{ flex: 1 }}>
+                                <Text style={[styles.permTitle, { color: theme.text }]}>
+                                  {batteryOptimizedOff
+                                    ? 'Background Ring Ready'
+                                    : 'Keep Cashier Rings Reliable'}
+                                </Text>
+                                <Text style={[styles.permDesc, { color: theme.textSecondary }]}>
+                                  {batteryOptimizedOff
+                                    ? 'Battery restriction is off so alerts ring even when the app is closed.'
+                                    : 'Xiaomi, Vivo, Oppo & Realme phones may stop killed-app alerts. Allow unrestricted battery & Autostart.'}
+                                </Text>
+                              </View>
+                            </View>
+                            {!batteryOptimizedOff ? (
+                              <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                                <Pressable
+                                  onPress={() => void requestBatteryWhitelist()}
+                                  style={[
+                                    styles.secondaryActionBtn,
+                                    { flex: 1, backgroundColor: theme.primaryLight, borderColor: theme.primary },
+                                  ]}
+                                >
+                                  <Text style={[styles.secondaryActionText, { color: theme.primaryAccent }]}>
+                                    Allow Battery
+                                  </Text>
+                                </Pressable>
+                                <Pressable
+                                  onPress={() => void openAppInfoSettings()}
+                                  style={[
+                                    styles.secondaryActionBtn,
+                                    { flex: 1, backgroundColor: theme.surfaceAlt, borderColor: theme.border },
+                                  ]}
+                                >
+                                  <Text style={[styles.secondaryActionText, { color: theme.text }]}>
+                                    Autostart / Info
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            ) : null}
+                          </View>
+                        ) : null}
+
                         <Pressable
                           disabled={submitting}
                           onPress={() => void submitCashierPairing(pairingCode)}
@@ -3112,6 +3272,15 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
+  headerBackBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
   emblemStack: {
     width: 44,
     height: 44,
@@ -3131,9 +3300,15 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 13,
-    backgroundColor: '#FFFFFF',
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  emblemImage: {
+    width: '100%',
+    height: '100%',
   },
   heroBrandTitle: {
     color: '#FFFFFF',
