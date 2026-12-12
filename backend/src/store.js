@@ -19,8 +19,13 @@ function deriveDefaultBusinessName(idOrVpa) {
   return 'Soundbox Shop';
 }
 
-function generateRandomPairingCode() {
-  return String(crypto.randomInt(100000, 999999));
+function generateRandomPairingCode(nameHint = '') {
+  const letters = String(nameHint || '')
+    .replace(/[^a-zA-Z]/g, '')
+    .toLowerCase()
+    .slice(0, 2)
+    .padEnd(2, 'x');
+  return `${letters}${crypto.randomInt(1000, 9999)}`;
 }
 
 function escapeCsvCell(val) {
@@ -40,6 +45,7 @@ function createInitialData() {
     transactions: [],
     devices: {},
     pushTokens: {},
+    subscriptions: {},
   };
 }
 
@@ -85,6 +91,7 @@ export class SoundboxStore {
             transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
             devices: parsed.devices || {},
             pushTokens: parsed.pushTokens || {},
+            subscriptions: parsed.subscriptions || {},
           };
         }
       } else {
@@ -111,9 +118,9 @@ export class SoundboxStore {
     );
   }
 
-  _allocateFixedPairingCode(seed, excludeMerchantId = null) {
+  _allocateFixedPairingCode(seed, excludeMerchantId = null, nameHint = '') {
     for (let i = 0; i < 200; i += 1) {
-      const candidate = deriveFixedPairingCode(seed, i);
+      const candidate = deriveFixedPairingCode(seed, i, nameHint);
       if (!this._isPairingCodeTaken(candidate, excludeMerchantId)) {
         return candidate;
       }
@@ -219,7 +226,7 @@ export class SoundboxStore {
     }
 
     const merchantId = deriveQrMerchantId(cleanVpaNorm);
-    const fixedCode = this._allocateFixedPairingCode(cleanVpaNorm, merchantId);
+    const fixedCode = this._allocateFixedPairingCode(cleanVpaNorm, merchantId, name);
     const cleanRawQr = rawQrUri ? String(rawQrUri).trim() : '';
 
     this.data.merchants[merchantId] = {
@@ -347,7 +354,7 @@ export class SoundboxStore {
         throw err;
       }
     } else {
-      fixedCode = this._allocateFixedPairingCode(clean, merchantId);
+      fixedCode = this._allocateFixedPairingCode(clean, merchantId, businessName);
     }
 
     const cleanRawQr = rawQrUri !== undefined ? String(rawQrUri || '').trim() : '';
@@ -533,13 +540,15 @@ export class SoundboxStore {
     };
   }
 
-  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier' }) {
+  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier', cashierPhone = null }) {
     const id = deviceId || `dev_${crypto.randomUUID()}`;
+    const prev = this.data.devices[id];
     const record = {
       deviceId: id,
       merchantId,
       deviceName: deviceName || 'Phone',
       role,
+      cashierPhone: cashierPhone || prev?.cashierPhone || null,
       revoked: false,
       lastSeenAt: new Date().toISOString(),
     };
@@ -585,5 +594,88 @@ export class SoundboxStore {
 
   async getPushTokens(merchantId) {
     return this.data.pushTokens[merchantId] || [];
+  }
+
+  async getMerchantSubscription(merchantId) {
+    const id = String(merchantId || '').trim();
+    if (!id) return null;
+    return this.data.subscriptions[id] || null;
+  }
+
+  async findMerchantIdByGatewaySubscriptionId(gatewaySubscriptionId) {
+    const subId = String(gatewaySubscriptionId || '').trim();
+    if (!subId) return null;
+    const match = Object.values(this.data.subscriptions).find(
+      (s) => s.gatewaySubscriptionId === subId
+    );
+    return match?.merchantId || null;
+  }
+
+  async upsertMerchantSubscription(merchantId, updates = {}, invoice = null) {
+    const id = String(merchantId || '').trim();
+    if (!id) throw new Error('merchantId is required');
+    await this.getOrCreateMerchant(id);
+
+    const nowIso = new Date().toISOString();
+    const existing = this.data.subscriptions[id] || {
+      merchantId: id,
+      planId: 'trial',
+      status: 'trial',
+      billingMode: 'autopay',
+      preferredMethod: 'any',
+      autopayAppId: 'paytm',
+      gateway: 'razorpay',
+      gatewaySubscriptionId: null,
+      gatewayOrderId: null,
+      gatewayPaymentId: null,
+      mandateStatus: 'pending',
+      maxAmount: 79,
+      trialStartedAt: nowIso,
+      trialEndsAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      currentPeriodStart: nowIso,
+      currentPeriodEnd: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      autoRenew: true,
+      reminderEnabled: true,
+      cancelledAt: null,
+      updatedAt: nowIso,
+      invoices: [],
+    };
+
+    const nextInvoices = Array.isArray(existing.invoices) ? [...existing.invoices] : [];
+    if (invoice) {
+      const extId = invoice.externalPaymentId || null;
+      const alreadyExists = extId
+        ? nextInvoices.some((inv) => inv.externalPaymentId === extId)
+        : nextInvoices.some((inv) => inv.id === invoice.id);
+      if (!alreadyExists) {
+        nextInvoices.unshift({
+          id: invoice.id || `inv_${crypto.randomUUID()}`,
+          date: invoice.date || nowIso,
+          title: invoice.title || 'Subscription Payment',
+          planId: invoice.planId || updates.planId || existing.planId,
+          amount: Number(invoice.amount) || 0,
+          ...(invoice.creditApplied ? { creditApplied: Number(invoice.creditApplied) } : {}),
+          status: invoice.status || 'PAID',
+          paymentMethod: invoice.paymentMethod || 'Razorpay',
+          ...(extId ? { externalPaymentId: extId } : {}),
+        });
+      }
+    }
+
+    const definedUpdates = Object.fromEntries(
+      Object.entries(updates).filter(([, v]) => v !== undefined)
+    );
+
+    const merged = {
+      ...existing,
+      ...definedUpdates,
+      merchantId: id,
+      updatedAt: nowIso,
+      invoices: nextInvoices.slice(0, 30),
+    };
+
+    this.data.subscriptions[id] = merged;
+    this._save();
+    return merged;
   }
 }

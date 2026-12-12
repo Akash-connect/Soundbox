@@ -14,7 +14,12 @@
         "UIBackgroundModes": [
           "audio"
         ],
-        "NSCameraUsageDescription": "Scan your existing shop UPI QR code to set up BOL PAISA."
+        "NSCameraUsageDescription": "Scan your existing shop UPI QR code to set up BOL PAISA.",
+        "LSApplicationQueriesSchemes": [
+          "tez",
+          "phonepe",
+          "paytmmp"
+        ]
       }
     },
     "android": {

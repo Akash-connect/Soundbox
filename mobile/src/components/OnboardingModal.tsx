@@ -58,6 +58,7 @@ type FocusKey =
   | 'forgotPhone'
   | 'forgotVerify'
   | 'forgotNewPwd'
+  | 'cashierMobile'
   | 'pairing'
   | null;
 
@@ -236,7 +237,7 @@ export function OnboardingOverlay() {
     loginAdmin,
     requestAdminPasswordReset,
     resetAdminPassword,
-    pairWithMerchantCode,
+    pairCashier,
     testSampleAnnouncement,
     refreshAndroidDiagnostics,
     openAndroidNotificationSettings,
@@ -295,8 +296,10 @@ export function OnboardingOverlay() {
   const [showForgotPwd, setShowForgotPwd] = useState(false);
   const [forgotError, setForgotError] = useState<string | null>(null);
 
-  // Cashier Login
+  // Cashier Login (single unified flow: Mobile Number + Pairing Code)
+  const [cashierMobile, setCashierMobile] = useState('');
   const [pairingCode, setPairingCode] = useState('');
+  const [cashierSubmitted, setCashierSubmitted] = useState(false);
 
   // Shared Submit + Cold-Start Feedback
   const [submitting, setSubmitting] = useState(false);
@@ -309,7 +312,7 @@ export function OnboardingOverlay() {
   const loginPwdInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const forgotPwdInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const pairingInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const lastAutoSubmittedCodeRef = useRef<string>('');
+  const lastAutoSubmittedCashierRef = useRef<string>('');
   const prevSignedInRef = useRef<boolean | null>(null);
   const draftLoadedRef = useRef(false);
   const [draftReady, setDraftReady] = useState(false);
@@ -374,7 +377,9 @@ export function OnboardingOverlay() {
     setShowForgotPwd(false);
     setForgotError(null);
     setPairingCode('');
-    lastAutoSubmittedCodeRef.current = '';
+    setCashierMobile('');
+    setCashierSubmitted(false);
+    lastAutoSubmittedCashierRef.current = '';
   };
 
   // Draft hydration on cold launch vs full wipe on explicit Sign Out
@@ -471,17 +476,22 @@ export function OnboardingOverlay() {
     return () => sub.remove();
   }, [shouldShowModal, refreshAndroidDiagnostics]);
 
-  // Auto-submit pairing code when 6th digit is filled
+  // Auto-submit Cashier login once BOTH valid 10-digit mobile and 6-char pairing code are filled
   useEffect(() => {
     if (entryMode !== 'login' || loginRole !== 'cashier' || submitting) return;
-    if (pairingCode.length === 6 && lastAutoSubmittedCodeRef.current !== pairingCode) {
-      lastAutoSubmittedCodeRef.current = pairingCode;
-      void submitCashierPairing(pairingCode);
-    } else if (pairingCode.length < 6) {
-      lastAutoSubmittedCodeRef.current = '';
+    const cleanDigits = cashierMobile.replace(/\D/g, '').slice(-10);
+    const cleanCode = pairingCode.replace(/[^a-zA-Z0-9]/g, '').trim().toLowerCase();
+    const pairKey = `${cleanDigits}:${cleanCode}`;
+    if (isValidIndianMobile(cleanDigits) && cleanCode.length === 6) {
+      if (lastAutoSubmittedCashierRef.current !== pairKey) {
+        lastAutoSubmittedCashierRef.current = pairKey;
+        void submitCashierLogin(cleanDigits, cleanCode);
+      }
+    } else {
+      lastAutoSubmittedCashierRef.current = '';
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairingCode, entryMode, loginRole]);
+  }, [cashierMobile, pairingCode, entryMode, loginRole]);
 
   // Reset scroll offset smoothly on view transitions
   useEffect(() => {
@@ -556,6 +566,13 @@ export function OnboardingOverlay() {
 
   const cleanForgotPhone = forgotPhone.replace(/\D/g, '').slice(-10);
   const cleanForgotNewPwdMeta = getPasswordMeta(forgotNewPwd);
+
+  const cleanCashierMobile = cashierMobile.replace(/\D/g, '').slice(-10);
+  const cleanPairingCode = pairingCode.replace(/[^a-zA-Z0-9]/g, '').trim().toLowerCase();
+  const cashierMobileValid = isValidIndianMobile(cleanCashierMobile);
+  const showCashierMobileErr =
+    (cashierSubmitted || cleanCashierMobile.length === 10) && !cashierMobileValid;
+  const showCashierCodeErr = cashierSubmitted && cleanPairingCode.length !== 6;
 
   const notificationPermGranted =
     Platform.OS !== 'android' || androidListenerStatus === 'authorized';
@@ -756,21 +773,27 @@ export function OnboardingOverlay() {
     }
   };
 
-  async function submitCashierPairing(codeToTry: string) {
-    const cleanCode = codeToTry.replace(/\D/g, '').trim();
-    if (cleanCode.length !== 6) {
-      setLoginError('Enter all 6 digits of your shop pairing code.');
+  async function submitCashierLogin(mobileToTry: string, codeToTry: string) {
+    setCashierSubmitted(true);
+    const cleanDigits = mobileToTry.replace(/\D/g, '').slice(-10);
+    const cleanCode = codeToTry.replace(/[^a-zA-Z0-9]/g, '').trim().toLowerCase();
+    if (!isValidIndianMobile(cleanDigits) || cleanCode.length !== 6) {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
       return;
     }
     setLoginError(null);
     setSubmitting(true);
     try {
-      const paired = await pairWithMerchantCode(cleanCode);
+      const paired = await pairCashier({
+        mobileNumber: cleanDigits,
+        pairingCode: cleanCode,
+      });
       await AsyncStorage.removeItem(ONBOARDING_DRAFT_KEY).catch(() => {});
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       showToast(`Connected as Cashier • ${paired.businessName}`, 'success');
     } catch (err: any) {
-      const msg = err?.message || 'Pairing code not found. Check with your Admin.';
+      const msg =
+        err?.message || 'Could not connect. Check your mobile number and pairing code with your Admin.';
       setLoginError(msg);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     } finally {
@@ -781,12 +804,12 @@ export function OnboardingOverlay() {
   const handlePastePairingCode = async () => {
     try {
       const clip = await Clipboard.getStringAsync();
-      const digits = (clip || '').replace(/\D/g, '').slice(0, 6);
-      if (digits.length === 0) {
-        showToast('No numbers found in clipboard', 'info');
+      const code = (clip || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 6);
+      if (code.length === 0) {
+        showToast('No pairing code found in clipboard', 'info');
         return;
       }
-      setPairingCode(digits);
+      setPairingCode(code);
       setLoginError(null);
       void Haptics.selectionAsync().catch(() => {});
     } catch {
@@ -831,7 +854,10 @@ export function OnboardingOverlay() {
           }}
         />
       ) : (
-        <View style={[styles.root, { backgroundColor: theme.primary }]}>
+        <KeyboardAvoidingView
+          style={[styles.root, { backgroundColor: theme.primary }]}
+          behavior="padding"
+        >
           {/* Signature Brand Top Header */}
           <View
             style={[
@@ -889,10 +915,6 @@ export function OnboardingOverlay() {
 
           {/* Rounded Surface Sheet */}
           <View style={[styles.sheetBody, { backgroundColor: theme.background }]}>
-            <KeyboardAvoidingView
-              style={styles.flexFill}
-              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            >
               <ScrollView
                 ref={scrollRef}
                 style={styles.flexFill}
@@ -901,6 +923,8 @@ export function OnboardingOverlay() {
                   { paddingBottom: Math.max(insets.bottom + 32, 36) },
                 ]}
                 keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+                automaticallyAdjustKeyboardInsets
                 showsVerticalScrollIndicator={false}
               >
                 {/* Segmented Mode Switcher */}
@@ -1678,6 +1702,7 @@ export function OnboardingOverlay() {
                           {showQuickHandleChips ? (
                             <ScrollView
                               horizontal
+                              keyboardShouldPersistTaps="handled"
                               showsHorizontalScrollIndicator={false}
                               style={{ marginTop: 10 }}
                             >
@@ -1994,65 +2019,6 @@ export function OnboardingOverlay() {
                           </View>
                         ) : null}
 
-                        {/* Inline password prompt only if OEM killed app during Android Settings return */}
-                        {needsPasswordReentry ? (
-                          <View
-                            style={[
-                              styles.card,
-                              cardShadowStyle,
-                              {
-                                backgroundColor: theme.surface,
-                                borderColor: theme.primaryMuted,
-                                marginBottom: 14,
-                              },
-                            ]}
-                          >
-                            <Text style={[styles.fieldLabel, { color: theme.primaryAccent }]}>
-                              CONFIRM ADMIN PASSWORD
-                            </Text>
-                            <View
-                              style={[
-                                styles.inputBox,
-                                {
-                                  backgroundColor: theme.background,
-                                  borderColor:
-                                    focusedField === 'step4Pwd'
-                                      ? theme.primaryAccent
-                                      : theme.border,
-                                  borderWidth: focusedField === 'step4Pwd' ? 1.5 : 1,
-                                },
-                              ]}
-                            >
-                              <MaterialCommunityIcons
-                                name="lock-outline"
-                                size={18}
-                                color={theme.textMuted}
-                              />
-                              <TextInput
-                                value={password}
-                                onFocus={() => {
-                                  setFocusedField('step4Pwd');
-                                  scrollLowerFieldIntoView();
-                                }}
-                                onBlur={() => setFocusedField(null)}
-                                onChangeText={setPassword}
-                                secureTextEntry={!showRegPwd}
-                                placeholder="Re-enter 6+ character password"
-                                placeholderTextColor={theme.textMuted}
-                                style={[styles.inputField, { color: theme.text }]}
-                                autoCapitalize="none"
-                              />
-                              <Pressable onPress={() => setShowRegPwd((p) => !p)} hitSlop={10}>
-                                <MaterialCommunityIcons
-                                  name={showRegPwd ? 'eye-off-outline' : 'eye-outline'}
-                                  size={18}
-                                  color={theme.textMuted}
-                                />
-                              </Pressable>
-                            </View>
-                          </View>
-                        ) : null}
-
                         {/* Summary & Live Sound Test Card */}
                         <View
                           style={[
@@ -2240,6 +2206,7 @@ export function OnboardingOverlay() {
                           setLoginRole('cashier');
                           setLoginError(null);
                           setForgotError(null);
+                          setCashierSubmitted(false);
                         }}
                         style={[
                           styles.roleCard,
@@ -2294,7 +2261,7 @@ export function OnboardingOverlay() {
                           Cashier
                         </Text>
                         <Text style={[styles.roleSub, { color: theme.textMuted }]}>
-                          6-Digit Pairing Code
+                          Mobile &amp; Pairing Code
                         </Text>
                       </Pressable>
                     </View>
@@ -2917,7 +2884,7 @@ export function OnboardingOverlay() {
                         </Animated.View>
                       )
                     ) : (
-                      /* ---------- CASHIER LOGIN (Segmented 6-Box Pairing Code) ---------- */
+                      /* ---------- CASHIER LOGIN (Single Flow: Mobile Number -> Pairing Code) ---------- */
                       <Animated.View key="cashier-login" entering={FadeIn.duration(180)}>
                         <View
                           style={[
@@ -2926,14 +2893,98 @@ export function OnboardingOverlay() {
                             { backgroundColor: theme.surface, borderColor: theme.hairline },
                           ]}
                         >
-                          <View style={styles.pairingHeaderRow}>
+                          {/* 1. Cashier Mobile Number */}
+                          <Text
+                            style={[
+                              styles.fieldLabel,
+                              { color: theme.textMuted },
+                            ]}
+                          >
+                            YOUR MOBILE NUMBER
+                          </Text>
+                          <View
+                            style={[
+                              styles.inputBox,
+                              {
+                                backgroundColor: theme.background,
+                                borderColor: showCashierMobileErr
+                                  ? theme.danger
+                                  : focusedField === 'cashierMobile'
+                                    ? theme.primaryAccent
+                                    : cashierMobileValid
+                                      ? theme.success
+                                      : theme.border,
+                                borderWidth: focusedField === 'cashierMobile' ? 1.5 : 1,
+                              },
+                            ]}
+                          >
+                            <View
+                              style={[
+                                styles.countryChip,
+                                { backgroundColor: theme.surfaceAlt },
+                              ]}
+                            >
+                              <Text style={[styles.countryCode, { color: theme.text }]}>
+                                🇮🇳 +91
+                              </Text>
+                            </View>
+                            <TextInput
+                              value={cashierMobile}
+                              onFocus={() => setFocusedField('cashierMobile')}
+                              onBlur={() => setFocusedField(null)}
+                              onChangeText={(text) => {
+                                const digits = text.replace(/\D/g, '').slice(0, 10);
+                                setCashierMobile(digits);
+                                if (loginError) setLoginError(null);
+                                if (
+                                  isValidIndianMobile(digits) &&
+                                  cleanPairingCode.length < 6
+                                ) {
+                                  setTimeout(() => pairingInputRef.current?.focus(), 60);
+                                }
+                              }}
+                              placeholder="Enter your mobile number"
+                              placeholderTextColor={theme.textMuted}
+                              keyboardType="number-pad"
+                              maxLength={10}
+                              returnKeyType="next"
+                              onSubmitEditing={() => pairingInputRef.current?.focus()}
+                              style={[styles.inputField, tabularNumsStyle, { color: theme.text }]}
+                            />
+                            <ClearFieldBtn
+                              visible={
+                                cashierMobile.length > 0 &&
+                                focusedField === 'cashierMobile'
+                              }
+                              onClear={() => {
+                                setCashierMobile('');
+                                setLoginError(null);
+                              }}
+                              color={theme.textMuted}
+                            />
+                            {cashierMobileValid && focusedField !== 'cashierMobile' ? (
+                              <MaterialCommunityIcons
+                                name="check-circle"
+                                size={18}
+                                color={theme.success}
+                              />
+                            ) : null}
+                          </View>
+                          {showCashierMobileErr ? (
+                            <Text style={[styles.errorText, { color: theme.danger }]}>
+                              Enter your valid 10-digit Indian mobile number
+                            </Text>
+                          ) : null}
+
+                          {/* 2. Shop Pairing Code (Directly Below Mobile Number) */}
+                          <View style={[styles.pairingHeaderRow, { marginTop: 16 }]}>
                             <Text
                               style={[
                                 styles.fieldLabel,
                                 { color: theme.textMuted, marginBottom: 0 },
                               ]}
                             >
-                              6-DIGIT PAIRING CODE
+                              6-CHARACTER PAIRING CODE
                             </Text>
                             <Pressable
                               onPress={() => void handlePastePairingCode()}
@@ -2958,7 +3009,7 @@ export function OnboardingOverlay() {
                             </Pressable>
                           </View>
 
-                          {/* 6-Digit Visual Segmented Boxes + Overlaid Invisible Input */}
+                          {/* 6-Character Visual Segmented Boxes + Overlaid Input */}
                           <View style={styles.otpContainer}>
                             <View pointerEvents="none" style={styles.otpBoxesRow}>
                               {[0, 1, 2, 3, 4, 5].map((index) => {
@@ -2977,13 +3028,14 @@ export function OnboardingOverlay() {
                                         backgroundColor: filled
                                           ? theme.primaryLight
                                           : theme.background,
-                                        borderColor: loginError
-                                          ? theme.danger
-                                          : isActiveCell
-                                            ? theme.primaryAccent
-                                            : filled
-                                              ? theme.primaryMuted
-                                              : theme.border,
+                                        borderColor:
+                                          loginError || showCashierCodeErr
+                                            ? theme.danger
+                                            : isActiveCell
+                                              ? theme.primaryAccent
+                                              : filled
+                                                ? theme.primaryMuted
+                                                : theme.border,
                                         borderWidth: isActiveCell ? 2 : 1,
                                       },
                                     ]}
@@ -3015,10 +3067,13 @@ export function OnboardingOverlay() {
                               }}
                               onBlur={() => setFocusedField(null)}
                               onChangeText={(t) => {
-                                setPairingCode(t.replace(/\D/g, '').slice(0, 6));
+                                setPairingCode(
+                                  t.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 6)
+                                );
                                 setLoginError(null);
                               }}
-                              keyboardType="number-pad"
+                              keyboardType="default"
+                              autoCapitalize="none"
                               maxLength={6}
                               caretHidden
                               importantForAutofill="no"
@@ -3032,8 +3087,14 @@ export function OnboardingOverlay() {
                             />
                           </View>
 
+                          {showCashierCodeErr ? (
+                            <Text style={[styles.errorText, { color: theme.danger }]}>
+                              Enter all 6 characters of your shop pairing code (e.g. aj1234)
+                            </Text>
+                          ) : null}
+
                           <Text style={[styles.helperText, { color: theme.textMuted }]}>
-                            Ask your shop Admin for the 6-digit code in Settings → Shop &amp; Cashier Devices. Connects automatically after entering 6 digits.
+                            Enter your own mobile number first, then the shop&apos;s 6-character pairing code from your Admin (Settings → Shop &amp; Cashier Devices).
                           </Text>
 
                           {loginError ? (
@@ -3059,7 +3120,9 @@ export function OnboardingOverlay() {
 
                         <Pressable
                           disabled={submitting}
-                          onPress={() => void submitCashierPairing(pairingCode)}
+                          onPress={() =>
+                            void submitCashierLogin(cashierMobile, pairingCode)
+                          }
                           style={({ pressed }) => [
                             styles.primaryBtn,
                             { backgroundColor: theme.primary },
@@ -3078,9 +3141,8 @@ export function OnboardingOverlay() {
                   </Animated.View>
                 )}
               </ScrollView>
-            </KeyboardAvoidingView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       )}
     </View>
   );

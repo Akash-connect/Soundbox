@@ -1,5 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Alert,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -166,6 +168,8 @@ export default function QrStandeeScreen() {
     <ScrollView
       style={[styles.container, { backgroundColor: theme.background }]}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
     >
       {/* Top Status & Action Strip */}
       <View style={styles.topActionsRow}>
@@ -259,33 +263,36 @@ export default function QrStandeeScreen() {
         </View>
       ) : (
         <>
-          {/* Admin Multi-QR Switcher */}
-          {!isCashier && savedQrs.length > 0 ? (
+          {/* Multi-QR Switcher (accessible to Admin & Cashier) */}
+          {savedQrs.length > 0 ? (
             <View style={styles.multiQrWrap}>
               <View style={styles.multiQrHeader}>
                 <Text style={[styles.multiQrTitle, { color: theme.textSecondary }]}>
                   Saved QRs ({savedQrs.length})
                 </Text>
-                <Pressable
-                  onPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    setShowScanner(true);
-                  }}
-                  style={[styles.addQrMiniBtn, { backgroundColor: theme.primaryLight }]}
-                >
-                  <MaterialCommunityIcons
-                    name="plus"
-                    size={14}
-                    color={theme.primaryAccent}
-                  />
-                  <Text style={[styles.addQrMiniText, { color: theme.primaryAccent }]}>
-                    Add QR
-                  </Text>
-                </Pressable>
+                {!isCashier ? (
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setShowScanner(true);
+                    }}
+                    style={[styles.addQrMiniBtn, { backgroundColor: theme.primaryLight }]}
+                  >
+                    <MaterialCommunityIcons
+                      name="plus"
+                      size={14}
+                      color={theme.primaryAccent}
+                    />
+                    <Text style={[styles.addQrMiniText, { color: theme.primaryAccent }]}>
+                      Add QR
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
 
               <ScrollView
                 horizontal
+                keyboardShouldPersistTaps="handled"
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.savedQrRow}
               >
@@ -331,11 +338,24 @@ export default function QrStandeeScreen() {
                           {item.vpa}
                         </Text>
                       </Pressable>
-                      {!isActive ? (
+                      {!isCashier && !isActive ? (
                         <Pressable
                           onPress={() => {
                             void Haptics.selectionAsync().catch(() => {});
-                            void removeSavedQr(item.id);
+                            Alert.alert(
+                              'Remove QR Code?',
+                              `Are you sure you want to remove ${item.vpa}?`,
+                              [
+                                { text: 'Cancel', style: 'cancel' },
+                                {
+                                  text: 'Remove',
+                                  style: 'destructive',
+                                  onPress: () => {
+                                    void removeSavedQr(item.id);
+                                  },
+                                },
+                              ]
+                            );
                           }}
                           hitSlop={8}
                           accessibilityRole="button"
@@ -604,62 +624,72 @@ export default function QrStandeeScreen() {
         animationType="fade"
         onRequestClose={() => setShowAmountModal(false)}
       >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => setShowAmountModal(false)}
-        >
+        <KeyboardAvoidingView behavior="padding" style={styles.modalFlex}>
           <Pressable
-            style={[styles.modalCard, { backgroundColor: theme.surface }]}
-            onPress={() => {}}
+            style={styles.modalBackdrop}
+            onPress={() => setShowAmountModal(false)}
           >
-            <Text style={[styles.modalTitle, { color: theme.text }]}>
-              Set Request Amount
-            </Text>
-            <View
-              style={[
-                styles.amountInputRow,
-                { backgroundColor: theme.background },
-              ]}
+            <ScrollView
+              contentContainerStyle={styles.modalScrollContent}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              bounces={false}
             >
-              <Text style={[styles.rupeePrefix, { color: theme.primaryAccent }]}>
-                ₹
-              </Text>
-              <TextInput
-                value={fixedAmount}
-                onChangeText={setFixedAmount}
-                keyboardType="numeric"
-                placeholder="0 (Any amount)"
-                placeholderTextColor={theme.textMuted}
-                style={[styles.amountInput, tabularNumsStyle, { color: theme.text }]}
-                autoFocus
-              />
-            </View>
-            <View style={styles.modalBtnRow}>
               <Pressable
-                onPress={() => {
-                  setFixedAmount('');
-                  setShowAmountModal(false);
-                }}
-                style={[
-                  styles.modalCancelBtn,
-                  { backgroundColor: theme.surfaceAlt },
-                ]}
+                style={[styles.modalCard, { backgroundColor: theme.surface }]}
+                onPress={() => {}}
               >
-                <Text
-                  style={[styles.modalCancelText, { color: theme.textSecondary }]}
-                >
-                  Clear
+                <Text style={[styles.modalTitle, { color: theme.text }]}>
+                  Set Request Amount
                 </Text>
+                <View
+                  style={[
+                    styles.amountInputRow,
+                    { backgroundColor: theme.background },
+                  ]}
+                >
+                  <Text style={[styles.rupeePrefix, { color: theme.primaryAccent }]}>
+                    ₹
+                  </Text>
+                  <TextInput
+                    value={fixedAmount}
+                    onChangeText={setFixedAmount}
+                    keyboardType="numeric"
+                    placeholder="0 (Any amount)"
+                    placeholderTextColor={theme.textMuted}
+                    style={[styles.amountInput, tabularNumsStyle, { color: theme.text }]}
+                    autoFocus
+                  />
+                </View>
+                <View style={styles.modalBtnRow}>
+                  <Pressable
+                    onPress={() => {
+                      setFixedAmount('');
+                      setShowAmountModal(false);
+                    }}
+                    style={[
+                      styles.modalCancelBtn,
+                      { backgroundColor: theme.surfaceAlt },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.modalCancelText, { color: theme.textSecondary }]}
+                    >
+                      Clear
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setShowAmountModal(false)}
+                    style={[styles.modalSaveBtn, { backgroundColor: theme.primary }]}
+                  >
+                    <Text style={styles.modalSaveText}>Apply</Text>
+                  </Pressable>
+                </View>
               </Pressable>
-              <Pressable
-                onPress={() => setShowAmountModal(false)}
-                style={[styles.modalSaveBtn, { backgroundColor: theme.primary }]}
-              >
-                <Text style={styles.modalSaveText}>Apply</Text>
-              </Pressable>
-            </View>
+            </ScrollView>
           </Pressable>
-        </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Owner PIN Prompt Modal (shown only if a newly scanned QR requires PIN) */}
@@ -672,64 +702,74 @@ export default function QrStandeeScreen() {
           setPinRequiredMsg(null);
         }}
       >
-        <Pressable
-          style={styles.modalBackdrop}
-          onPress={() => {
-            setPendingQrPayload(null);
-            setPinRequiredMsg(null);
-          }}
-        >
+        <KeyboardAvoidingView behavior="padding" style={styles.modalFlex}>
           <Pressable
-            style={[styles.modalCard, { backgroundColor: theme.surface }]}
-            onPress={() => {}}
+            style={styles.modalBackdrop}
+            onPress={() => {
+              setPendingQrPayload(null);
+              setPinRequiredMsg(null);
+            }}
           >
-            <Text style={[styles.modalTitle, { color: theme.text }]}>
-              Enter Owner PIN
-            </Text>
-            <Text style={[styles.emptySub, { color: theme.textSecondary, textAlign: 'left', marginTop: 0, marginBottom: 12 }]}>
-              {pinRequiredMsg}
-            </Text>
-            <TextInput
-              value={draftOwnerPin}
-              onChangeText={(val) =>
-                setDraftOwnerPin(val.replace(/\D/g, '').slice(0, 6))
-              }
-              keyboardType="number-pad"
-              secureTextEntry
-              maxLength={6}
-              placeholder="4-6 digit Owner PIN"
-              placeholderTextColor={theme.textMuted}
-              style={[
-                styles.textInput,
-                { backgroundColor: theme.background, color: theme.text },
-              ]}
-            />
-            <View style={styles.modalBtnRow}>
+            <ScrollView
+              contentContainerStyle={styles.modalScrollContent}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+            >
               <Pressable
-                onPress={() => {
-                  setPendingQrPayload(null);
-                  setPinRequiredMsg(null);
-                }}
-                style={[
-                  styles.modalCancelBtn,
-                  { backgroundColor: theme.surfaceAlt },
-                ]}
+                style={[styles.modalCard, { backgroundColor: theme.surface }]}
+                onPress={() => {}}
               >
-                <Text
-                  style={[styles.modalCancelText, { color: theme.textSecondary }]}
-                >
-                  Cancel
+                <Text style={[styles.modalTitle, { color: theme.text }]}>
+                  Enter Owner PIN
                 </Text>
+                <Text style={[styles.emptySub, { color: theme.textSecondary, textAlign: 'left', marginTop: 0, marginBottom: 12 }]}>
+                  {pinRequiredMsg}
+                </Text>
+                <TextInput
+                  value={draftOwnerPin}
+                  onChangeText={(val) =>
+                    setDraftOwnerPin(val.replace(/\D/g, '').slice(0, 6))
+                  }
+                  keyboardType="number-pad"
+                  secureTextEntry
+                  maxLength={6}
+                  placeholder="4-6 digit Owner PIN"
+                  placeholderTextColor={theme.textMuted}
+                  style={[
+                    styles.textInput,
+                    { backgroundColor: theme.background, color: theme.text },
+                  ]}
+                />
+                <View style={styles.modalBtnRow}>
+                  <Pressable
+                    onPress={() => {
+                      setPendingQrPayload(null);
+                      setPinRequiredMsg(null);
+                    }}
+                    style={[
+                      styles.modalCancelBtn,
+                      { backgroundColor: theme.surfaceAlt },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.modalCancelText, { color: theme.textSecondary }]}
+                    >
+                      Cancel
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void handleUnlockPinQr()}
+                    style={[styles.modalSaveBtn, { backgroundColor: theme.primary }]}
+                  >
+                    <Text style={styles.modalSaveText}>Unlock QR</Text>
+                  </Pressable>
+                </View>
               </Pressable>
-              <Pressable
-                onPress={() => void handleUnlockPinQr()}
-                style={[styles.modalSaveBtn, { backgroundColor: theme.primary }]}
-              >
-                <Text style={styles.modalSaveText}>Unlock QR</Text>
-              </Pressable>
-            </View>
+            </ScrollView>
           </Pressable>
-        </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
 
       <QrScannerModal
@@ -1129,9 +1169,15 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     color: '#101820',
   },
+  modalFlex: {
+    flex: 1,
+  },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(10, 15, 24, 0.5)',
+  },
+  modalScrollContent: {
+    flexGrow: 1,
     justifyContent: 'center',
     padding: 24,
   },

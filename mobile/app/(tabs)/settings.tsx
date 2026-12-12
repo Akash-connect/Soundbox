@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -33,8 +34,15 @@ import {
   getInstalledPaymentApps,
 } from '@/src/services/androidNotificationListener';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
+import { SubscriptionSheetModal } from '@/src/components/settings/SubscriptionSheetModal';
 
-type ActiveSheet = 'voice' | 'apps' | 'devices' | 'reliability' | null;
+type ActiveSheet =
+  | 'voice'
+  | 'apps'
+  | 'devices'
+  | 'reliability'
+  | 'subscription'
+  | null;
 
 export default function SettingsScreen() {
   const {
@@ -53,10 +61,11 @@ export default function SettingsScreen() {
     ttsLanguageAvailable,
     batteryOptimizedOff,
     mediaVolumePercent,
+    subscriptionSnapshot,
     updateSettings,
     saveMerchantProfile,
     signOut,
-    pairWithMerchantCode,
+    pairCashier,
     revokeRegisteredDevice,
     refreshFromServer,
     testSampleAnnouncement,
@@ -73,7 +82,9 @@ export default function SettingsScreen() {
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [showDisclosureModal, setShowDisclosureModal] = useState(false);
 
+  const [pairingMobileInput, setPairingMobileInput] = useState('');
   const [pairingInput, setPairingInput] = useState('');
+  const pairingCodeInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [testingCashierRing, setTestingCashierRing] = useState(false);
@@ -234,17 +245,26 @@ export default function SettingsScreen() {
   const isCashier = settings.deviceRole === 'cashier';
 
   const handlePairShop = async () => {
-    const cleanCode = pairingInput.replace(/\D/g, '').trim();
+    const cleanMobile = pairingMobileInput.replace(/\D/g, '').slice(-10);
+    if (!/^[6-9]\d{9}$/.test(cleanMobile)) {
+      showToast('Enter your valid 10-digit mobile number', 'error');
+      return;
+    }
+    const cleanCode = pairingInput.replace(/[^a-zA-Z0-9]/g, '').trim().toLowerCase();
     if (cleanCode.length !== 6) {
-      showToast('Enter a 6-digit pairing code', 'error');
+      showToast('Enter a 6-character pairing code', 'error');
       return;
     }
     try {
-      const paired = await pairWithMerchantCode(cleanCode);
+      const paired = await pairCashier({
+        mobileNumber: cleanMobile,
+        pairingCode: cleanCode,
+      });
+      setPairingMobileInput('');
       setPairingInput('');
       showToast(`Connected as Cashier: ${paired.businessName} (${paired.vpa})`, 'success');
     } catch (err: any) {
-      showToast(err?.message || 'Invalid pairing code', 'error');
+      showToast(err?.message || 'Invalid pairing code or mobile number', 'error');
     }
   };
 
@@ -258,6 +278,8 @@ export default function SettingsScreen() {
     <ScrollView
       style={[styles.container, { backgroundColor: theme.background }]}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
     >
       {/* Merchant Profile Header Card */}
       <View
@@ -440,7 +462,7 @@ export default function SettingsScreen() {
           subtitle={
             isCashier
               ? `${merchant.businessName || merchant.vpa || 'Synced'} • ${socketState === 'connected' ? 'Live' : socketState}`
-              : `${Math.max(1, connectedDevices.length)} live • Code ${merchant.pairingCode}`
+              : `${connectedDevices.filter((c) => c.role === 'cashier').length} live • Code ${merchant.pairingCode}`
           }
           onPress={() => {
             void Haptics.selectionAsync().catch(() => { });
@@ -448,6 +470,28 @@ export default function SettingsScreen() {
           }}
           showDivider={!isCashier}
         />
+        {!isCashier ? (
+          <MenuRow
+            theme={theme}
+            icon="crown-outline"
+            title="Subscription & Upgrade"
+            subtitle={`${subscriptionSnapshot.plan.name} • ${subscriptionSnapshot.nextActionSummary}`}
+            badge={
+              subscriptionSnapshot.status === 'expired'
+                ? 'Expired'
+                : subscriptionSnapshot.status === 'trial'
+                  ? 'Trial'
+                  : subscriptionSnapshot.upgradeWindow.urgency === 'soon'
+                    ? 'Upgrade'
+                    : undefined
+            }
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => { });
+              setActiveSheet('subscription');
+            }}
+            showDivider
+          />
+        ) : null}
         {!isCashier ? (
           <MenuRow
             theme={theme}
@@ -514,14 +558,19 @@ export default function SettingsScreen() {
         animationType="slide"
         onRequestClose={() => setActiveSheet(null)}
       >
-        <View style={styles.sheetBackdrop}>
+        <KeyboardAvoidingView behavior="padding" style={styles.sheetBackdrop}>
           <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
             <SheetHeader
               theme={theme}
               title="Voice & Language"
               onClose={() => setActiveSheet(null)}
             />
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              automaticallyAdjustKeyboardInsets
+            >
               {/* Live Voice Status & Sample Preview Card */}
               <View
                 style={[
@@ -784,7 +833,7 @@ export default function SettingsScreen() {
               />
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* 2. Shop & Cashier Devices Sheet */}
@@ -794,14 +843,19 @@ export default function SettingsScreen() {
         animationType="slide"
         onRequestClose={() => setActiveSheet(null)}
       >
-        <View style={styles.sheetBackdrop}>
+        <KeyboardAvoidingView behavior="padding" style={styles.sheetBackdrop}>
           <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
             <SheetHeader
               theme={theme}
               title={isCashier ? 'Connected Shop (Cashier)' : 'Shop & Cashier Devices'}
               onClose={() => setActiveSheet(null)}
             />
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              automaticallyAdjustKeyboardInsets
+            >
               {isCashier ? (
                 <>
                   <View
@@ -824,7 +878,14 @@ export default function SettingsScreen() {
                       <Text
                         style={[styles.toggleSub, { color: theme.primaryAccent, marginTop: 2 }]}
                       >
-                        UPI: {merchant.vpa || 'Synced'} • {socketState === 'connected' ? `${Math.max(1, connectedDevices.length)} live` : socketState}
+                        {(() => {
+                          const cashierCount = connectedDevices.filter((c) => c.role === 'cashier').length;
+                          const statusLabel =
+                            socketState === 'connected'
+                              ? `${cashierCount} ${cashierCount === 1 ? 'cashier' : 'cashiers'} live`
+                              : socketState;
+                          return `UPI: ${merchant.vpa || 'Synced'} • ${statusLabel}`;
+                        })()}
                       </Text>
                     </View>
                   </View>
@@ -834,37 +895,61 @@ export default function SettingsScreen() {
                   </Text>
 
                   <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                    Connect to a Different Shop Code
+                    Connect to a Different Shop
                   </Text>
-                  <View style={styles.inlineRow}>
-                    <TextInput
-                      value={pairingInput}
-                      onChangeText={(t) =>
-                        setPairingInput(t.replace(/\D/g, '').slice(0, 6))
+                  <TextInput
+                    value={pairingMobileInput}
+                    onChangeText={(t) => {
+                      const digits = t.replace(/\D/g, '').slice(0, 10);
+                      setPairingMobileInput(digits);
+                      if (/^[6-9]\d{9}$/.test(digits) && pairingInput.length < 6) {
+                        setTimeout(() => pairingCodeInputRef.current?.focus(), 60);
                       }
-                      keyboardType="number-pad"
-                      maxLength={6}
-                      placeholder="6-digit cashier pairing code"
-                      placeholderTextColor={theme.textMuted}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.background,
-                          color: theme.text,
-                        },
-                      ]}
-                    />
-                    <Pressable
-                      onPress={handlePairShop}
-                      style={[
-                        styles.smallPrimaryBtn,
-                        { backgroundColor: theme.primary },
-                      ]}
-                    >
-                      <Text style={styles.smallPrimaryBtnText}>Pair</Text>
-                    </Pressable>
-                  </View>
+                    }}
+                    keyboardType="number-pad"
+                    maxLength={10}
+                    returnKeyType="next"
+                    onSubmitEditing={() => pairingCodeInputRef.current?.focus()}
+                    placeholder="Enter your 10-digit mobile number"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.background,
+                        color: theme.text,
+                        marginBottom: 8,
+                      },
+                    ]}
+                  />
+                  <TextInput
+                    ref={pairingCodeInputRef}
+                    value={pairingInput}
+                    onChangeText={(t) =>
+                      setPairingInput(t.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 6))
+                    }
+                    keyboardType="default"
+                    autoCapitalize="none"
+                    maxLength={6}
+                    placeholder="6-character cashier pairing code"
+                    placeholderTextColor={theme.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: theme.background,
+                        color: theme.text,
+                        marginBottom: 10,
+                      },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={handlePairShop}
+                    style={[
+                      styles.fullPrimaryBtn,
+                      { backgroundColor: theme.primary },
+                    ]}
+                  >
+                    <Text style={styles.fullPrimaryBtnText}>Connect as Cashier</Text>
+                  </Pressable>
                 </>
               ) : (
                 <>
@@ -1012,6 +1097,7 @@ export default function SettingsScreen() {
                                   { color: isLiveOnline ? theme.success : theme.textMuted },
                                 ]}
                               >
+                                {d.cashierPhone ? `${d.cashierPhone} • ` : ''}
                                 {isLiveOnline ? 'Online • Live sync' : 'Offline'}
                               </Text>
                             </View>
@@ -1038,7 +1124,7 @@ export default function SettingsScreen() {
               )}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* 3. Permissions & Power Sheet */}
@@ -1048,14 +1134,19 @@ export default function SettingsScreen() {
         animationType="slide"
         onRequestClose={() => setActiveSheet(null)}
       >
-        <View style={styles.sheetBackdrop}>
+        <KeyboardAvoidingView behavior="padding" style={styles.sheetBackdrop}>
           <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
             <SheetHeader
               theme={theme}
               title="Permissions & Power"
               onClose={() => setActiveSheet(null)}
             />
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              automaticallyAdjustKeyboardInsets
+            >
               <ToggleRow
                 theme={theme}
                 label="Keep Background Sync Active"
@@ -1159,7 +1250,7 @@ export default function SettingsScreen() {
               ) : null}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Manage Payment Apps Sheet */}
@@ -1169,7 +1260,7 @@ export default function SettingsScreen() {
         animationType="slide"
         onRequestClose={() => setActiveSheet(null)}
       >
-        <View style={styles.sheetBackdrop}>
+        <KeyboardAvoidingView behavior="padding" style={styles.sheetBackdrop}>
           <View
             style={[
               styles.appsSheetContainer,
@@ -1189,6 +1280,9 @@ export default function SettingsScreen() {
 
             <ScrollView
               showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              automaticallyAdjustKeyboardInsets
               contentContainerStyle={styles.appsSheetList}
             >
               {loadingInstalledApps && installedApps.length === 0 ? (
@@ -1304,8 +1398,15 @@ export default function SettingsScreen() {
               <Text style={styles.appsSaveBtnText}>Save</Text>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
+
+      {/* Subscription Timeline & Upgrade Sheet */}
+      <SubscriptionSheetModal
+        visible={activeSheet === 'subscription'}
+        initialTab="timeline"
+        onClose={() => setActiveSheet(null)}
+      />
 
       {/* Google Play Prominent Disclosure Modal */}
       <Modal

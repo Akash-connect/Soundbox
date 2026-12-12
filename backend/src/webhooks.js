@@ -29,6 +29,13 @@ export function parseRazorpayWebhook(payload) {
   const payment = payload?.payload?.payment?.entity;
   const qr = payload?.payload?.qr_code?.entity;
 
+  if (payment?.notes?.bolpaisa_billing) {
+    return {
+      ignored: true,
+      reason: 'Subscription billing payment routed to subscription handler',
+    };
+  }
+
   const amountPaise = payment?.amount ?? qr?.payments_amount_received ?? 0;
   const amount = Number(amountPaise) / 100;
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -190,4 +197,86 @@ export function inferUpiAppFromVpa(vpa) {
     return 'Flipkart UPI';
   }
   return 'UPI';
+}
+
+const RAZORPAY_SUB_EVENTS = new Set([
+  'subscription.authenticated',
+  'subscription.activated',
+  'subscription.charged',
+  'subscription.paused',
+  'subscription.resumed',
+  'subscription.cancelled',
+  'subscription.halted',
+  'subscription.pending',
+  'subscription.completed',
+]);
+
+export function parseRazorpaySubscriptionWebhook(payload) {
+  const event = String(payload?.event || '');
+  const sub = payload?.payload?.subscription?.entity;
+  const payment = payload?.payload?.payment?.entity;
+
+  if (event === 'payment.captured' && payment?.notes?.bolpaisa_billing) {
+    const merchantId = String(payment?.notes?.merchantId || '').trim();
+    if (!merchantId) {
+      return { handled: false, reason: 'Missing merchantId on billing payment' };
+    }
+    return {
+      handled: true,
+      event,
+      merchantId,
+      planKey: payment?.notes?.planKey || 'monthly',
+      billingMode: payment?.notes?.bolpaisa_billing || 'manual',
+      preferredMethod: payment?.notes?.preferredMethod || payment?.method || 'any',
+      preferredUpiApp: payment?.notes?.preferredUpiApp || 'paytm',
+      paymentId: payment?.id || '',
+      orderId: payment?.order_id || '',
+      amountRupees: Math.round(Number(payment?.amount || 0) / 100),
+      creditApplied: Number(payment?.notes?.creditApplied || 0) || 0,
+      paymentMethodLabel: formatRazorpayMethodLabel(payment),
+    };
+  }
+
+  if (!RAZORPAY_SUB_EVENTS.has(event) || !sub) {
+    return { handled: false };
+  }
+
+  const merchantId = String(sub?.notes?.merchantId || payment?.notes?.merchantId || '').trim();
+  if (!merchantId) {
+    return { handled: false, reason: 'Missing merchantId in subscription notes' };
+  }
+
+  return {
+    handled: true,
+    event,
+    merchantId,
+    planKey: sub?.notes?.planKey || 'monthly',
+    billingMode: 'autopay',
+    preferredMethod: sub?.notes?.preferredMethod || payment?.method || 'any',
+    preferredUpiApp: sub?.notes?.preferredUpiApp || 'paytm',
+    subscriptionId: sub.id,
+    paymentId: payment?.id || '',
+    amountRupees: payment?.amount ? Math.round(Number(payment.amount) / 100) : null,
+    razorpayStatus: sub.status || '',
+    currentStartIso: sub.current_start
+      ? new Date(Number(sub.current_start) * 1000).toISOString()
+      : null,
+    currentEndIso: sub.current_end
+      ? new Date(Number(sub.current_end) * 1000).toISOString()
+      : null,
+    startAtIso: sub.start_at ? new Date(Number(sub.start_at) * 1000).toISOString() : null,
+    paymentMethodLabel: payment ? formatRazorpayMethodLabel(payment) : 'Razorpay AutoPay',
+  };
+}
+
+function formatRazorpayMethodLabel(payment) {
+  const method = String(payment?.method || '').toLowerCase();
+  if (method === 'upi') {
+    const app = inferUpiAppFromVpa(payment?.vpa || payment?.upi?.vpa || '');
+    return app === 'UPI' ? 'UPI AutoPay' : `${app} AutoPay`;
+  }
+  if (method === 'card') return 'Card AutoPay';
+  if (method === 'emandate' || method === 'netbanking') return 'NetBanking';
+  if (method === 'wallet') return 'Wallet';
+  return 'Razorpay';
 }

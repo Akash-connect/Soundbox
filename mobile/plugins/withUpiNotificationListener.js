@@ -4042,6 +4042,19 @@ module.exports = function withUpiNotificationListener(config) {
                 fs.mkdirSync(rawDir, { recursive: true });
                 fs.copyFileSync(chimeSrc, path.join(rawDir, 'soundbox_chime.wav'));
             }
+
+            const proguardPath = path.join(
+                mod.modRequest.platformProjectRoot,
+                'app',
+                'proguard-rules.pro'
+            );
+            if (fs.existsSync(proguardPath)) {
+                const currentProguard = fs.readFileSync(proguardPath, 'utf8');
+                if (!currentProguard.includes('com.razorpay.**')) {
+                    const razorpayRules = `\n# Razorpay Android SDK\n-keepattributes *Annotation*\n-dontwarn com.razorpay.**\n-keep class com.razorpay.** {*;}\n-optimizations !method/inlining/\n-keepclasseswithmembers class * {\n    public void onPayment*(...);\n}\n`;
+                    fs.writeFileSync(proguardPath, `${currentProguard.trimEnd()}\n${razorpayRules}`, 'utf8');
+                }
+            }
             return mod;
         },
     ]);

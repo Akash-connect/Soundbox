@@ -6,14 +6,23 @@ import crypto from 'node:crypto';
 import {
   verifyRazorpaySignature,
   parseRazorpayWebhook,
+  parseRazorpaySubscriptionWebhook,
   verifyPhonePeChecksum,
   parsePhonePeWebhook,
   parseGenericWebhook,
 } from './webhooks.js';
+import {
+  RAZORPAY_PLAN_CATALOG,
+  RazorpayBillingClient,
+  normalizePlanKey,
+  verifyRazorpayOrderSignature,
+  verifyRazorpaySubscriptionSignature,
+} from './razorpayService.js';
 import { renderCheckoutHtml } from './checkoutPage.js';
 import { hashPin, signJwt, verifyJwt, verifyPin } from './auth.js';
 import {
   normalizeMobileNumber,
+  normalizePairingCodeInput,
   normalizeVpa,
   validateAdminRegistration,
 } from './qrHelpers.js';
@@ -41,6 +50,18 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     new OtpService({
       msg91AuthKey: config.msg91AuthKey || '',
       isProduction,
+    });
+
+  const razorpay =
+    config.razorpayBilling ||
+    new RazorpayBillingClient({
+      keyId: config.razorpayKeyId ?? process.env.RAZORPAY_KEY_ID ?? '',
+      keySecret: config.razorpayKeySecret ?? process.env.RAZORPAY_KEY_SECRET ?? '',
+      planIds: {
+        monthly: config.razorpayPlanMonthly ?? process.env.RAZORPAY_PLAN_MONTHLY,
+        quarterly: config.razorpayPlanQuarterly ?? process.env.RAZORPAY_PLAN_QUARTERLY,
+        annual: config.razorpayPlanAnnual ?? process.env.RAZORPAY_PLAN_ANNUAL,
+      },
     });
 
   const app = express();
@@ -391,6 +412,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       if (!cleanMerchantId) {
         return res.status(400).json({ error: 'merchantId is required' });
       }
+      if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
       const result = await otp.requestOtp({ phone, merchantId: cleanMerchantId });
       res.json(result);
     } catch (err) {
@@ -413,6 +435,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       if (!cleanMerchantId) {
         return res.status(400).json({ error: 'merchantId is required' });
       }
+      if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
       const verified = await otp.verifyOtp({
         phone,
         otp: code,
@@ -471,6 +494,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       if (!cleanMerchantId) {
         return res.status(400).json({ error: 'merchantId is required' });
       }
+      if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
       const authRec = await store.getMerchantAuthRecord(cleanMerchantId);
 
       if (requireOtpOnboarding && !authRec?.owner_phone) {
@@ -667,8 +691,30 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.post('/api/merchants/pair', authLimiter, async (req, res) => {
-    const { pairingCode, deviceName = 'Cashier Phone', deviceId } = req.body || {};
-    const merchant = await store.findMerchantByPairingCode(pairingCode);
+    const {
+      pairingCode,
+      cashierPhone,
+      mobileNumber,
+      phone,
+      deviceName = 'Cashier Phone',
+      deviceId,
+    } = req.body || {};
+    const rawPhone = cashierPhone || mobileNumber || phone;
+    const cleanCode = normalizePairingCodeInput(pairingCode);
+
+    let normalizedCashierPhone = null;
+    if (rawPhone) {
+      normalizedCashierPhone = normalizeMobileNumber(String(rawPhone));
+      if (!normalizedCashierPhone) {
+        return res.status(400).json({ error: 'Enter your valid 10-digit Indian mobile number' });
+      }
+    }
+
+    if (cleanCode.length !== 6) {
+      return res.status(400).json({ error: 'Enter a valid 6-character shop pairing code' });
+    }
+
+    const merchant = await store.findMerchantByPairingCode(cleanCode);
     if (!merchant) {
       return res.status(404).json({ error: 'Invalid pairing code' });
     }
@@ -680,6 +726,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       merchantId: merchant.merchantId,
       deviceName,
       role: assignedRole,
+      cashierPhone: normalizedCashierPhone,
     });
 
     const token = signJwt(
@@ -815,6 +862,30 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   async function processIncomingTransaction(txInput) {
+    if (txInput?.source === 'simulator') {
+      const transaction = {
+        id: `test_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        merchantId: txInput.merchantId,
+        amount: Number(txInput.amount) || 0,
+        currency: 'INR',
+        payerName: txInput.payerName || 'Customer',
+        payerVpa: txInput.payerVpa || '',
+        appName: txInput.appName || 'UPI',
+        source: 'simulator',
+        utr: txInput.utr || `TEST${Date.now().toString().slice(-9)}`,
+        status: 'SUCCESS',
+        createdAt: new Date().toISOString(),
+        isTest: true,
+      };
+      const deliveredDevices = wsHub
+        ? wsHub.broadcastPayment(transaction.merchantId, transaction)
+        : 0;
+      const tokens = await store.getPushTokens(transaction.merchantId);
+      if (config.enableExpoPush !== false && tokens.length > 0) {
+        void dispatchPushAlerts(tokens, transaction, config);
+      }
+      return { transaction, isDuplicate: false, deliveredDevices };
+    }
     const { transaction, isDuplicate } = await store.addTransaction(txInput);
     if (isDuplicate) {
       return { transaction, isDuplicate: true, deliveredDevices: 0 };
@@ -882,6 +953,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       if (!cleanMerchantId) {
         return res.status(400).json({ error: 'merchantId is required' });
       }
+      if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
 
       const result = await processIncomingTransaction({
         merchantId: cleanMerchantId,
@@ -899,6 +971,301 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     }
   });
 
+  app.get('/api/subscriptions/current', async (req, res) => {
+    const merchantId = String(req.query.merchantId || req.auth?.merchantId || '').trim();
+    if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
+    if (!requireMerchantAccess(req, res, merchantId)) return;
+
+    try {
+      const subscription = await store.getMerchantSubscription(merchantId);
+      res.json({
+        subscription,
+        razorpayConfigured: razorpay.isConfigured(),
+        keyId: razorpay.isConfigured() ? razorpay.keyId : null,
+      });
+    } catch (err) {
+      res.status(err.statusCode || 500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/subscriptions/razorpay/checkout', async (req, res) => {
+    const {
+      merchantId,
+      planId = 'monthly',
+      billingMode = 'autopay',
+      preferredMethod = 'any',
+      preferredUpiApp = 'paytm',
+      startWithTrial = false,
+      amountOverride,
+      creditApplied = 0,
+    } = req.body || {};
+
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    if (!cleanMerchantId) return res.status(400).json({ error: 'merchantId is required' });
+    if (!requireMerchantAccess(req, res, cleanMerchantId, { ownerOnly: true })) return;
+
+    const cleanPlanKey = normalizePlanKey(planId);
+    const cleanMode = billingMode === 'manual' ? 'manual' : 'autopay';
+    const cleanMethod = ['any', 'upi', 'card', 'netbanking', 'wallet'].includes(preferredMethod)
+      ? preferredMethod
+      : 'any';
+    const cleanUpiApp = ['paytm', 'phonepe', 'gpay', 'upi'].includes(preferredUpiApp)
+      ? preferredUpiApp
+      : 'paytm';
+
+    try {
+      const merchant = await store.getOrCreateMerchant(cleanMerchantId);
+      const spec = RAZORPAY_PLAN_CATALOG[cleanPlanKey];
+
+      let checkout;
+      if (cleanMode === 'autopay') {
+        checkout = await razorpay.createSubscription({
+          planKey: cleanPlanKey,
+          startWithTrial: Boolean(startWithTrial),
+          merchantId: cleanMerchantId,
+          preferredMethod: cleanMethod,
+          preferredUpiApp: cleanUpiApp,
+        });
+      } else {
+        checkout = await razorpay.createOneTimeOrder({
+          planKey: cleanPlanKey,
+          amountRupees: amountOverride,
+          merchantId: cleanMerchantId,
+          preferredMethod: cleanMethod,
+          preferredUpiApp: cleanUpiApp,
+          creditApplied,
+        });
+      }
+
+      const subscription = await store.upsertMerchantSubscription(cleanMerchantId, {
+        billingMode: cleanMode,
+        preferredMethod: cleanMethod,
+        autopayAppId: cleanUpiApp,
+        gateway: 'razorpay',
+        maxAmount: spec.amountRupees,
+        ...(checkout.subscriptionId
+          ? { gatewaySubscriptionId: checkout.subscriptionId }
+          : {}),
+        ...(checkout.orderId ? { gatewayOrderId: checkout.orderId } : {}),
+      });
+
+      res.json({
+        ok: true,
+        ...checkout,
+        merchantName: merchant.businessName || 'BOL PAISA',
+        ownerPhone: merchant.ownerPhone || '',
+        subscription,
+      });
+    } catch (err) {
+      res.status(err.statusCode || 500).json({
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+    }
+  });
+
+  app.post('/api/subscriptions/razorpay/verify', async (req, res) => {
+    const {
+      merchantId,
+      planId = 'monthly',
+      billingMode = 'autopay',
+      preferredMethod = 'any',
+      preferredUpiApp = 'paytm',
+      startWithTrial = false,
+      amountRupees,
+      creditApplied = 0,
+      razorpay_payment_id: paymentId,
+      razorpay_subscription_id: subscriptionId,
+      razorpay_order_id: orderId,
+      razorpay_signature: signature,
+    } = req.body || {};
+
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    if (!cleanMerchantId) return res.status(400).json({ error: 'merchantId is required' });
+    if (!requireMerchantAccess(req, res, cleanMerchantId, { ownerOnly: true })) return;
+
+    if (!paymentId || !signature || (!subscriptionId && !orderId)) {
+      return res.status(400).json({ error: 'Missing Razorpay payment verification fields' });
+    }
+
+    const secret = razorpay.keySecret;
+    const valid = subscriptionId
+      ? verifyRazorpaySubscriptionSignature({
+        paymentId,
+        subscriptionId,
+        signature,
+        keySecret: secret,
+      })
+      : verifyRazorpayOrderSignature({
+        orderId,
+        paymentId,
+        signature,
+        keySecret: secret,
+      });
+
+    if (!valid) {
+      return res.status(401).json({ error: 'Invalid Razorpay payment signature' });
+    }
+
+    const cleanPlanKey = normalizePlanKey(planId);
+    const spec = RAZORPAY_PLAN_CATALOG[cleanPlanKey];
+    const cleanMode = subscriptionId ? 'autopay' : billingMode === 'manual' ? 'manual' : 'autopay';
+    const cleanMethod = ['any', 'upi', 'card', 'netbanking', 'wallet'].includes(preferredMethod)
+      ? preferredMethod
+      : 'any';
+    const cleanUpiApp = ['paytm', 'phonepe', 'gpay', 'upi'].includes(preferredUpiApp)
+      ? preferredUpiApp
+      : 'paytm';
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const isTrialMandate = cleanMode === 'autopay' && Boolean(startWithTrial);
+    const periodEndIso = new Date(
+      nowMs + (isTrialMandate ? 1 : spec.durationDays) * 24 * 60 * 60 * 1000
+    ).toISOString();
+
+    const paidAmount = isTrialMandate
+      ? 0
+      : Number.isFinite(Number(amountRupees)) && Number(amountRupees) >= 0
+        ? Math.round(Number(amountRupees))
+        : spec.amountRupees;
+
+    const methodLabel =
+      cleanMethod === 'card'
+        ? 'Card'
+        : cleanMethod === 'netbanking'
+          ? 'NetBanking'
+          : cleanMethod === 'wallet'
+            ? 'Wallet'
+            : cleanUpiApp === 'phonepe'
+              ? 'PhonePe'
+              : cleanUpiApp === 'gpay'
+                ? 'Google Pay'
+                : cleanUpiApp === 'paytm'
+                  ? 'Paytm'
+                  : 'UPI';
+
+    try {
+      const subscription = await store.upsertMerchantSubscription(
+        cleanMerchantId,
+        {
+          planId: isTrialMandate ? 'trial' : cleanPlanKey,
+          status: isTrialMandate ? 'trial' : 'active',
+          billingMode: cleanMode,
+          preferredMethod: cleanMethod,
+          autopayAppId: cleanUpiApp,
+          gateway: 'razorpay',
+          ...(subscriptionId ? { gatewaySubscriptionId: subscriptionId } : {}),
+          ...(orderId ? { gatewayOrderId: orderId } : {}),
+          gatewayPaymentId: paymentId,
+          mandateStatus:
+            cleanMode === 'manual'
+              ? 'manual'
+              : isTrialMandate
+                ? 'authenticated'
+                : 'active',
+          maxAmount: spec.amountRupees,
+          ...(isTrialMandate
+            ? { trialStartedAt: nowIso, trialEndsAt: periodEndIso }
+            : {}),
+          currentPeriodStart: nowIso,
+          currentPeriodEnd: periodEndIso,
+          autoRenew: cleanMode === 'autopay',
+          cancelledAt: null,
+        },
+        {
+          externalPaymentId: paymentId,
+          date: nowIso,
+          title: isTrialMandate
+            ? `1-Day Trial AutoPay Authorized (${spec.name})`
+            : cleanMode === 'autopay'
+              ? `${spec.name} AutoPay Activated`
+              : `${spec.name} One-Time Payment`,
+          planId: isTrialMandate ? 'trial' : cleanPlanKey,
+          amount: paidAmount,
+          creditApplied: Number(creditApplied) || 0,
+          status: isTrialMandate ? 'TRIAL' : 'PAID',
+          paymentMethod:
+            cleanMode === 'autopay'
+              ? `${methodLabel} AutoPay`
+              : `${methodLabel} (Manual)`,
+        }
+      );
+
+      res.json({ ok: true, subscription });
+    } catch (err) {
+      res.status(err.statusCode || 500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/subscriptions/preferences', async (req, res) => {
+    const {
+      merchantId,
+      billingMode,
+      preferredMethod,
+      autopayAppId,
+      reminderEnabled,
+      action,
+    } = req.body || {};
+
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    if (!cleanMerchantId) return res.status(400).json({ error: 'merchantId is required' });
+    if (!requireMerchantAccess(req, res, cleanMerchantId, { ownerOnly: true })) return;
+
+    try {
+      const existing = await store.getMerchantSubscription(cleanMerchantId);
+      const updates = {};
+
+      if (billingMode === 'autopay' || billingMode === 'manual') {
+        updates.billingMode = billingMode;
+        if (billingMode === 'manual' && !action) {
+          updates.autoRenew = false;
+        }
+      }
+      if (['any', 'upi', 'card', 'netbanking', 'wallet'].includes(preferredMethod)) {
+        updates.preferredMethod = preferredMethod;
+      }
+      if (['paytm', 'phonepe', 'gpay', 'upi'].includes(autopayAppId)) {
+        updates.autopayAppId = autopayAppId;
+      }
+      if (typeof reminderEnabled === 'boolean') {
+        updates.reminderEnabled = reminderEnabled;
+      }
+
+      if (action === 'pause' || action === 'cancel') {
+        if (existing?.gatewaySubscriptionId && razorpay.isConfigured()) {
+          if (action === 'pause') {
+            await razorpay.pauseSubscription(existing.gatewaySubscriptionId).catch(() => { });
+          } else {
+            await razorpay
+              .cancelSubscription(existing.gatewaySubscriptionId, true)
+              .catch(() => { });
+          }
+        }
+        updates.status = existing?.status === 'expired' ? 'expired' : 'cancelled';
+        updates.autoRenew = false;
+        updates.mandateStatus = action === 'pause' ? 'paused' : 'cancelled';
+        updates.cancelledAt = new Date().toISOString();
+      } else if (action === 'resume') {
+        if (existing?.gatewaySubscriptionId && razorpay.isConfigured()) {
+          await razorpay.resumeSubscription(existing.gatewaySubscriptionId).catch(() => { });
+        }
+        if (existing?.status !== 'expired') {
+          updates.status = existing?.planId === 'trial' ? 'trial' : 'active';
+          updates.autoRenew = true;
+          updates.billingMode = 'autopay';
+          updates.mandateStatus = 'active';
+          updates.cancelledAt = null;
+        }
+      }
+
+      const subscription = await store.upsertMerchantSubscription(cleanMerchantId, updates);
+      res.json({ ok: true, subscription });
+    } catch (err) {
+      res.status(err.statusCode || 500).json({ error: err.message });
+    }
+  });
+
   app.post('/api/webhooks/razorpay', async (req, res) => {
     if (isProduction && !config.razorpayWebhookSecret) {
       return res.status(503).json({ error: 'RAZORPAY_WEBHOOK_SECRET not configured' });
@@ -907,6 +1274,146 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     if (!verifyRazorpaySignature(req.rawBody || '', sig, config.razorpayWebhookSecret)) {
       return res.status(401).json({ error: 'Invalid Razorpay signature' });
     }
+
+    const subParsed = parseRazorpaySubscriptionWebhook(req.body);
+    if (subParsed.handled) {
+      const targetMerchantId =
+        subParsed.merchantId ||
+        (subParsed.subscriptionId
+          ? await store.findMerchantIdByGatewaySubscriptionId(subParsed.subscriptionId)
+          : '');
+      if (!targetMerchantId) {
+        return res.json({ ignored: true, reason: 'Merchant not found for subscription webhook' });
+      }
+      const cleanPlanKey = normalizePlanKey(subParsed.planKey);
+      const spec = RAZORPAY_PLAN_CATALOG[cleanPlanKey];
+      const nowIso = new Date().toISOString();
+      let updates = {
+        gateway: 'razorpay',
+        ...(subParsed.subscriptionId ? { gatewaySubscriptionId: subParsed.subscriptionId } : {}),
+        ...(subParsed.orderId ? { gatewayOrderId: subParsed.orderId } : {}),
+        ...(subParsed.paymentId ? { gatewayPaymentId: subParsed.paymentId } : {}),
+      };
+      let invoice = null;
+
+      if (subParsed.event === 'payment.captured') {
+        const endIso = new Date(
+          Date.now() + spec.durationDays * 24 * 60 * 60 * 1000
+        ).toISOString();
+        updates = {
+          ...updates,
+          planId: cleanPlanKey,
+          status: 'active',
+          billingMode: 'manual',
+          mandateStatus: 'manual',
+          autoRenew: false,
+          currentPeriodStart: nowIso,
+          currentPeriodEnd: endIso,
+        };
+        invoice = {
+          externalPaymentId: subParsed.paymentId,
+          date: nowIso,
+          title: `${spec.name} One-Time Payment`,
+          planId: cleanPlanKey,
+          amount: subParsed.amountRupees ?? spec.amountRupees,
+          creditApplied: subParsed.creditApplied || 0,
+          status: 'PAID',
+          paymentMethod: subParsed.paymentMethodLabel,
+        };
+      } else if (subParsed.event === 'subscription.authenticated') {
+        const trialFuture =
+          subParsed.startAtIso && new Date(subParsed.startAtIso).getTime() > Date.now();
+        updates = {
+          ...updates,
+          planId: trialFuture ? 'trial' : cleanPlanKey,
+          status: trialFuture ? 'trial' : 'active',
+          billingMode: 'autopay',
+          mandateStatus: 'authenticated',
+          autoRenew: true,
+          ...(trialFuture
+            ? {
+              trialStartedAt: nowIso,
+              trialEndsAt: subParsed.startAtIso,
+              currentPeriodStart: nowIso,
+              currentPeriodEnd: subParsed.startAtIso,
+            }
+            : {}),
+        };
+      } else if (
+        subParsed.event === 'subscription.activated' ||
+        subParsed.event === 'subscription.charged'
+      ) {
+        const endIso =
+          subParsed.currentEndIso ||
+          new Date(Date.now() + spec.durationDays * 24 * 60 * 60 * 1000).toISOString();
+        updates = {
+          ...updates,
+          planId: cleanPlanKey,
+          status: 'active',
+          billingMode: 'autopay',
+          mandateStatus: 'active',
+          autoRenew: true,
+          cancelledAt: null,
+          currentPeriodStart: subParsed.currentStartIso || nowIso,
+          currentPeriodEnd: endIso,
+        };
+        if (subParsed.paymentId) {
+          invoice = {
+            externalPaymentId: subParsed.paymentId,
+            date: nowIso,
+            title:
+              subParsed.event === 'subscription.activated'
+                ? `${spec.name} AutoPay Activated`
+                : `${spec.name} Auto-Renewal`,
+            planId: cleanPlanKey,
+            amount: subParsed.amountRupees ?? spec.amountRupees,
+            status: 'PAID',
+            paymentMethod: subParsed.paymentMethodLabel,
+          };
+        }
+      } else if (
+        subParsed.event === 'subscription.paused' ||
+        subParsed.event === 'subscription.cancelled'
+      ) {
+        updates = {
+          ...updates,
+          status: 'cancelled',
+          mandateStatus: subParsed.event === 'subscription.paused' ? 'paused' : 'cancelled',
+          autoRenew: false,
+          cancelledAt: nowIso,
+        };
+      } else if (subParsed.event === 'subscription.resumed') {
+        updates = {
+          ...updates,
+          status: 'active',
+          mandateStatus: 'active',
+          autoRenew: true,
+          cancelledAt: null,
+        };
+      } else if (
+        subParsed.event === 'subscription.halted' ||
+        subParsed.event === 'subscription.pending'
+      ) {
+        updates = {
+          ...updates,
+          mandateStatus: 'halted',
+        };
+      } else if (subParsed.event === 'subscription.completed') {
+        updates = {
+          ...updates,
+          status: 'expired',
+          autoRenew: false,
+        };
+      }
+
+      const subscription = await store.upsertMerchantSubscription(
+        targetMerchantId,
+        updates,
+        invoice
+      );
+      return res.json({ ok: true, subscriptionEvent: subParsed.event, subscription });
+    }
+
     const parsed = parseRazorpayWebhook(req.body);
     if (parsed.ignored) {
       return res.json({ ignored: true, reason: parsed.reason });

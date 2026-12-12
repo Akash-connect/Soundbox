@@ -3,9 +3,14 @@ import {
   ConnectedDevice,
   DailySummary,
   MerchantProfile,
+  PaymentMethodPreference,
   PaymentTransaction,
   RegisteredDevice,
+  SubscriptionBillingMode,
+  SubscriptionState,
+  UpiAutopayAppId,
 } from '../types/soundbox';
+import type { RazorpayServerCheckoutPayload } from './razorpayCheckout';
 
 const DEFAULT_CLOUD_BACKEND_URL = 'https://soundbox-qeoi.onrender.com';
 const CLOUD_FETCH_TIMEOUT_MS = 45000;
@@ -385,6 +390,75 @@ export async function pairByCodeOnServer(
   return data;
 }
 
+export async function pairByMobileOnServer(
+  baseUrl: string,
+  mobileNumber: string,
+  deviceName = 'Cashier Phone',
+  deviceId?: string
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mobileNumber,
+      deviceName,
+      deviceId,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'No shop found with this mobile number');
+  }
+  return data;
+}
+
+export async function pairCashierOnServer(
+  baseUrl: string,
+  payload: {
+    mobileNumber: string;
+    pairingCode: string;
+    deviceName?: string;
+    deviceId?: string;
+  }
+): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const cleanMobile = payload.mobileNumber.replace(/\D/g, '').slice(-10);
+  const cleanCode = payload.pairingCode
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .trim()
+    .toLowerCase();
+  const deviceName = payload.deviceName || 'Cashier Phone';
+
+  const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      cashierPhone: cleanMobile,
+      pairingCode: cleanCode,
+      deviceName,
+      deviceId: payload.deviceId,
+    }),
+  });
+
+  if (res.status >= 500) {
+    return pairByCodeOnServer(
+      baseUrl,
+      cleanCode,
+      deviceName,
+      payload.deviceId
+    );
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(
+      data.error || 'Invalid pairing code or mobile number'
+    );
+  }
+  return data;
+}
+
 export async function sendTestCashierRingOnServer(
   baseUrl: string,
   merchantId: string,
@@ -585,4 +659,127 @@ export async function registerExpoPushToken(
     headers: authHeaders(authToken),
     body: JSON.stringify({ merchantId, token, deviceName }),
   });
+}
+
+export async function fetchCurrentSubscriptionFromServer(
+  baseUrl: string,
+  merchantId: string,
+  authToken?: string | null
+): Promise<{
+  subscription: SubscriptionState | null;
+  razorpayConfigured: boolean;
+  keyId: string | null;
+}> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(
+    `${cleanUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(merchantId)}`,
+    { headers: authHeaders(authToken) }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to load subscription (${res.status})`);
+  }
+  return data;
+}
+
+export async function createRazorpayCheckoutOnServer(
+  baseUrl: string,
+  payload: {
+    merchantId: string;
+    planId: 'monthly' | 'quarterly' | 'annual';
+    billingMode: SubscriptionBillingMode;
+    preferredMethod: PaymentMethodPreference;
+    preferredUpiApp: UpiAutopayAppId;
+    startWithTrial?: boolean;
+    amountOverride?: number;
+    creditApplied?: number;
+  },
+  authToken?: string | null
+): Promise<
+  RazorpayServerCheckoutPayload & {
+    ok: boolean;
+    subscription: SubscriptionState;
+  }
+> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(
+    `${cleanUrl}/api/subscriptions/razorpay/checkout`,
+    {
+      method: 'POST',
+      headers: authHeaders(authToken),
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(
+      data.error || `Could not start Razorpay checkout (${res.status})`
+    ) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    err.code = data.code;
+    throw err;
+  }
+  return data;
+}
+
+export async function verifyRazorpayPaymentOnServer(
+  baseUrl: string,
+  payload: {
+    merchantId: string;
+    planId: 'monthly' | 'quarterly' | 'annual';
+    billingMode: SubscriptionBillingMode;
+    preferredMethod: PaymentMethodPreference;
+    preferredUpiApp: UpiAutopayAppId;
+    startWithTrial?: boolean;
+    amountRupees?: number;
+    creditApplied?: number;
+    razorpay_payment_id: string;
+    razorpay_subscription_id?: string;
+    razorpay_order_id?: string;
+    razorpay_signature: string;
+  },
+  authToken?: string | null
+): Promise<{ ok: boolean; subscription: SubscriptionState }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(
+    `${cleanUrl}/api/subscriptions/razorpay/verify`,
+    {
+      method: 'POST',
+      headers: authHeaders(authToken),
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Payment verification failed (${res.status})`);
+  }
+  return data;
+}
+
+export async function updateSubscriptionPreferencesOnServer(
+  baseUrl: string,
+  payload: {
+    merchantId: string;
+    billingMode?: SubscriptionBillingMode;
+    preferredMethod?: PaymentMethodPreference;
+    autopayAppId?: UpiAutopayAppId;
+    reminderEnabled?: boolean;
+    action?: 'pause' | 'resume' | 'cancel';
+  },
+  authToken?: string | null
+): Promise<{ ok: boolean; subscription: SubscriptionState }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(
+    `${cleanUrl}/api/subscriptions/preferences`,
+    {
+      method: 'POST',
+      headers: authHeaders(authToken),
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Could not update subscription preferences (${res.status})`);
+  }
+  return data;
 }

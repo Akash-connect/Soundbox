@@ -283,6 +283,7 @@ export default function HistoryScreen() {
         <FlatList
           horizontal
           showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           data={[
             ...(['TODAY', 'YESTERDAY', '7D', 'ALL'] as DatePreset[]).map((k) => ({
               kind: 'date' as const,
@@ -361,6 +362,8 @@ export default function HistoryScreen() {
         sections={sections}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshing={refreshing}
         onRefresh={onRefresh}
         stickySectionHeadersEnabled={false}

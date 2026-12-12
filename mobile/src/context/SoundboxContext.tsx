@@ -17,13 +17,38 @@ import {
   DailySummary,
   MerchantProfile,
   NotificationDiagnosticEntry,
+  PaymentMethodPreference,
   PaymentTransaction,
   RegisteredDevice,
   SavedShopQr,
   SocketConnectionState,
   SoundboxSettings,
+  SubscriptionBillingMode,
+  SubscriptionState,
+  UpiAutopayAppId,
   VoiceLanguageCode,
 } from '../types/soundbox';
+import {
+  SUBSCRIPTION_PLANS,
+  SubscriptionTimelineSnapshot,
+  UpgradePreview,
+  buildDefaultSubscription,
+  calculateUpgradePreview,
+  cancelSubscriptionAutopayState,
+  changeSubscriptionAutopayAppState,
+  getSubscriptionTimelineSnapshot,
+  normalizeAutopayAppId,
+  reconcileSubscriptionState,
+  resumeSubscriptionAutopayState,
+  setSubscriptionPreferencesState,
+  toggleSubscriptionReminderState,
+  upgradeSubscriptionPlanState,
+} from '../utils/subscription';
+import {
+  buildRazorpayCheckoutOptions,
+  isRazorpaySdkAvailable,
+  openRazorpayCheckout,
+} from '../services/razorpayCheckout';
 import { ThemePalette, getThemePalette } from '../constants/theme';
 import {
   WATCHED_UPI_APPS,
@@ -81,7 +106,9 @@ import {
   QrPinRequiredError,
   checkAdminMobileOnServer,
   createOwnerSession,
+  createRazorpayCheckoutOnServer,
   exportTransactionsCsvFromServer,
+  fetchCurrentSubscriptionFromServer,
   fetchMerchantAndTransactions,
   fetchTransactionsPage,
   getDefaultBackendUrl,
@@ -90,6 +117,8 @@ import {
   loginAdminOnServer,
   normalizeBaseUrl,
   pairByCodeOnServer,
+  pairByMobileOnServer,
+  pairCashierOnServer,
   registerAdminOnServer,
   registerExpoPushToken,
   requestAdminPasswordResetOnServer,
@@ -100,7 +129,9 @@ import {
   toWsUrl,
   triggerSimulatedPayment,
   updateMerchantOnServer,
+  updateSubscriptionPreferencesOnServer,
   verifyOtpOnServer,
+  verifyRazorpayPaymentOnServer,
   sendTestCashierRingOnServer,
 } from '../services/soundboxApi';
 
@@ -284,6 +315,35 @@ interface SoundboxContextValue {
   showToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
   lastSpokenText: string;
   syncError: string | null;
+  subscriptionSnapshot: SubscriptionTimelineSnapshot;
+  razorpayNativeAvailable: boolean;
+  razorpayConfiguredOnServer: boolean;
+  startTrialSubscription: (
+    autopayAppId?: UpiAutopayAppId,
+    billingMode?: SubscriptionBillingMode,
+    preferredMethod?: PaymentMethodPreference
+  ) => Promise<void>;
+  updateSubscriptionPreferences: (prefs: {
+    billingMode?: SubscriptionBillingMode;
+    preferredMethod?: PaymentMethodPreference;
+    autopayAppId?: UpiAutopayAppId;
+    reminderEnabled?: boolean;
+  }) => Promise<void>;
+  checkoutWithRazorpay: (input: {
+    planId: 'monthly' | 'quarterly' | 'annual';
+    billingMode: SubscriptionBillingMode;
+    preferredMethod: PaymentMethodPreference;
+    autopayAppId: UpiAutopayAppId;
+    startWithTrial?: boolean;
+    applyProration?: boolean;
+  }) => Promise<{ subscription: SubscriptionState; amountPaid: number }>;
+  upgradeSubscriptionPlan: (
+    targetPlanId: 'monthly' | 'quarterly' | 'annual'
+  ) => Promise<UpgradePreview>;
+  changeSubscriptionAutopayApp: (autopayAppId: UpiAutopayAppId) => Promise<void>;
+  toggleSubscriptionReminder: (enabled: boolean) => Promise<void>;
+  cancelSubscriptionAutopay: () => Promise<void>;
+  resumeSubscriptionAutopay: () => Promise<void>;
   updateSettings: (partial: Partial<SoundboxSettings>) => Promise<void>;
   saveMerchantProfile: (
     updates: Partial<MerchantProfile> & { regeneratePairingCode?: boolean; ownerPin?: string }
@@ -336,6 +396,11 @@ interface SoundboxContextValue {
   requestOwnerOtp: (phone: string) => Promise<{ devOtpPreview?: string }>;
   verifyOwnerOtp: (phone: string, otp: string, newPin?: string) => Promise<void>;
   pairWithMerchantCode: (code: string) => Promise<MerchantProfile>;
+  pairWithMerchantMobile: (mobileNumber: string) => Promise<MerchantProfile>;
+  pairCashier: (input: {
+    mobileNumber: string;
+    pairingCode: string;
+  }) => Promise<MerchantProfile>;
   revokeRegisteredDevice: (deviceId: string) => Promise<void>;
   refreshFromServer: () => Promise<void>;
   loadMoreTransactions: () => Promise<void>;
@@ -402,6 +467,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [lastSpokenText, setLastSpokenText] = useState('');
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [subscriptionClockMs, setSubscriptionClockMs] = useState<number>(() => Date.now());
+  const [razorpayConfiguredOnServer, setRazorpayConfiguredOnServer] = useState(false);
+  const razorpayNativeAvailable = useMemo(() => isRazorpaySdkAvailable(), []);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -479,7 +547,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               AsyncStorage.removeItem(STORAGE_AUTH_KEY),
               AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY),
               AsyncStorage.removeItem(STORAGE_PENDING_INGEST_KEY),
-            ]).catch(() => {});
+            ]).catch(() => { });
           } else {
             const safeMerchantId = !parsedMerchant.merchantId
               ? `local_${cleanVpa}`
@@ -492,20 +560,34 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           const migratedBackendUrl = isStaleLocalBackendUrl(parsedSettings.backendUrl)
             ? getDefaultBackendUrl()
             : parsedSettings.backendUrl;
-          setSettings({
+          const hadOnboarding = migratedFromLegacyDemo
+            ? false
+            : typeof parsedSettings.hasSeenPreOnboarding === 'boolean'
+              ? parsedSettings.hasSeenPreOnboarding
+              : Boolean(parsedSettings.hasCompletedOnboarding);
+          const hydratedSub: SubscriptionState | undefined = parsedSettings.subscription
+            ? reconcileSubscriptionState(parsedSettings.subscription, new Date())
+            : hadOnboarding
+              ? buildDefaultSubscription(new Date())
+              : undefined;
+          const mergedHydratedSettings: SoundboxSettings = {
             ...DEFAULT_SETTINGS,
             ...parsedSettings,
             backendUrl: migratedBackendUrl,
-            hasSeenPreOnboarding: migratedFromLegacyDemo
-              ? false
-              : typeof parsedSettings.hasSeenPreOnboarding === 'boolean'
-                ? parsedSettings.hasSeenPreOnboarding
-                : Boolean(parsedSettings.hasCompletedOnboarding),
+            hasSeenPreOnboarding: hadOnboarding,
+            ...(hydratedSub ? { subscription: hydratedSub } : {}),
             ...(migratedFromLegacyDemo
               ? { hasCompletedOnboarding: false, isSoundboxActive: false }
               : {}),
             onlyAddedQrAlerts: false,
-          });
+          };
+          setSettings(mergedHydratedSettings);
+          if (!parsedSettings.subscription && hydratedSub) {
+            AsyncStorage.setItem(
+              STORAGE_SETTINGS_KEY,
+              JSON.stringify(mergedHydratedSettings)
+            ).catch(() => { });
+          }
         }
         if (aRaw && !migratedFromLegacyDemo) setAuthSession(JSON.parse(aRaw));
         if (pRaw && !migratedFromLegacyDemo) {
@@ -537,9 +619,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!hydrated) return;
     if (settings.keepScreenAwake && settings.isSoundboxActive) {
-      activateKeepAwakeAsync('soundbox-counter').catch(() => {});
+      activateKeepAwakeAsync('soundbox-counter').catch(() => { });
     } else {
-      deactivateKeepAwake('soundbox-counter').catch(() => {});
+      deactivateKeepAwake('soundbox-counter').catch(() => { });
     }
   }, [hydrated, settings.keepScreenAwake, settings.isSoundboxActive]);
 
@@ -623,7 +705,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         };
         setMerchant(mergedMerchant);
         setSyncError(null);
-        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => {});
+        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => { });
       } catch {
         return;
       }
@@ -660,7 +742,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     }
     pendingIngestRef.current = remaining;
     setPendingSyncCount(remaining.length);
-    AsyncStorage.setItem(STORAGE_PENDING_INGEST_KEY, JSON.stringify(remaining)).catch(() => {});
+    AsyncStorage.setItem(STORAGE_PENDING_INGEST_KEY, JSON.stringify(remaining)).catch(() => { });
   }, [persistAuth]);
 
   const queueAndroidIngest = useCallback(
@@ -671,7 +753,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       await AsyncStorage.setItem(
         STORAGE_PENDING_INGEST_KEY,
         JSON.stringify(pendingIngestRef.current)
-      ).catch(() => {});
+      ).catch(() => { });
       await flushPendingIngest();
     },
     [flushPendingIngest]
@@ -706,20 +788,26 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       seenKeysRef.current.add(normalizedTx.id);
       if (normalizedTx.utr) seenKeysRef.current.add(normalizedTx.utr);
       recentTxSignaturesRef.current.push(normalizedTx);
-      transactionsRef.current = dedupeTransactionsList([normalizedTx, ...transactionsRef.current]).slice(0, 300);
+      const isTestNotification =
+        normalizedTx.source === 'simulator' ||
+        normalizedTx.source === 'test-ring' ||
+        Boolean((normalizedTx as any).isTest);
+      if (!isTestNotification) {
+        transactionsRef.current = dedupeTransactionsList([normalizedTx, ...transactionsRef.current]).slice(0, 300);
 
-      setTransactions((prev) => {
-        const next = dedupeTransactionsList([normalizedTx, ...prev]).slice(0, 300);
-        AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(next)).catch(() => {});
-        return next;
-      });
+        setTransactions((prev) => {
+          const next = dedupeTransactionsList([normalizedTx, ...prev]).slice(0, 300);
+          AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(next)).catch(() => { });
+          return next;
+        });
+      }
 
       if (announce) {
         setLatestArrival(normalizedTx);
         if (arrivalTimerRef.current) clearTimeout(arrivalTimerRef.current);
         arrivalTimerRef.current = setTimeout(() => setLatestArrival(null), 7000);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-          () => {}
+          () => { }
         );
 
         if (skipVoice) {
@@ -753,10 +841,343 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           ? normalizeBaseUrl(partial.backendUrl)
           : prev.backendUrl,
       };
-      AsyncStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(next)).catch(() => {});
+      AsyncStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(next)).catch(() => { });
       return next;
     });
   }, []);
+
+  // Keep subscription countdown and cycle progression fresh while app is active
+  useEffect(() => {
+    if (!hydrated) return;
+    const syncClockAndReconcile = () => {
+      const now = new Date();
+      setSubscriptionClockMs(now.getTime());
+      const existingSub = settingsRef.current.subscription;
+      if (existingSub) {
+        const reconciled = reconcileSubscriptionState(existingSub, now);
+        if (reconciled !== existingSub) {
+          void updateSettings({ subscription: reconciled });
+        }
+      } else if (
+        settingsRef.current.hasSeenPreOnboarding ||
+        settingsRef.current.hasCompletedOnboarding
+      ) {
+        void updateSettings({ subscription: buildDefaultSubscription(now) });
+      }
+    };
+    syncClockAndReconcile();
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        syncClockAndReconcile();
+      }
+    }, 60_000);
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        syncClockAndReconcile();
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      appSub.remove();
+    };
+  }, [hydrated, updateSettings]);
+
+  const subscriptionSnapshot = useMemo(
+    () =>
+      getSubscriptionTimelineSnapshot(
+        settings.subscription,
+        new Date(subscriptionClockMs)
+      ),
+    [settings.subscription, subscriptionClockMs]
+  );
+
+  const startTrialSubscription = useCallback(
+    async (
+      autopayAppId?: UpiAutopayAppId,
+      billingMode: SubscriptionBillingMode = 'autopay',
+      preferredMethod: PaymentMethodPreference = 'any'
+    ) => {
+      const now = new Date();
+      const nextSub = buildDefaultSubscription(
+        now,
+        normalizeAutopayAppId(autopayAppId),
+        billingMode,
+        preferredMethod
+      );
+      setSubscriptionClockMs(now.getTime());
+      await updateSettings({ subscription: nextSub });
+    },
+    [updateSettings]
+  );
+
+  const updateSubscriptionPreferences = useCallback(
+    async (prefs: {
+      billingMode?: SubscriptionBillingMode;
+      preferredMethod?: PaymentMethodPreference;
+      autopayAppId?: UpiAutopayAppId;
+      reminderEnabled?: boolean;
+    }) => {
+      const now = new Date();
+      const nextSub = setSubscriptionPreferencesState(
+        settingsRef.current.subscription,
+        prefs,
+        now
+      );
+      setSubscriptionClockMs(now.getTime());
+      await updateSettings({ subscription: nextSub });
+
+      const activeId = merchantRef.current.merchantId;
+      if (
+        activeId &&
+        !activeId.startsWith('local_') &&
+        settingsRef.current.deviceRole === 'owner'
+      ) {
+        try {
+          const res = await updateSubscriptionPreferencesOnServer(
+            settingsRef.current.backendUrl,
+            {
+              merchantId: activeId,
+              ...prefs,
+            },
+            authRef.current.token
+          );
+          if (res?.subscription) {
+            await updateSettings({
+              subscription: reconcileSubscriptionState(res.subscription, new Date()),
+            });
+          }
+        } catch {
+          // Keep local preference saved offline or if server not reachable
+        }
+      }
+    },
+    [updateSettings]
+  );
+
+  const checkoutWithRazorpay = useCallback(
+    async (input: {
+      planId: 'monthly' | 'quarterly' | 'annual';
+      billingMode: SubscriptionBillingMode;
+      preferredMethod: PaymentMethodPreference;
+      autopayAppId: UpiAutopayAppId;
+      startWithTrial?: boolean;
+      applyProration?: boolean;
+    }) => {
+      const activeMerchant = merchantRef.current;
+      if (
+        !activeMerchant.merchantId ||
+        activeMerchant.merchantId.startsWith('local_') ||
+        !activeMerchant.vpa.includes('@')
+      ) {
+        throw new Error('Sign in with your Shop Admin account before activating Razorpay.');
+      }
+
+      const now = new Date();
+      const preview = calculateUpgradePreview(
+        settingsRef.current.subscription,
+        input.planId,
+        now
+      );
+      const isTrial = input.billingMode === 'autopay' && Boolean(input.startWithTrial);
+      const amountRupees = isTrial
+        ? 0
+        : input.billingMode === 'manual' && input.applyProration !== false
+          ? preview.payableToday
+          : SUBSCRIPTION_PLANS[input.planId].price;
+      const creditApplied =
+        !isTrial && input.billingMode === 'manual' && input.applyProration !== false
+          ? preview.prorationCredit
+          : 0;
+
+      const serverCheckout = await createRazorpayCheckoutOnServer(
+        settingsRef.current.backendUrl,
+        {
+          merchantId: activeMerchant.merchantId,
+          planId: input.planId,
+          billingMode: input.billingMode,
+          preferredMethod: input.preferredMethod,
+          preferredUpiApp: input.autopayAppId,
+          startWithTrial: isTrial,
+          amountOverride: amountRupees,
+          creditApplied,
+        },
+        authRef.current.token
+      );
+
+      const planMeta = SUBSCRIPTION_PLANS[input.planId];
+      const options = buildRazorpayCheckoutOptions({
+        serverPayload: serverCheckout,
+        preferredMethod: input.preferredMethod,
+        autopayAppId: input.autopayAppId,
+        description: isTrial
+          ? `₹0 Trial • ${planMeta.billingLabel} AutoPay`
+          : input.billingMode === 'autopay'
+            ? `${planMeta.name} (${planMeta.billingLabel}) AutoPay`
+            : `${planMeta.name} One-Time Payment`,
+        businessName: activeMerchant.businessName,
+        ownerPhone: activeMerchant.ownerPhone,
+      });
+
+      const paymentRes = await openRazorpayCheckout(options);
+      const verified = await verifyRazorpayPaymentOnServer(
+        settingsRef.current.backendUrl,
+        {
+          merchantId: activeMerchant.merchantId,
+          planId: input.planId,
+          billingMode: input.billingMode,
+          preferredMethod: input.preferredMethod,
+          preferredUpiApp: input.autopayAppId,
+          startWithTrial: isTrial,
+          amountRupees,
+          creditApplied,
+          razorpay_payment_id: paymentRes.razorpay_payment_id,
+          razorpay_subscription_id: paymentRes.razorpay_subscription_id,
+          razorpay_order_id: paymentRes.razorpay_order_id,
+          razorpay_signature: paymentRes.razorpay_signature,
+        },
+        authRef.current.token
+      );
+
+      const reconciled = reconcileSubscriptionState(verified.subscription, new Date());
+      setSubscriptionClockMs(Date.now());
+      await updateSettings({ subscription: reconciled });
+
+      return {
+        subscription: reconciled,
+        amountPaid: amountRupees,
+      };
+    },
+    [updateSettings]
+  );
+
+  const upgradeSubscriptionPlan = useCallback(
+    async (targetPlanId: 'monthly' | 'quarterly' | 'annual') => {
+      const now = new Date();
+      const { subscription: nextSub, preview } = upgradeSubscriptionPlanState(
+        settingsRef.current.subscription,
+        targetPlanId,
+        now
+      );
+      setSubscriptionClockMs(now.getTime());
+      await updateSettings({ subscription: nextSub });
+      return preview;
+    },
+    [updateSettings]
+  );
+
+  const changeSubscriptionAutopayApp = useCallback(
+    async (autopayAppId: UpiAutopayAppId) => {
+      const now = new Date();
+      const nextSub = changeSubscriptionAutopayAppState(
+        settingsRef.current.subscription,
+        autopayAppId,
+        now
+      );
+      setSubscriptionClockMs(now.getTime());
+      await updateSettings({ subscription: nextSub });
+      const activeId = merchantRef.current.merchantId;
+      if (
+        activeId &&
+        !activeId.startsWith('local_') &&
+        settingsRef.current.deviceRole === 'owner'
+      ) {
+        void updateSubscriptionPreferencesOnServer(
+          settingsRef.current.backendUrl,
+          { merchantId: activeId, autopayAppId },
+          authRef.current.token
+        ).catch(() => { });
+      }
+    },
+    [updateSettings]
+  );
+
+  const toggleSubscriptionReminder = useCallback(
+    async (enabled: boolean) => {
+      const now = new Date();
+      const nextSub = toggleSubscriptionReminderState(
+        settingsRef.current.subscription,
+        enabled,
+        now
+      );
+      setSubscriptionClockMs(now.getTime());
+      await updateSettings({ subscription: nextSub });
+      const activeId = merchantRef.current.merchantId;
+      if (
+        activeId &&
+        !activeId.startsWith('local_') &&
+        settingsRef.current.deviceRole === 'owner'
+      ) {
+        void updateSubscriptionPreferencesOnServer(
+          settingsRef.current.backendUrl,
+          { merchantId: activeId, reminderEnabled: enabled },
+          authRef.current.token
+        ).catch(() => { });
+      }
+    },
+    [updateSettings]
+  );
+
+  const cancelSubscriptionAutopay = useCallback(async () => {
+    const now = new Date();
+    const nextSub = cancelSubscriptionAutopayState(
+      settingsRef.current.subscription,
+      now
+    );
+    setSubscriptionClockMs(now.getTime());
+    await updateSettings({ subscription: nextSub });
+    const activeId = merchantRef.current.merchantId;
+    if (
+      activeId &&
+      !activeId.startsWith('local_') &&
+      settingsRef.current.deviceRole === 'owner'
+    ) {
+      try {
+        const res = await updateSubscriptionPreferencesOnServer(
+          settingsRef.current.backendUrl,
+          { merchantId: activeId, action: 'cancel' },
+          authRef.current.token
+        );
+        if (res?.subscription) {
+          await updateSettings({
+            subscription: reconcileSubscriptionState(res.subscription, new Date()),
+          });
+        }
+      } catch {
+        // Keep local cancellation state
+      }
+    }
+  }, [updateSettings]);
+
+  const resumeSubscriptionAutopay = useCallback(async () => {
+    const now = new Date();
+    const nextSub = resumeSubscriptionAutopayState(
+      settingsRef.current.subscription,
+      now
+    );
+    setSubscriptionClockMs(now.getTime());
+    await updateSettings({ subscription: nextSub });
+    const activeId = merchantRef.current.merchantId;
+    if (
+      activeId &&
+      !activeId.startsWith('local_') &&
+      settingsRef.current.deviceRole === 'owner'
+    ) {
+      try {
+        const res = await updateSubscriptionPreferencesOnServer(
+          settingsRef.current.backendUrl,
+          { merchantId: activeId, action: 'resume' },
+          authRef.current.token
+        );
+        if (res?.subscription) {
+          await updateSettings({
+            subscription: reconcileSubscriptionState(res.subscription, new Date()),
+          });
+        }
+      } catch {
+        // Keep local resumed state
+      }
+    }
+  }, [updateSettings]);
 
   const authenticateOwner = useCallback(
     async (ownerPin?: string) => {
@@ -854,13 +1275,35 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               : {}),
           };
           setMerchant(mergedMerchant);
-          AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => {});
+          AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => { });
         }
       }
       const wasHydratedFromServer = hasLoadedInitialServerRef.current;
       hasLoadedInitialServerRef.current = true;
       setConnectedDevices(data.connectedDevices);
       setRegisteredDevices(data.registeredDevices);
+
+      if (currentSettings.deviceRole === 'owner') {
+        void fetchCurrentSubscriptionFromServer(
+          currentSettings.backendUrl,
+          currentMerchant.merchantId,
+          token
+        )
+          .then((subRes) => {
+            setRazorpayConfiguredOnServer(Boolean(subRes.razorpayConfigured));
+            const serverSub = subRes.subscription;
+            if (
+              serverSub &&
+              (serverSub.gatewayPaymentId ||
+                serverSub.gatewaySubscriptionId ||
+                !settingsRef.current.subscription)
+            ) {
+              const reconciled = reconcileSubscriptionState(serverSub, new Date());
+              void updateSettings({ subscription: reconciled });
+            }
+          })
+          .catch(() => { });
+      }
       if (Array.isArray(data.transactions) && data.transactions.length > 0) {
         const normalizedServerTxs = data.transactions.map((item) => ({
           ...item,
@@ -889,12 +1332,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           for (const recentTx of unseenRecent.slice(0, 3)) {
             const claimed = isNativeAndroidListenerAvailable()
               ? await tryClaimRemotePayment(
-                  recentTx.utr || '',
-                  recentTx.amount,
-                  recentTx.id,
-                  recentTx.appName,
-                  recentTx.payerName
-                )
+                recentTx.utr || '',
+                recentTx.amount,
+                recentTx.id,
+                recentTx.appName,
+                recentTx.payerName
+              )
               : true;
             await handleIncomingTransaction(recentTx, claimed, !claimed);
           }
@@ -911,7 +1354,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           AsyncStorage.setItem(
             STORAGE_TRANSACTIONS_KEY,
             JSON.stringify(merged.slice(0, 300))
-          ).catch(() => {});
+          ).catch(() => { });
           return merged;
         });
       }
@@ -1010,7 +1453,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             AsyncStorage.setItem(
               STORAGE_TRANSACTIONS_KEY,
               JSON.stringify(merged.slice(0, 300))
-            ).catch(() => {});
+            ).catch(() => { });
             return merged;
           });
         }
@@ -1056,8 +1499,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     if (
       !merchant.merchantId ||
       merchant.merchantId === 'demo-merchant' ||
-      merchant.merchantId.startsWith('local_') ||
-      !merchant.vpa.includes('@')
+      merchant.merchantId.startsWith('local_')
     ) {
       if (wsRef.current) {
         try {
@@ -1177,12 +1619,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             void (async () => {
               const claimed = isNativeAndroidListenerAvailable()
                 ? await tryClaimRemotePayment(
-                    tx.utr || '',
-                    tx.amount,
-                    tx.id,
-                    tx.appName,
-                    tx.payerName
-                  )
+                  tx.utr || '',
+                  tx.amount,
+                  tx.id,
+                  tx.appName,
+                  tx.payerName
+                )
                 : true;
               await handleIncomingTransaction(tx, true, !claimed);
             })();
@@ -1271,12 +1713,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         void (async () => {
           const claimed = isNativeAndroidListenerAvailable()
             ? await tryClaimRemotePayment(
-                tx.utr || '',
-                tx.amount,
-                tx.id,
-                tx.appName,
-                tx.payerName
-              )
+              tx.utr || '',
+              tx.amount,
+              tx.id,
+              tx.appName,
+              tx.payerName
+            )
             : true;
           await handleIncomingTransaction(tx, true, !claimed);
         })();
@@ -1287,7 +1729,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       try {
         if (Platform.OS === 'android') {
           // App only reads payment notifications; remove any legacy alert channel and never send payment notifications.
-          await Notifications.deleteNotificationChannelAsync('soundbox-payments').catch(() => {});
+          await Notifications.deleteNotificationChannelAsync('soundbox-payments').catch(() => { });
         }
 
         const activeId = merchantRef.current.merchantId;
@@ -1303,7 +1745,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             deviceTokenResp.data,
             `${settingsRef.current.deviceName} (FCM)`,
             authRef.current.token
-          ).catch(() => {});
+          ).catch(() => { });
         }
 
         const expoTokenResp = await Notifications.getExpoPushTokenAsync().catch(() => null);
@@ -1314,7 +1756,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             expoTokenResp.data,
             settingsRef.current.deviceName,
             authRef.current.token
-          ).catch(() => {});
+          ).catch(() => { });
         }
       } catch {
         // Ignore when running without projectId in Expo Go
@@ -1436,7 +1878,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         settings.isSoundboxActive &&
         settings.foregroundServiceEnabled &&
         merchant.merchantId &&
-        merchant.vpa.includes('@')
+        merchant.merchantId !== 'demo-merchant' &&
+        !merchant.merchantId.startsWith('local_')
       ) {
         const started = await startAndroidForegroundService(
           merchant.businessName || 'BOL PAISA'
@@ -1504,7 +1947,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           createdAt: new Date().toISOString(),
         };
         void handleIncomingTransaction(tx, true, alreadyAnnounced);
-        if (!nativeUploading) {
+        if (!nativeUploading || authRef.current.token) {
           void queueAndroidIngest(tx);
         }
         void refreshDiagnosticLog();
@@ -1667,7 +2110,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       pinBlockedVpaRef.current = '';
       const vpaChanged = Boolean(
         updates.vpa &&
-          updates.vpa.trim().toLowerCase() !== prevMerchantSnapshot.vpa.trim().toLowerCase()
+        updates.vpa.trim().toLowerCase() !== prevMerchantSnapshot.vpa.trim().toLowerCase()
       );
       const localMerchantId =
         vpaChanged || !prevMerchantSnapshot.merchantId || prevMerchantSnapshot.merchantId === 'demo-merchant'
@@ -1697,7 +2140,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             : prevMerchantSnapshot.linkedAccountLast4,
       };
       setMerchant(localNext);
-      AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => {});
+      AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => { });
 
       if (vpaChanged) {
         hasLoadedInitialServerRef.current = false;
@@ -1705,7 +2148,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         setTransactions([]);
         setConnectedDevices([]);
         setRegisteredDevices([]);
-        await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => {});
+        await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
         await persistAuth({ token: null, deviceId: prevAuthSnapshot.deviceId });
       }
 
@@ -1742,12 +2185,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               deviceId: prevAuthSnapshot.deviceId || undefined,
               updateMetadata: Boolean(
                 updates.businessName ||
-                  updates.language ||
-                  updates.ownerPin ||
-                  updates.pairingCode ||
-                  updates.rawQrUri !== undefined ||
-                  updates.linkedAccountLast4 !== undefined ||
-                  updates.qrAllowedPackages !== undefined
+                updates.language ||
+                updates.ownerPin ||
+                updates.pairingCode ||
+                updates.rawQrUri !== undefined ||
+                updates.linkedAccountLast4 !== undefined ||
+                updates.qrAllowedPackages !== undefined
               ),
             },
             vpaChanged ? null : prevAuthSnapshot.token
@@ -1772,7 +2215,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             hasLoadedInitialServerRef.current = false;
             seenKeysRef.current.clear();
             setTransactions([]);
-            await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => {});
+            await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
           }
           await flushPendingIngest();
           return;
@@ -1783,7 +2226,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             AsyncStorage.setItem(
               STORAGE_MERCHANT_KEY,
               JSON.stringify(prevMerchantSnapshot)
-            ).catch(() => {});
+            ).catch(() => { });
             throw err;
           }
           if (updates.pairingCode && (err?.status === 400 || err?.status === 409)) {
@@ -1791,7 +2234,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             AsyncStorage.setItem(
               STORAGE_MERCHANT_KEY,
               JSON.stringify(prevMerchantSnapshot)
-            ).catch(() => {});
+            ).catch(() => { });
             throw err;
           }
           setSyncError(
@@ -1832,14 +2275,14 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         };
         setMerchant(mergedMerchant);
         setSyncError(null);
-        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => {});
+        AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => { });
       } catch (err: any) {
         if (updates.pairingCode || updates.regeneratePairingCode || updates.ownerPin) {
           setMerchant(prevMerchantSnapshot);
           AsyncStorage.setItem(
             STORAGE_MERCHANT_KEY,
             JSON.stringify(prevMerchantSnapshot)
-          ).catch(() => {});
+          ).catch(() => { });
           throw err;
         }
         setSyncError(`${err?.message || 'Offline'} — QR settings saved locally.`);
@@ -1877,6 +2320,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         isSoundboxActive: true,
         onlyAddedQrAlerts: false,
         deviceRole: 'owner',
+        ...(settingsRef.current.subscription
+          ? {}
+          : { subscription: buildDefaultSubscription(new Date()) }),
       });
     },
     [saveMerchantProfile, updateSettings]
@@ -1941,7 +2387,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY),
       AsyncStorage.removeItem(STORAGE_PENDING_INGEST_KEY),
       AsyncStorage.removeItem('@soundbox/saved_qrs_v1'),
-    ]).catch(() => {});
+    ]).catch(() => { });
     await updateSettings({
       hasCompletedOnboarding: false,
       isSoundboxActive: false,
@@ -1973,13 +2419,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       recentTxSignaturesRef.current = [];
       transactionsRef.current = [];
       setTransactions([]);
-      await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => {});
+      await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
 
       merchantRef.current = session.merchant;
       setMerchant(session.merchant);
       await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
 
       const nextLang = preferredLanguage || session.merchant.language || settingsRef.current.language;
+      const ensuredSub =
+        settingsRef.current.subscription || buildDefaultSubscription(new Date());
       settingsRef.current = {
         ...settingsRef.current,
         deviceRole: role,
@@ -1988,6 +2436,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
         onlyAddedQrAlerts: false,
+        subscription: ensuredSub,
       };
       await updateSettings({
         deviceRole: role,
@@ -1996,6 +2445,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
         onlyAddedQrAlerts: false,
+        subscription: ensuredSub,
       });
 
       setIsSyncingInitial(true);
@@ -2075,6 +2525,32 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         settingsRef.current.deviceName,
         authRef.current.deviceId || undefined
       );
+      return applyAuthenticatedSession(session, 'cashier');
+    },
+    [applyAuthenticatedSession]
+  );
+
+  const pairWithMerchantMobile = useCallback(
+    async (mobileNumber: string) => {
+      const session = await pairByMobileOnServer(
+        settingsRef.current.backendUrl,
+        mobileNumber,
+        settingsRef.current.deviceName,
+        authRef.current.deviceId || undefined
+      );
+      return applyAuthenticatedSession(session, 'cashier');
+    },
+    [applyAuthenticatedSession]
+  );
+
+  const pairCashier = useCallback(
+    async (input: { mobileNumber: string; pairingCode: string }) => {
+      const session = await pairCashierOnServer(settingsRef.current.backendUrl, {
+        mobileNumber: input.mobileNumber,
+        pairingCode: input.pairingCode,
+        deviceName: settingsRef.current.deviceName,
+        deviceId: authRef.current.deviceId || undefined,
+      });
       return applyAuthenticatedSession(session, 'cashier');
     },
     [applyAuthenticatedSession]
@@ -2275,7 +2751,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           setSavedQrs(parsed);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   useEffect(() => {
@@ -2315,7 +2791,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           ...prev,
         ];
       }
-      AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => {});
+      AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
       return next;
     });
   }, [hydrated, merchant.vpa, merchant.businessName, merchant.rawQrUri, merchant.merchantCode]);
@@ -2357,7 +2833,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     async (qrId: string) => {
       setSavedQrs((prev) => {
         const next = prev.filter((q) => q.id !== qrId);
-        AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => {});
+        AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
         return next;
       });
     },
@@ -2400,6 +2876,17 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     showToast,
     lastSpokenText,
     syncError,
+    subscriptionSnapshot,
+    razorpayNativeAvailable,
+    razorpayConfiguredOnServer,
+    startTrialSubscription,
+    updateSubscriptionPreferences,
+    checkoutWithRazorpay,
+    upgradeSubscriptionPlan,
+    changeSubscriptionAutopayApp,
+    toggleSubscriptionReminder,
+    cancelSubscriptionAutopay,
+    resumeSubscriptionAutopay,
     updateSettings,
     saveMerchantProfile,
     savedQrs,
@@ -2417,6 +2904,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     requestOwnerOtp,
     verifyOwnerOtp,
     pairWithMerchantCode,
+    pairWithMerchantMobile,
+    pairCashier,
     revokeRegisteredDevice,
     refreshFromServer,
     loadMoreTransactions,

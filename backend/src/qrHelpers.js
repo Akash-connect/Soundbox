@@ -9,22 +9,27 @@ export function deriveQrMerchantId(vpa) {
   return `qr_${crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16)}`;
 }
 
-export function deriveFixedPairingCode(seed, offset = 0) {
+export function deriveFixedPairingCode(seed, offset = 0, nameHint = '') {
   const clean = String(seed || '').trim().toLowerCase();
   const hex = crypto.createHash('sha256').update(clean).digest('hex').slice(0, 8);
-  const base = parseInt(hex, 16) % 900000;
-  const num = 100000 + ((base + offset) % 900000);
-  return String(num);
+  const base = parseInt(hex, 16) % 9000;
+  const num = 1000 + ((base + offset) % 9000);
+  const letters = String(nameHint || clean)
+    .replace(/[^a-zA-Z]/g, '')
+    .toLowerCase()
+    .slice(0, 2)
+    .padEnd(2, 'x');
+  return `${letters}${num}`;
 }
 
 export function normalizePairingCodeInput(code) {
-  return String(code || '').replace(/\D/g, '').trim();
+  return String(code || '').replace(/[^a-zA-Z0-9]/g, '').trim().toLowerCase();
 }
 
 export function parseValidCustomPairingCode(code) {
   const clean = normalizePairingCodeInput(code);
-  if (!/^\d{6}$/.test(clean)) {
-    const err = new Error('Fixed pairing code must be a 6-digit number');
+  if (!/^[a-z0-9]{6}$/i.test(clean)) {
+    const err = new Error('Fixed pairing code must be 6 alphanumeric characters (e.g. aj1234)');
     err.statusCode = 400;
     throw err;
   }

@@ -1161,6 +1161,13 @@ export function isNearDuplicatePayment(
 export function dedupeTransactionsList<T extends DedupCandidate>(items: T[]): T[] {
   const result: T[] = [];
   for (const item of items) {
+    if (
+      (item as any)?.source === 'simulator' ||
+      (item as any)?.source === 'test-ring' ||
+      (item as any)?.isTest
+    ) {
+      continue;
+    }
     if (result.some((existing) => isNearDuplicatePayment(existing, item))) {
       continue;
     }

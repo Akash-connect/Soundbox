@@ -22,7 +22,10 @@ import {
 } from '@/src/constants/theme';
 import { useSoundbox } from '@/src/context/SoundboxContext';
 import { soundboxAudio } from '@/src/services/soundboxAudio';
-import { VoiceLanguageCode } from '@/src/types/soundbox';
+import {
+  UpiAutopayAppId,
+  VoiceLanguageCode,
+} from '@/src/types/soundbox';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
 
 const FEATURE_HIGHLIGHTS: Array<{
@@ -164,7 +167,7 @@ const SUPPORTED_UPI_CHIPS: Array<{
   ];
 
 const PAY_VIA_OPTIONS: Array<{
-  id: string;
+  id: UpiAutopayAppId;
   label: string;
   subtitle: string;
   accentColor: string;
@@ -229,12 +232,12 @@ export interface PreOnboardingScreenProps {
 
 export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {}) {
   const insets = useSafeAreaInsets();
-  const { settings, isSpeaking, updateSettings } = useSoundbox();
+  const { settings, isSpeaking, updateSettings, startTrialSubscription } = useSoundbox();
 
   const [selectedLang, setSelectedLang] = useState<VoiceLanguageCode>(
     settings.language || 'en-IN'
   );
-  const [selectedPayAppId, setSelectedPayAppId] = useState<string>('paytm');
+  const [selectedPayAppId, setSelectedPayAppId] = useState<UpiAutopayAppId>('paytm');
   const [systemAppIcons, setSystemAppIcons] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -249,7 +252,7 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
           setSystemAppIcons(icons);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
     };
@@ -309,6 +312,7 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
   const handleStartTrial = async () => {
     soundboxAudio.stopAll();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => { });
+    await startTrialSubscription(selectedPayAppId);
     await updateSettings({
       language: selectedLang,
       hasSeenPreOnboarding: true,
@@ -508,7 +512,7 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
       >
         <View style={styles.payViaRow}>
           <View>
-            <Text style={styles.payViaLabel}>Pay via</Text>
+            <Text style={styles.payViaLabel}>AutoPay via</Text>
             <Text style={styles.payViaSub}>₹0 today • ₹79/month after trial</Text>
           </View>
 
@@ -611,7 +615,7 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
         </Pressable>
       </Modal>
 
-      {/* Pay Via Bottom Sheet */}
+      {/* Pay Via Bottom Sheet (AutoPay App Dropdown) */}
       <Modal
         visible={payViaModalVisible}
         transparent
@@ -625,7 +629,7 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
           <Pressable style={styles.sheetCard} onPress={(e) => e.stopPropagation()}>
             <View style={styles.sheetHandle} />
             <View style={styles.sheetHeaderRow}>
-              <Text style={styles.sheetTitle}>Choose UPI App</Text>
+              <Text style={styles.sheetTitle}>AutoPay via</Text>
               <Pressable onPress={() => setPayViaModalVisible(false)} hitSlop={8}>
                 <MaterialCommunityIcons
                   name="close"
@@ -635,42 +639,44 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
               </Pressable>
             </View>
 
-            {PAY_VIA_OPTIONS.map((opt) => {
-              const active = opt.id === selectedPayAppId;
-              return (
-                <Pressable
-                  key={opt.id}
-                  onPress={() => {
-                    setSelectedPayAppId(opt.id);
-                    setPayViaModalVisible(false);
-                    void Haptics.selectionAsync().catch(() => { });
-                  }}
-                  style={[styles.langRowOption, active && styles.langRowOptionActive]}
-                >
-                  <UpiAppIcon
-                    id={opt.id}
-                    size={28}
-                    systemIconUri={systemAppIcons[UPI_APP_PACKAGES[opt.id]]}
-                  />
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <Text
-                      style={[
-                        styles.langRowNative,
-                        active && { color: LightColors.primary },
-                      ]}
-                    >
-                      {opt.label}
-                    </Text>
-                    <Text style={styles.langRowSub}>{opt.subtitle}</Text>
-                  </View>
-                  <MaterialCommunityIcons
-                    name={active ? 'check-circle' : 'radiobox-blank'}
-                    size={22}
-                    color={active ? LightColors.primary : LightColors.textMuted}
-                  />
-                </Pressable>
-              );
-            })}
+            <ScrollView style={{ maxHeight: 360 }} showsVerticalScrollIndicator={false}>
+              {PAY_VIA_OPTIONS.map((opt) => {
+                const active = opt.id === selectedPayAppId;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => {
+                      setSelectedPayAppId(opt.id);
+                      setPayViaModalVisible(false);
+                      void Haptics.selectionAsync().catch(() => { });
+                    }}
+                    style={[styles.langRowOption, active && styles.langRowOptionActive]}
+                  >
+                    <UpiAppIcon
+                      id={opt.id}
+                      size={28}
+                      systemIconUri={systemAppIcons[UPI_APP_PACKAGES[opt.id]]}
+                    />
+                    <View style={{ flex: 1, marginLeft: 12 }}>
+                      <Text
+                        style={[
+                          styles.langRowNative,
+                          active && { color: LightColors.primary },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                      <Text style={styles.langRowSub}>{opt.subtitle}</Text>
+                    </View>
+                    <MaterialCommunityIcons
+                      name={active ? 'check-circle' : 'radiobox-blank'}
+                      size={22}
+                      color={active ? LightColors.primary : LightColors.textMuted}
+                    />
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>

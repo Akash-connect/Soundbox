@@ -20,8 +20,13 @@ function deriveDefaultBusinessName(idOrVpa) {
   return 'Soundbox Shop';
 }
 
-function generateRandomPairingCode() {
-  return String(crypto.randomInt(100000, 999999));
+function generateRandomPairingCode(nameHint = '') {
+  const letters = String(nameHint || '')
+    .replace(/[^a-zA-Z]/g, '')
+    .toLowerCase()
+    .slice(0, 2)
+    .padEnd(2, 'x');
+  return `${letters}${crypto.randomInt(1000, 9999)}`;
 }
 
 function escapeCsvCell(val) {
@@ -94,7 +99,7 @@ export class PostgresSoundboxStore {
 
   _withMerchantWriteLock(merchantId, task) {
     const prev = this._merchantWriteLocks.get(merchantId) || Promise.resolve();
-    const run = prev.catch(() => {}).then(task);
+    const run = prev.catch(() => { }).then(task);
     const cleanup = run.finally(() => {
       if (this._merchantWriteLocks.get(merchantId) === cleanup) {
         this._merchantWriteLocks.delete(merchantId);
@@ -174,10 +179,13 @@ export class PostgresSoundboxStore {
         merchant_id TEXT NOT NULL REFERENCES merchants(merchant_id) ON DELETE CASCADE,
         device_name TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'cashier',
+        cashier_phone TEXT,
         revoked BOOLEAN NOT NULL DEFAULT FALSE,
         last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS cashier_phone TEXT;
 
       CREATE TABLE IF NOT EXISTS push_tokens (
         id SERIAL PRIMARY KEY,
@@ -187,6 +195,50 @@ export class PostgresSoundboxStore {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (merchant_id, token)
       );
+
+      CREATE TABLE IF NOT EXISTS merchant_subscriptions (
+        merchant_id TEXT PRIMARY KEY REFERENCES merchants(merchant_id) ON DELETE CASCADE,
+        plan_id TEXT NOT NULL DEFAULT 'trial',
+        status TEXT NOT NULL DEFAULT 'trial',
+        billing_mode TEXT NOT NULL DEFAULT 'autopay',
+        preferred_method TEXT NOT NULL DEFAULT 'any',
+        autopay_app_id TEXT NOT NULL DEFAULT 'paytm',
+        gateway TEXT NOT NULL DEFAULT 'razorpay',
+        gateway_subscription_id TEXT,
+        gateway_order_id TEXT,
+        gateway_payment_id TEXT,
+        mandate_status TEXT NOT NULL DEFAULT 'pending',
+        max_amount INTEGER NOT NULL DEFAULT 79,
+        trial_started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        trial_ends_at TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '1 day',
+        current_period_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        current_period_end TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '1 day',
+        auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
+        reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        cancelled_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_merchant_subs_gw_sub
+        ON merchant_subscriptions (gateway_subscription_id)
+        WHERE gateway_subscription_id IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS subscription_invoices (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES merchants(merchant_id) ON DELETE CASCADE,
+        external_payment_id TEXT,
+        title TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        credit_applied INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'PAID',
+        payment_method TEXT NOT NULL DEFAULT 'Razorpay',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_inv_ext_pay
+        ON subscription_invoices (merchant_id, external_payment_id)
+        WHERE external_payment_id IS NOT NULL;
     `);
   }
 
@@ -200,9 +252,9 @@ export class PostgresSoundboxStore {
     return Boolean(res.rows[0]);
   }
 
-  async allocateFixedPairingCode(seed, excludeMerchantId = null) {
+  async allocateFixedPairingCode(seed, excludeMerchantId = null, nameHint = '') {
     for (let i = 0; i < 200; i += 1) {
-      const candidate = deriveFixedPairingCode(seed, i);
+      const candidate = deriveFixedPairingCode(seed, i, nameHint);
       if (!(await this.isPairingCodeTaken(candidate, excludeMerchantId))) {
         return candidate;
       }
@@ -329,7 +381,7 @@ export class PostgresSoundboxStore {
     }
 
     const merchantId = deriveQrMerchantId(cleanVpaNorm);
-    const fixedCode = await this.allocateFixedPairingCode(cleanVpaNorm, merchantId);
+    const fixedCode = await this.allocateFixedPairingCode(cleanVpaNorm, merchantId, name);
 
     const inserted = await this.pool.query(
       `INSERT INTO merchants (
@@ -492,7 +544,7 @@ export class PostgresSoundboxStore {
         throw err;
       }
     } else {
-      fixedCode = await this.allocateFixedPairingCode(clean, merchantId);
+      fixedCode = await this.allocateFixedPairingCode(clean, merchantId, businessName);
     }
 
     const cleanRawQr = rawQrUri !== undefined ? String(rawQrUri || '').trim() || null : null;
@@ -748,17 +800,18 @@ export class PostgresSoundboxStore {
     };
   }
 
-  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier' }) {
+  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier', cashierPhone = null }) {
     const id = deviceId || `dev_${crypto.randomUUID()}`;
     const res = await this.pool.query(
-      `INSERT INTO devices (device_id, merchant_id, device_name, role, revoked, last_seen_at)
-       VALUES ($1, $2, $3, $4, FALSE, NOW())
+      `INSERT INTO devices (device_id, merchant_id, device_name, role, cashier_phone, revoked, last_seen_at)
+       VALUES ($1, $2, $3, $4, $5, FALSE, NOW())
        ON CONFLICT (device_id) DO UPDATE SET
          device_name = EXCLUDED.device_name,
          role = EXCLUDED.role,
+         cashier_phone = COALESCE(EXCLUDED.cashier_phone, devices.cashier_phone),
          last_seen_at = NOW()
        RETURNING *`,
-      [id, merchantId, deviceName || 'Phone', role]
+      [id, merchantId, deviceName || 'Phone', role, cashierPhone || null]
     );
     const row = res.rows[0];
     return {
@@ -766,6 +819,7 @@ export class PostgresSoundboxStore {
       merchantId: row.merchant_id,
       deviceName: row.device_name,
       role: row.role,
+      cashierPhone: row.cashier_phone || null,
       revoked: row.revoked,
       lastSeenAt: new Date(row.last_seen_at).toISOString(),
     };
@@ -781,6 +835,7 @@ export class PostgresSoundboxStore {
       merchantId: row.merchant_id,
       deviceName: row.device_name,
       role: row.role,
+      cashierPhone: row.cashier_phone || null,
       revoked: row.revoked,
       lastSeenAt: new Date(row.last_seen_at).toISOString(),
     }));
@@ -828,5 +883,203 @@ export class PostgresSoundboxStore {
       deviceName: r.device_name,
       updatedAt: new Date(r.updated_at).toISOString(),
     }));
+  }
+
+  _mapSubscriptionRow(row, invoiceRows = []) {
+    if (!row) return null;
+    return {
+      merchantId: row.merchant_id,
+      planId: row.plan_id,
+      status: row.status,
+      billingMode: row.billing_mode,
+      preferredMethod: row.preferred_method,
+      autopayAppId: row.autopay_app_id,
+      gateway: row.gateway,
+      gatewaySubscriptionId: row.gateway_subscription_id || null,
+      gatewayOrderId: row.gateway_order_id || null,
+      gatewayPaymentId: row.gateway_payment_id || null,
+      mandateStatus: row.mandate_status,
+      maxAmount: Number(row.max_amount || 79),
+      trialStartedAt: new Date(row.trial_started_at).toISOString(),
+      trialEndsAt: new Date(row.trial_ends_at).toISOString(),
+      currentPeriodStart: new Date(row.current_period_start).toISOString(),
+      currentPeriodEnd: new Date(row.current_period_end).toISOString(),
+      autoRenew: Boolean(row.auto_renew),
+      reminderEnabled: Boolean(row.reminder_enabled),
+      cancelledAt: row.cancelled_at ? new Date(row.cancelled_at).toISOString() : null,
+      updatedAt: new Date(row.updated_at).toISOString(),
+      invoices: invoiceRows.map((inv) => ({
+        id: inv.id,
+        date: new Date(inv.created_at).toISOString(),
+        title: inv.title,
+        planId: inv.plan_id,
+        amount: Number(inv.amount || 0),
+        ...(Number(inv.credit_applied || 0) > 0
+          ? { creditApplied: Number(inv.credit_applied) }
+          : {}),
+        status: inv.status,
+        paymentMethod: inv.payment_method,
+        ...(inv.external_payment_id ? { externalPaymentId: inv.external_payment_id } : {}),
+      })),
+    };
+  }
+
+  async getMerchantSubscription(merchantId) {
+    const id = String(merchantId || '').trim();
+    if (!id) return null;
+    const [subRes, invRes] = await Promise.all([
+      this.pool.query(
+        'SELECT * FROM merchant_subscriptions WHERE merchant_id = $1 LIMIT 1',
+        [id]
+      ),
+      this.pool.query(
+        `SELECT * FROM subscription_invoices
+         WHERE merchant_id = $1
+         ORDER BY created_at DESC
+         LIMIT 30`,
+        [id]
+      ),
+    ]);
+    return this._mapSubscriptionRow(subRes.rows[0], invRes.rows);
+  }
+
+  async findMerchantIdByGatewaySubscriptionId(gatewaySubscriptionId) {
+    const subId = String(gatewaySubscriptionId || '').trim();
+    if (!subId) return null;
+    const res = await this.pool.query(
+      'SELECT merchant_id FROM merchant_subscriptions WHERE gateway_subscription_id = $1 LIMIT 1',
+      [subId]
+    );
+    return res.rows[0]?.merchant_id || null;
+  }
+
+  async upsertMerchantSubscription(merchantId, updates = {}, invoice = null) {
+    const id = String(merchantId || '').trim();
+    if (!id) throw new Error('merchantId is required');
+    await this.getOrCreateMerchant(id);
+
+    const existing = await this.getMerchantSubscription(id);
+    const now = new Date();
+    const dayLater = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+
+    const next = {
+      planId: updates.planId ?? existing?.planId ?? 'trial',
+      status: updates.status ?? existing?.status ?? 'trial',
+      billingMode: updates.billingMode ?? existing?.billingMode ?? 'autopay',
+      preferredMethod: updates.preferredMethod ?? existing?.preferredMethod ?? 'any',
+      autopayAppId: updates.autopayAppId ?? existing?.autopayAppId ?? 'paytm',
+      gateway: updates.gateway ?? existing?.gateway ?? 'razorpay',
+      gatewaySubscriptionId:
+        updates.gatewaySubscriptionId !== undefined
+          ? updates.gatewaySubscriptionId
+          : existing?.gatewaySubscriptionId ?? null,
+      gatewayOrderId:
+        updates.gatewayOrderId !== undefined
+          ? updates.gatewayOrderId
+          : existing?.gatewayOrderId ?? null,
+      gatewayPaymentId:
+        updates.gatewayPaymentId !== undefined
+          ? updates.gatewayPaymentId
+          : existing?.gatewayPaymentId ?? null,
+      mandateStatus: updates.mandateStatus ?? existing?.mandateStatus ?? 'pending',
+      maxAmount:
+        updates.maxAmount !== undefined
+          ? Number(updates.maxAmount)
+          : existing?.maxAmount ?? 79,
+      trialStartedAt: updates.trialStartedAt ?? existing?.trialStartedAt ?? now.toISOString(),
+      trialEndsAt: updates.trialEndsAt ?? existing?.trialEndsAt ?? dayLater.toISOString(),
+      currentPeriodStart:
+        updates.currentPeriodStart ?? existing?.currentPeriodStart ?? now.toISOString(),
+      currentPeriodEnd:
+        updates.currentPeriodEnd ?? existing?.currentPeriodEnd ?? dayLater.toISOString(),
+      autoRenew:
+        updates.autoRenew !== undefined
+          ? Boolean(updates.autoRenew)
+          : existing?.autoRenew ?? true,
+      reminderEnabled:
+        updates.reminderEnabled !== undefined
+          ? Boolean(updates.reminderEnabled)
+          : existing?.reminderEnabled ?? true,
+      cancelledAt:
+        updates.cancelledAt !== undefined
+          ? updates.cancelledAt
+          : existing?.cancelledAt ?? null,
+    };
+
+    await this.pool.query(
+      `INSERT INTO merchant_subscriptions (
+        merchant_id, plan_id, status, billing_mode, preferred_method, autopay_app_id,
+        gateway, gateway_subscription_id, gateway_order_id, gateway_payment_id,
+        mandate_status, max_amount, trial_started_at, trial_ends_at,
+        current_period_start, current_period_end, auto_renew, reminder_enabled,
+        cancelled_at, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NOW())
+      ON CONFLICT (merchant_id) DO UPDATE SET
+        plan_id = EXCLUDED.plan_id,
+        status = EXCLUDED.status,
+        billing_mode = EXCLUDED.billing_mode,
+        preferred_method = EXCLUDED.preferred_method,
+        autopay_app_id = EXCLUDED.autopay_app_id,
+        gateway = EXCLUDED.gateway,
+        gateway_subscription_id = EXCLUDED.gateway_subscription_id,
+        gateway_order_id = EXCLUDED.gateway_order_id,
+        gateway_payment_id = EXCLUDED.gateway_payment_id,
+        mandate_status = EXCLUDED.mandate_status,
+        max_amount = EXCLUDED.max_amount,
+        trial_started_at = EXCLUDED.trial_started_at,
+        trial_ends_at = EXCLUDED.trial_ends_at,
+        current_period_start = EXCLUDED.current_period_start,
+        current_period_end = EXCLUDED.current_period_end,
+        auto_renew = EXCLUDED.auto_renew,
+        reminder_enabled = EXCLUDED.reminder_enabled,
+        cancelled_at = EXCLUDED.cancelled_at,
+        updated_at = NOW()`,
+      [
+        id,
+        next.planId,
+        next.status,
+        next.billingMode,
+        next.preferredMethod,
+        next.autopayAppId,
+        next.gateway,
+        next.gatewaySubscriptionId,
+        next.gatewayOrderId,
+        next.gatewayPaymentId,
+        next.mandateStatus,
+        next.maxAmount,
+        new Date(next.trialStartedAt),
+        new Date(next.trialEndsAt),
+        new Date(next.currentPeriodStart),
+        new Date(next.currentPeriodEnd),
+        next.autoRenew,
+        next.reminderEnabled,
+        next.cancelledAt ? new Date(next.cancelledAt) : null,
+      ]
+    );
+
+    if (invoice) {
+      const invId = invoice.id || `inv_${crypto.randomUUID()}`;
+      const extId = invoice.externalPaymentId || null;
+      await this.pool.query(
+        `INSERT INTO subscription_invoices (
+          id, merchant_id, external_payment_id, title, plan_id, amount, credit_applied, status, payment_method, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT DO NOTHING`,
+        [
+          invId,
+          id,
+          extId,
+          invoice.title || 'Subscription Payment',
+          invoice.planId || next.planId,
+          Number(invoice.amount) || 0,
+          Number(invoice.creditApplied) || 0,
+          invoice.status || 'PAID',
+          invoice.paymentMethod || 'Razorpay',
+          invoice.date ? new Date(invoice.date) : now,
+        ]
+      );
+    }
+
+    return this.getMerchantSubscription(id);
   }
 }

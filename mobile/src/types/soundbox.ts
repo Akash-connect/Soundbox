@@ -1,5 +1,63 @@
 export type ThemePreference = 'light' | 'dark' | 'system';
 
+export type SubscriptionPlanId = 'trial' | 'monthly' | 'quarterly' | 'annual';
+
+export type SubscriptionStatus = 'trial' | 'active' | 'cancelled' | 'expired';
+
+export type SubscriptionBillingMode = 'autopay' | 'manual';
+
+export type PaymentMethodPreference =
+  | 'any'
+  | 'upi'
+  | 'card'
+  | 'netbanking'
+  | 'wallet';
+
+export type MandateStatus =
+  | 'pending'
+  | 'authenticated'
+  | 'active'
+  | 'paused'
+  | 'cancelled'
+  | 'halted'
+  | 'manual';
+
+export type UpiAutopayAppId = 'paytm' | 'phonepe' | 'gpay' | 'upi';
+
+export interface SubscriptionInvoice {
+  id: string;
+  date: string;
+  title: string;
+  planId: SubscriptionPlanId;
+  amount: number;
+  creditApplied?: number;
+  status: 'TRIAL' | 'PAID' | 'REFUNDED';
+  paymentMethod: string;
+  externalPaymentId?: string;
+}
+
+export interface SubscriptionState {
+  planId: SubscriptionPlanId;
+  status: SubscriptionStatus;
+  billingMode?: SubscriptionBillingMode;
+  preferredMethod?: PaymentMethodPreference;
+  autopayAppId: UpiAutopayAppId;
+  gateway?: 'razorpay';
+  gatewaySubscriptionId?: string | null;
+  gatewayOrderId?: string | null;
+  gatewayPaymentId?: string | null;
+  mandateStatus?: MandateStatus;
+  maxAmount?: number;
+  trialStartedAt: string;
+  trialEndsAt: string;
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  autoRenew: boolean;
+  reminderEnabled: boolean;
+  cancelledAt?: string | null;
+  invoices: SubscriptionInvoice[];
+}
+
 export type VoiceLanguageCode =
   | 'en-IN'
   | 'hi-IN'
@@ -76,6 +134,7 @@ export interface ConnectedDevice {
   deviceId?: string | null;
   deviceName: string;
   role: string;
+  cashierPhone?: string | null;
   connectedAt: string;
 }
 
@@ -84,6 +143,7 @@ export interface RegisteredDevice {
   merchantId: string;
   deviceName: string;
   role: string;
+  cashierPhone?: string | null;
   revoked: boolean;
   lastSeenAt: string;
 }
@@ -120,6 +180,7 @@ export interface SoundboxSettings {
   hasCompletedOnboarding: boolean;
   themePreference: ThemePreference;
   watchedPackages: string[];
+  subscription?: SubscriptionState;
 }
 
 export type SocketConnectionState =

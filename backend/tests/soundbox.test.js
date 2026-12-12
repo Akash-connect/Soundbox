@@ -7,6 +7,7 @@ import { SoundboxStore } from '../src/store.js';
 import { SoundboxWsHub } from '../src/wsHub.js';
 import { createApp } from '../src/app.js';
 import { verifyJwt } from '../src/auth.js';
+import { RazorpayBillingClient } from '../src/razorpayService.js';
 
 const TEST_JWT_SECRET = 'test_jwt_secret_0123456789abcdef';
 
@@ -910,6 +911,350 @@ test('Admin registration with mobile & password + two-role login (Admin phone/pa
       body: JSON.stringify({ phone: '9876501234', password: 'NewShopPass@999' }),
     });
     assert.equal(newPwdLogin.status, 200);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Razorpay AutoPay mandate checkout, manual one-time order, HMAC verification, preferences, and webhooks', async () => {
+  const razorpayCalls = [];
+  const mockFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    razorpayCalls.push({ url, method: init.method || 'GET', body });
+
+    if (url.endsWith('/plans?count=50')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+    if (url.endsWith('/plans')) {
+      return new Response(
+        JSON.stringify({ id: `plan_${body.notes?.bolpaisa_plan || 'x'}` }),
+        { status: 200 }
+      );
+    }
+    if (url.endsWith('/subscriptions')) {
+      return new Response(
+        JSON.stringify({
+          id: 'sub_test_autopay_1',
+          status: 'created',
+          short_url: 'https://rzp.io/i/sub_test_autopay_1',
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.endsWith('/orders')) {
+      return new Response(
+        JSON.stringify({
+          id: 'order_test_manual_1',
+          amount: body.amount,
+          currency: 'INR',
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/subscriptions/sub_test_autopay_1/')) {
+      return new Response(JSON.stringify({ id: 'sub_test_autopay_1', status: 'ok' }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  };
+
+  const razorpayBilling = new RazorpayBillingClient({
+    keyId: 'rzp_test_key_123',
+    keySecret: 'rzp_test_secret_456',
+    fetchImpl: mockFetch,
+  });
+
+  const srv = await startTestServer({
+    allowUnauthenticatedDemo: false,
+    razorpayBilling,
+    razorpayWebhookSecret: 'wh_sub_secret_789',
+  });
+
+  try {
+    // Register Shop Owner via QR channel
+    const reg = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        businessName: 'Asha Dairy',
+        vpa: 'ashadairy@ybl',
+        language: 'en-IN',
+      }),
+    });
+    assert.equal(reg.status, 200);
+    const { merchant, token } = await reg.json();
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    };
+
+    // 1. Create ₹0 trial AutoPay mandate via Razorpay
+    const checkoutRes = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/checkout`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        planId: 'monthly',
+        billingMode: 'autopay',
+        preferredMethod: 'upi',
+        preferredUpiApp: 'phonepe',
+        startWithTrial: true,
+      }),
+    });
+    assert.equal(checkoutRes.status, 200);
+    const checkoutData = await checkoutRes.json();
+    assert.equal(checkoutData.mode, 'autopay');
+    assert.equal(checkoutData.subscriptionId, 'sub_test_autopay_1');
+    assert.equal(checkoutData.keyId, 'rzp_test_key_123');
+
+    // 2. Reject invalid HMAC signature
+    const badVerify = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/verify`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        planId: 'monthly',
+        billingMode: 'autopay',
+        preferredMethod: 'upi',
+        preferredUpiApp: 'phonepe',
+        startWithTrial: true,
+        razorpay_payment_id: 'pay_trial_1',
+        razorpay_subscription_id: 'sub_test_autopay_1',
+        razorpay_signature: 'tampered_sig',
+      }),
+    });
+    assert.equal(badVerify.status, 401);
+
+    // 3. Verify valid subscription mandate signature
+    const validSubSig = crypto
+      .createHmac('sha256', 'rzp_test_secret_456')
+      .update('pay_trial_1|sub_test_autopay_1')
+      .digest('hex');
+    const okVerify = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/verify`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        planId: 'monthly',
+        billingMode: 'autopay',
+        preferredMethod: 'upi',
+        preferredUpiApp: 'phonepe',
+        startWithTrial: true,
+        razorpay_payment_id: 'pay_trial_1',
+        razorpay_subscription_id: 'sub_test_autopay_1',
+        razorpay_signature: validSubSig,
+      }),
+    });
+    assert.equal(okVerify.status, 200);
+    const okVerifyData = await okVerify.json();
+    assert.equal(okVerifyData.subscription.status, 'trial');
+    assert.equal(okVerifyData.subscription.mandateStatus, 'authenticated');
+    assert.equal(okVerifyData.subscription.autopayAppId, 'phonepe');
+    assert.equal(okVerifyData.subscription.invoices[0].amount, 0);
+    assert.equal(okVerifyData.subscription.invoices[0].status, 'TRIAL');
+
+    // 4. Pause & resume AutoPay preference
+    const pauseRes = await fetch(`${srv.baseUrl}/api/subscriptions/preferences`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        action: 'pause',
+      }),
+    });
+    assert.equal(pauseRes.status, 200);
+    const pauseData = await pauseRes.json();
+    assert.equal(pauseData.subscription.mandateStatus, 'paused');
+    assert.equal(pauseData.subscription.autoRenew, false);
+
+    // 5. Switch to Manual One-Time Payment with any payment method (Card) & prorated amount
+    const manualCheckout = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/checkout`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        planId: 'annual',
+        billingMode: 'manual',
+        preferredMethod: 'any',
+        preferredUpiApp: 'upi',
+        amountOverride: 550,
+        creditApplied: 49,
+      }),
+    });
+    assert.equal(manualCheckout.status, 200);
+    const manualData = await manualCheckout.json();
+    assert.equal(manualData.mode, 'manual');
+    assert.equal(manualData.orderId, 'order_test_manual_1');
+    assert.equal(manualData.amountPaise, 55000);
+
+    const validOrderSig = crypto
+      .createHmac('sha256', 'rzp_test_secret_456')
+      .update('order_test_manual_1|pay_annual_manual_1')
+      .digest('hex');
+    const manualVerify = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/verify`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        planId: 'annual',
+        billingMode: 'manual',
+        preferredMethod: 'card',
+        preferredUpiApp: 'upi',
+        amountRupees: 550,
+        creditApplied: 49,
+        razorpay_payment_id: 'pay_annual_manual_1',
+        razorpay_order_id: 'order_test_manual_1',
+        razorpay_signature: validOrderSig,
+      }),
+    });
+    assert.equal(manualVerify.status, 200);
+    const manualVerifyData = await manualVerify.json();
+    assert.equal(manualVerifyData.subscription.planId, 'annual');
+    assert.equal(manualVerifyData.subscription.billingMode, 'manual');
+    assert.equal(manualVerifyData.subscription.autoRenew, false);
+    assert.equal(manualVerifyData.subscription.invoices[0].amount, 550);
+    assert.equal(manualVerifyData.subscription.invoices[0].creditApplied, 49);
+
+    // 6. Razorpay subscription.charged webhook updates subscription without creating a shop counter transaction
+    const subWebhookPayload = {
+      event: 'subscription.charged',
+      payload: {
+        subscription: {
+          entity: {
+            id: 'sub_test_autopay_1',
+            status: 'active',
+            current_start: Math.floor(Date.now() / 1000),
+            current_end: Math.floor(Date.now() / 1000) + 30 * 86400,
+            notes: {
+              merchantId: merchant.merchantId,
+              planKey: 'monthly',
+            },
+          },
+        },
+        payment: {
+          entity: {
+            id: 'pay_renew_1',
+            amount: 7900,
+            method: 'upi',
+            vpa: 'asha@ybl',
+          },
+        },
+      },
+    };
+    const rawSubWh = JSON.stringify(subWebhookPayload);
+    const subWhSig = crypto
+      .createHmac('sha256', 'wh_sub_secret_789')
+      .update(rawSubWh)
+      .digest('hex');
+
+    const whRes = await fetch(`${srv.baseUrl}/api/webhooks/razorpay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-razorpay-signature': subWhSig,
+      },
+      body: rawSubWh,
+    });
+    assert.equal(whRes.status, 200);
+    const whData = await whRes.json();
+    assert.equal(whData.subscriptionEvent, 'subscription.charged');
+    assert.equal(whData.subscription.mandateStatus, 'active');
+
+    // Verify shop customer sales ledger was NOT polluted by subscription payments
+    const txListRes = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(merchant.merchantId)}`,
+      { headers: authHeaders }
+    );
+    assert.equal(txListRes.status, 200);
+    const txListData = await txListRes.json();
+    assert.equal(txListData.transactions.length, 0);
+    assert.ok(razorpayCalls.some((c) => c.url.includes('/subscriptions/sub_test_autopay_1/pause')));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Cashier single-flow login validates cashier mobile number and shop pairing code', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Shree Tea Stall',
+        phone: '9811122233',
+        password: 'TeaPassword@1',
+        language: 'hi-IN',
+        vpa: 'shreetea@ybl',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const { merchant, token: adminToken } = await regRes.json();
+    assert.equal(merchant.ownerPhone, '+919811122233');
+    assert.equal(merchant.pairingCode.length, 6);
+
+    // Reject mobile number without pairing code
+    const missingCode = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cashierPhone: '9988776655' }),
+    });
+    assert.equal(missingCode.status, 400);
+
+    // Reject invalid cashier mobile number
+    const badMobile = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cashierPhone: '12345',
+        pairingCode: merchant.pairingCode,
+      }),
+    });
+    assert.equal(badMobile.status, 400);
+
+    // Reject unknown pairing code even with valid cashier mobile number
+    const wrongCode = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cashierPhone: '9988776655',
+        pairingCode: 'zz9999',
+      }),
+    });
+    assert.equal(wrongCode.status, 404);
+
+    // Succeed when Cashier enters their own number (different from Admin) and valid shop pairing code
+    const okPair = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cashierPhone: '9988776655',
+        pairingCode: merchant.pairingCode.toUpperCase(),
+        deviceName: 'Counter Cashier 2',
+      }),
+    });
+    assert.equal(okPair.status, 200);
+    const pairData = await okPair.json();
+    assert.equal(pairData.device.role, 'cashier');
+    assert.equal(pairData.device.cashierPhone, '+919988776655');
+    assert.equal(pairData.merchant.merchantId, merchant.merchantId);
+    assert.ok(pairData.token);
+
+    // Admin device listing also reflects the Cashier's mobile number
+    const devRes = await fetch(
+      `${srv.baseUrl}/api/devices`,
+      {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }
+    );
+    assert.equal(devRes.status, 200);
+    const devData = await devRes.json();
+    const cashierDev = devData.devices.find(
+      (d) => d.deviceId === pairData.device.deviceId
+    );
+    assert.ok(cashierDev);
+    assert.equal(cashierDev.cashierPhone, '+919988776655');
   } finally {
     await srv.close();
   }
