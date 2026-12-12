@@ -392,110 +392,30 @@ export function reconcileSubscriptionState(
   };
   let changed = false;
 
-  // Trial expiry progression
+  // Trial expiry progression: never fabricate paid activation without real payment confirmation
   if (next.status === 'trial') {
     const trialEndMs = parseMs(next.trialEndsAt || next.currentPeriodEnd, nowMs + DAY_MS);
     if (nowMs >= trialEndMs) {
       changed = true;
-      if (next.autoRenew) {
-        const monthlyPlan = SUBSCRIPTION_PLANS.monthly;
-        let cycleStartMs = trialEndMs;
-        let cycleEndMs = cycleStartMs + monthlyPlan.durationDays * DAY_MS;
-        let guard = 0;
-        const addedInvoices: SubscriptionInvoice[] = [];
-
-        while (nowMs >= cycleEndMs && guard < 24) {
-          addedInvoices.push({
-            id: `inv_auto_${cycleStartMs}`,
-            date: new Date(cycleStartMs).toISOString(),
-            title: `${monthlyPlan.name} Renewal`,
-            planId: 'monthly',
-            amount: monthlyPlan.price,
-            status: 'PAID',
-            paymentMethod: appMeta.shortLabel,
-          });
-          cycleStartMs = cycleEndMs;
-          cycleEndMs = cycleStartMs + monthlyPlan.durationDays * DAY_MS;
-          guard += 1;
-        }
-
-        addedInvoices.push({
-          id: `inv_auto_${cycleStartMs}`,
-          date: new Date(cycleStartMs).toISOString(),
-          title: `${monthlyPlan.name} Activated`,
-          planId: 'monthly',
-          amount: monthlyPlan.price,
-          status: 'PAID',
-          paymentMethod: appMeta.shortLabel,
-        });
-
-        next = {
-          ...next,
-          planId: 'monthly',
-          status: 'active',
-          currentPeriodStart: new Date(cycleStartMs).toISOString(),
-          currentPeriodEnd: new Date(cycleEndMs).toISOString(),
-          invoices: [...addedInvoices.reverse(), ...next.invoices].slice(0, 20),
-        };
-      } else {
-        next = {
-          ...next,
-          status: 'expired',
-          currentPeriodEnd: new Date(trialEndMs).toISOString(),
-        };
-      }
+      next = {
+        ...next,
+        status: 'expired',
+        currentPeriodEnd: new Date(trialEndMs).toISOString(),
+      };
     }
   }
 
-  // Active paid cycle progression
+  // Active paid cycle progression: require server-verified renewal to extend beyond periodEnd
   if (next.status === 'active') {
     const plan = SUBSCRIPTION_PLANS[next.planId] || SUBSCRIPTION_PLANS.monthly;
-    let periodEndMs = parseMs(next.currentPeriodEnd, nowMs + plan.durationDays * DAY_MS);
+    const periodEndMs = parseMs(next.currentPeriodEnd, nowMs + plan.durationDays * DAY_MS);
     if (nowMs >= periodEndMs) {
       changed = true;
-      if (next.autoRenew) {
-        let cycleStartMs = periodEndMs;
-        let cycleEndMs = cycleStartMs + plan.durationDays * DAY_MS;
-        let guard = 0;
-        const addedInvoices: SubscriptionInvoice[] = [];
-
-        while (nowMs >= cycleEndMs && guard < 24) {
-          addedInvoices.push({
-            id: `inv_ren_${cycleStartMs}`,
-            date: new Date(cycleStartMs).toISOString(),
-            title: `${plan.name} Renewal`,
-            planId: plan.id,
-            amount: plan.price,
-            status: 'PAID',
-            paymentMethod: appMeta.shortLabel,
-          });
-          cycleStartMs = cycleEndMs;
-          cycleEndMs = cycleStartMs + plan.durationDays * DAY_MS;
-          guard += 1;
-        }
-
-        addedInvoices.push({
-          id: `inv_ren_${cycleStartMs}`,
-          date: new Date(cycleStartMs).toISOString(),
-          title: `${plan.name} Renewal`,
-          planId: plan.id,
-          amount: plan.price,
-          status: 'PAID',
-          paymentMethod: appMeta.shortLabel,
-        });
-
-        next = {
-          ...next,
-          currentPeriodStart: new Date(cycleStartMs).toISOString(),
-          currentPeriodEnd: new Date(cycleEndMs).toISOString(),
-          invoices: [...addedInvoices.reverse(), ...next.invoices].slice(0, 20),
-        };
-      } else {
-        next = {
-          ...next,
-          status: 'expired',
-        };
-      }
+      next = {
+        ...next,
+        status: 'expired',
+        currentPeriodEnd: new Date(periodEndMs).toISOString(),
+      };
     }
   }
 
@@ -513,6 +433,14 @@ export function reconcileSubscriptionState(
   }
 
   return changed ? next : rawSub;
+}
+
+export function isSubscriptionPaymentRequired(
+  rawSub?: SubscriptionState | null,
+  now: Date = new Date()
+): boolean {
+  if (!rawSub) return false;
+  return reconcileSubscriptionState(rawSub, now).status === 'expired';
 }
 
 export function calculateUpgradePreview(

@@ -1259,3 +1259,47 @@ test('Cashier single-flow login validates cashier mobile number and shop pairing
     await srv.close();
   }
 });
+
+test('1-day trial created on register expires cleanly on /api/subscriptions/current until paid', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Kaveri Bakery',
+        phone: '9822001122',
+        password: 'BakeryPassword@1',
+        language: 'en-IN',
+        vpa: 'kaveri@okicici',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const { merchant, token } = await regRes.json();
+
+    const activeTrialRes = await fetch(
+      `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(activeTrialRes.status, 200);
+    const activeTrialData = await activeTrialRes.json();
+    assert.equal(activeTrialData.subscription.status, 'trial');
+
+    // Backdate trial expiry past 24h in store and confirm GET reconciles to 'expired'
+    const pastIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    await srv.store.upsertMerchantSubscription(merchant.merchantId, {
+      trialEndsAt: pastIso,
+      currentPeriodEnd: pastIso,
+    });
+
+    const expiredRes = await fetch(
+      `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(expiredRes.status, 200);
+    const expiredData = await expiredRes.json();
+    assert.equal(expiredData.subscription.status, 'expired');
+  } finally {
+    await srv.close();
+  }
+});

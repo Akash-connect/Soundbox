@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
   Modal,
   NativeModules,
@@ -23,9 +24,14 @@ import {
 import { useSoundbox } from '@/src/context/SoundboxContext';
 import { soundboxAudio } from '@/src/services/soundboxAudio';
 import {
+  RazorpayCancelledError,
+  RazorpayUnavailableError,
+} from '@/src/services/razorpayCheckout';
+import {
   UpiAutopayAppId,
   VoiceLanguageCode,
 } from '@/src/types/soundbox';
+import { SUBSCRIPTION_PLANS } from '@/src/utils/subscription';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
 
 const FEATURE_HIGHLIGHTS: Array<{
@@ -227,17 +233,50 @@ const PREONBOARDING_FAQS = [
 ];
 
 export interface PreOnboardingScreenProps {
+  mode?: 'trial' | 'paywall';
   onContinue?: () => void;
+  onRequireSignIn?: () => void;
 }
 
-export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {}) {
-  const insets = useSafeAreaInsets();
-  const { settings, isSpeaking, updateSettings, startTrialSubscription } = useSoundbox();
+const PAYWALL_PLAN_ORDER: Array<'monthly' | 'quarterly' | 'annual'> = [
+  'monthly',
+  'quarterly',
+  'annual',
+];
 
+export function PreOnboardingScreen({
+  mode = 'trial',
+  onContinue,
+  onRequireSignIn,
+}: PreOnboardingScreenProps = {}) {
+  const insets = useSafeAreaInsets();
+  const {
+    isSignedIn,
+    merchant,
+    settings,
+    isSpeaking,
+    subscriptionSnapshot,
+    updateSettings,
+    startTrialSubscription,
+    checkoutWithRazorpay,
+    refreshFromServer,
+    signOut,
+    showToast,
+  } = useSoundbox();
+
+  const isPaywall = mode === 'paywall';
   const [selectedLang, setSelectedLang] = useState<VoiceLanguageCode>(
     settings.language || 'en-IN'
   );
-  const [selectedPayAppId, setSelectedPayAppId] = useState<UpiAutopayAppId>('paytm');
+  const [selectedPayAppId, setSelectedPayAppId] = useState<UpiAutopayAppId>(
+    subscriptionSnapshot.autopayApp.id || 'paytm'
+  );
+  const [paywallPlanId, setPaywallPlanId] = useState<'monthly' | 'quarterly' | 'annual'>(
+    'monthly'
+  );
+  const [submittingPaywall, setSubmittingPaywall] = useState(false);
+  const [checkingPayment, setCheckingPayment] = useState(false);
+  const [paywallError, setPaywallError] = useState<string | null>(null);
   const [systemAppIcons, setSystemAppIcons] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -309,6 +348,8 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
     );
   };
 
+  const activePaywallPlan = SUBSCRIPTION_PLANS[paywallPlanId] || SUBSCRIPTION_PLANS.monthly;
+
   const handleStartTrial = async () => {
     soundboxAudio.stopAll();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => { });
@@ -318,6 +359,74 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
       hasSeenPreOnboarding: true,
     });
     onContinue?.();
+  };
+
+  const handlePayAndResume = async () => {
+    if (submittingPaywall || checkingPayment) return;
+    soundboxAudio.stopAll();
+    setPaywallError(null);
+
+    if (!isSignedIn) {
+      onRequireSignIn?.();
+      return;
+    }
+
+    if (settings.deviceRole === 'cashier') {
+      await handleCheckPaymentStatus();
+      return;
+    }
+
+    setSubmittingPaywall(true);
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => { });
+    try {
+      const res = await checkoutWithRazorpay({
+        planId: paywallPlanId,
+        billingMode: 'autopay',
+        preferredMethod: 'any',
+        autopayAppId: selectedPayAppId,
+        startWithTrial: false,
+        applyProration: false,
+      });
+      await updateSettings({
+        language: selectedLang,
+        hasSeenPreOnboarding: true,
+        hasCompletedOnboarding: true,
+      });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
+      showToast(
+        `${activePaywallPlan.name} activated (₹${res.amountPaid})! App resumed.`,
+        'success'
+      );
+      onContinue?.();
+    } catch (err: any) {
+      if (err instanceof RazorpayCancelledError) {
+        setPaywallError('Payment cancelled. Complete subscription payment to resume app access.');
+        showToast('Payment cancelled — subscription still expired', 'info');
+      } else if (err instanceof RazorpayUnavailableError) {
+        setPaywallError(err.message);
+        showToast('Build Android APK to open Razorpay Checkout', 'error');
+      } else {
+        const msg = err?.message || 'Payment could not be completed. Please try again.';
+        setPaywallError(msg);
+        showToast(msg, 'error');
+      }
+    } finally {
+      setSubmittingPaywall(false);
+    }
+  };
+
+  const handleCheckPaymentStatus = async () => {
+    if (checkingPayment || submittingPaywall) return;
+    setCheckingPayment(true);
+    setPaywallError(null);
+    try {
+      await refreshFromServer();
+      showToast('Checked latest subscription status from server', 'info');
+    } catch (err: any) {
+      setPaywallError(err?.message || 'Could not reach server to verify payment.');
+    } finally {
+      setCheckingPayment(false);
+    }
   };
 
   return (
@@ -371,24 +480,100 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
         bounces={false}
       >
         {/* Hero Kicker */}
-        <Text style={styles.kickerText}>POCKET SOUNDBOX</Text>
+        <Text style={styles.kickerText}>
+          {isPaywall ? 'TRIAL ENDED • PAYMENT REQUIRED' : 'POCKET SOUNDBOX'}
+        </Text>
 
-        {/* Pricing Focal Block (₹79 crossed out -> ₹0 centered) */}
-        <View style={styles.heroPricingWrap}>
-          <Text style={styles.heroTrialHeadline}>
-            Start your FREE trial for{' '}
-            <Text style={styles.heroStrikePrice}>₹79</Text>
-          </Text>
-
-          <Text style={[styles.heroZeroText, tabularNumsStyle]}>₹0</Text>
-
-          <View style={styles.heroTrustPill}>
-            <View style={styles.heroTrustDot} />
-            <Text style={styles.heroSubCapsule}>
-              Free today • Cancel anytime
+        {/* Pricing Focal Block */}
+        {isPaywall ? (
+          <View style={styles.heroPricingWrap}>
+            <Text style={styles.heroTrialHeadline}>
+              Your 1-day free trial has ended
             </Text>
+
+            <View style={styles.paywallPriceRow}>
+              <Text style={[styles.heroZeroText, tabularNumsStyle]}>
+                ₹{activePaywallPlan.price}
+              </Text>
+              <Text style={styles.paywallPeriodText}>
+                {paywallPlanId === 'monthly'
+                  ? '/ month'
+                  : paywallPlanId === 'quarterly'
+                    ? '/ 3 months'
+                    : '/ year'}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.heroTrustPill,
+                { backgroundColor: LightColors.warningLight },
+              ]}
+            >
+              <View
+                style={[styles.heroTrustDot, { backgroundColor: LightColors.warning }]}
+              />
+              <Text style={[styles.heroSubCapsule, { color: LightColors.warning }]}>
+                Subscribe &amp; pay to resume your app
+              </Text>
+            </View>
+
+            <View style={styles.paywallPlanRow}>
+              {PAYWALL_PLAN_ORDER.map((id) => {
+                const planMeta = SUBSCRIPTION_PLANS[id];
+                const active = paywallPlanId === id;
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() => {
+                      setPaywallPlanId(id);
+                      setPaywallError(null);
+                      void Haptics.selectionAsync().catch(() => { });
+                    }}
+                    style={[
+                      styles.paywallPlanPill,
+                      active && styles.paywallPlanPillActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.paywallPlanName,
+                        active && { color: LightColors.primary },
+                      ]}
+                    >
+                      {planMeta.shortName}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.paywallPlanPrice,
+                        tabularNumsStyle,
+                        active && { color: LightColors.primary },
+                      ]}
+                    >
+                      ₹{planMeta.price}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
-        </View>
+        ) : (
+          <View style={styles.heroPricingWrap}>
+            <Text style={styles.heroTrialHeadline}>
+              Start your FREE trial for{' '}
+              <Text style={styles.heroStrikePrice}>₹79</Text>
+            </Text>
+
+            <Text style={[styles.heroZeroText, tabularNumsStyle]}>₹0</Text>
+
+            <View style={styles.heroTrustPill}>
+              <View style={styles.heroTrustDot} />
+              <Text style={styles.heroSubCapsule}>
+                Free today • Cancel anytime
+              </Text>
+            </View>
+          </View>
+        )}
 
         {/* Interactive Language & Live Soundbox Sample Card (No Sample Video UI) */}
         <View style={[styles.sampleCard, cardShadowStyle]}>
@@ -461,7 +646,9 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
         </View>
 
         <Text style={styles.autopayCaption}>
-          Autopays ₹79 every month, cancel anytime
+          {isPaywall
+            ? `Unlocks voice alerts & live sync immediately after ₹${activePaywallPlan.price} payment`
+            : 'Autopays ₹79 every month, cancel anytime'}
         </Text>
 
         {/* 4-Column Feature Row */}
@@ -513,7 +700,11 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
         <View style={styles.payViaRow}>
           <View>
             <Text style={styles.payViaLabel}>AutoPay via</Text>
-            <Text style={styles.payViaSub}>₹0 today • ₹79/month after trial</Text>
+            <Text style={styles.payViaSub}>
+              {isPaywall
+                ? `${activePaywallPlan.billingLabel} • Instant unlock`
+                : '₹0 today • ₹79/month after trial'}
+            </Text>
           </View>
 
           <Pressable
@@ -540,16 +731,71 @@ export function PreOnboardingScreen({ onContinue }: PreOnboardingScreenProps = {
           </Pressable>
         </View>
 
+        {isPaywall && paywallError ? (
+          <View style={styles.paywallErrorBanner}>
+            <MaterialCommunityIcons
+              name="alert-circle-outline"
+              size={16}
+              color={LightColors.danger}
+            />
+            <Text style={styles.paywallErrorText}>{paywallError}</Text>
+          </View>
+        ) : null}
+
+        {isPaywall && isSignedIn && settings.deviceRole === 'cashier' ? (
+          <Text style={styles.cashierPayNote}>
+            Only Shop Admin ({merchant.businessName || 'your store'}) can complete payment. Tap below after Admin pays.
+          </Text>
+        ) : null}
+
         <Pressable
-          onPress={() => void handleStartTrial()}
+          onPress={() => void (isPaywall ? handlePayAndResume() : handleStartTrial())}
+          disabled={submittingPaywall || checkingPayment}
           style={({ pressed }) => [
             styles.primaryCtaBtn,
+            (submittingPaywall || checkingPayment) && { opacity: 0.72 },
             pressed && { opacity: 0.9, transform: [{ scale: 0.992 }] },
           ]}
         >
-          <Text style={styles.primaryCtaText}>START 1-DAY FREE TRIAL</Text>
-          <MaterialCommunityIcons name="arrow-right" size={19} color="#FFFFFF" />
+          {submittingPaywall || checkingPayment ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <>
+              <Text style={styles.primaryCtaText}>
+                {!isPaywall
+                  ? 'START 1-DAY FREE TRIAL'
+                  : !isSignedIn
+                    ? `SIGN IN & PAY ₹${activePaywallPlan.price}`
+                    : settings.deviceRole === 'cashier'
+                      ? 'CHECK PAYMENT STATUS'
+                      : `PAY ₹${activePaywallPlan.price} & RESUME APP`}
+              </Text>
+              <MaterialCommunityIcons name="arrow-right" size={19} color="#FFFFFF" />
+            </>
+          )}
         </Pressable>
+
+        {isPaywall && isSignedIn ? (
+          <View style={styles.paywallSecondaryRow}>
+            {settings.deviceRole === 'cashier' ? (
+              <Pressable onPress={() => void signOut()} hitSlop={8}>
+                <Text style={styles.paywallSecondaryText}>
+                  Sign in as Shop Admin
+                </Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => void handleCheckPaymentStatus()}
+                disabled={checkingPayment || submittingPaywall}
+                hitSlop={8}
+              >
+                <Text style={styles.paywallSecondaryText}>
+                  Already paid? Refresh Status
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        ) : null}
       </View>
 
       {/* Language Picker Bottom Sheet */}
@@ -1140,6 +1386,82 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.extraBold,
     color: '#FFFFFF',
     letterSpacing: 0.5,
+  },
+  paywallPriceRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  paywallPeriodText: {
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+    color: LightColors.textSecondary,
+  },
+  paywallPlanRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 14,
+    width: '100%',
+  },
+  paywallPlanPill: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: LightColors.border,
+    backgroundColor: LightColors.surface,
+  },
+  paywallPlanPillActive: {
+    borderColor: LightColors.primary,
+    backgroundColor: LightColors.primaryLight,
+  },
+  paywallPlanName: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.textSecondary,
+  },
+  paywallPlanPrice: {
+    fontSize: 15,
+    fontFamily: FontFamily.extraBold,
+    color: LightColors.text,
+    marginTop: 2,
+  },
+  paywallErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: LightColors.dangerLight,
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  paywallErrorText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+    color: LightColors.danger,
+  },
+  cashierPayNote: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.semiBold,
+    color: LightColors.warning,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  paywallSecondaryRow: {
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  paywallSecondaryText: {
+    fontSize: 12.5,
+    fontFamily: FontFamily.bold,
+    color: LightColors.primary,
   },
   sheetBackdrop: {
     flex: 1,

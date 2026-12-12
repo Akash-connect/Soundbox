@@ -230,6 +230,22 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         merchantCode,
       });
 
+      const existingSub = await store.getMerchantSubscription(merchant.merchantId);
+      if (!existingSub) {
+        const nowMs = Date.now();
+        const trialEndIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+        const trialStartIso = new Date(nowMs).toISOString();
+        await store.upsertMerchantSubscription(merchant.merchantId, {
+          planId: 'trial',
+          status: 'trial',
+          trialStartedAt: trialStartIso,
+          trialEndsAt: trialEndIso,
+          currentPeriodStart: trialStartIso,
+          currentPeriodEnd: trialEndIso,
+          autoRenew: true,
+        });
+      }
+
       const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
         deviceId: assignedDeviceId,
@@ -977,7 +993,28 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     if (!requireMerchantAccess(req, res, merchantId)) return;
 
     try {
-      const subscription = await store.getMerchantSubscription(merchantId);
+      let subscription = await store.getMerchantSubscription(merchantId);
+      if (subscription) {
+        const nowMs = Date.now();
+        const endIso =
+          subscription.status === 'trial'
+            ? subscription.trialEndsAt || subscription.currentPeriodEnd
+            : subscription.currentPeriodEnd;
+        const endMs = endIso ? new Date(endIso).getTime() : NaN;
+        const shouldExpire =
+          (subscription.status === 'trial' ||
+            subscription.status === 'active' ||
+            subscription.status === 'cancelled') &&
+          Number.isFinite(endMs) &&
+          nowMs >= endMs;
+        if (shouldExpire) {
+          subscription = await store.upsertMerchantSubscription(merchantId, {
+            status: 'expired',
+            currentPeriodEnd: new Date(endMs).toISOString(),
+            ...(subscription.status === 'cancelled' ? { autoRenew: false } : {}),
+          });
+        }
+      }
       res.json({
         subscription,
         razorpayConfigured: razorpay.isConfigured(),

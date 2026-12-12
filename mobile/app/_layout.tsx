@@ -9,7 +9,7 @@ import {
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import 'react-native-reanimated';
 import { SoundboxProvider, useSoundbox } from '@/src/context/SoundboxContext';
 import { OnboardingOverlay } from '@/src/components/OnboardingModal';
@@ -35,15 +35,34 @@ function AppShell() {
     theme,
     isDark,
     latestArrival,
+    subscriptionSnapshot,
     dismissLatestArrival,
     replayTransactionVoice,
   } = useSoundbox();
   const insets = useSafeAreaInsets();
+  const [forceAuthForExpired, setForceAuthForExpired] = useState(false);
+
+  useEffect(() => {
+    if (isSignedIn) {
+      setForceAuthForExpired(false);
+    }
+  }, [isSignedIn]);
+
+  useEffect(() => {
+    if (!settings.hasSeenPreOnboarding) {
+      setForceAuthForExpired(false);
+    }
+  }, [settings.hasSeenPreOnboarding]);
+
+  const isTrialExpired =
+    hydrated && subscriptionSnapshot.status === 'expired';
+
   const preOnboardingOpen =
     hydrated &&
-    !isSignedIn &&
-    !settings.hasSeenPreOnboarding &&
-    !settings.hasCompletedOnboarding;
+    ((isTrialExpired && (!forceAuthForExpired || isSignedIn)) ||
+      (!isSignedIn &&
+        !settings.hasSeenPreOnboarding &&
+        !settings.hasCompletedOnboarding));
   const onboardingOpen =
     hydrated &&
     !preOnboardingOpen &&
@@ -84,7 +103,10 @@ function AppShell() {
         />
       </Stack>
       {preOnboardingOpen ? (
-        <PreOnboardingScreen />
+        <PreOnboardingScreen
+          mode={isTrialExpired ? 'paywall' : 'trial'}
+          onRequireSignIn={() => setForceAuthForExpired(true)}
+        />
       ) : (
         <OnboardingOverlay />
       )}

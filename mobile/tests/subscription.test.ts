@@ -9,6 +9,7 @@ import {
   changeSubscriptionAutopayAppState,
   formatRemainingDuration,
   getSubscriptionTimelineSnapshot,
+  isSubscriptionPaymentRequired,
   reconcileSubscriptionState,
   resumeSubscriptionAutopayState,
   setSubscriptionPreferencesState,
@@ -57,26 +58,40 @@ test('generates Blinkist-style timeline milestones and upgrade window during act
   assert.match(lateSnap.countdownHeadline, /3h/);
 });
 
-test('auto-converts trial to Monthly Pro after 24h when AutoPay is enabled, or expires if cancelled', () => {
+test('expires 1-day trial after 24h without verified payment until subscription is paid', () => {
   const start = new Date('2026-12-12T05:00:00.000Z');
   const sub = buildDefaultSubscription(start, 'gpay');
 
-  const afterTrial = new Date(start.getTime() + DAY_MS + 2 * HOUR_MS);
-  const converted = reconcileSubscriptionState(sub, afterTrial);
-  assert.equal(converted.status, 'active');
-  assert.equal(converted.planId, 'monthly');
-  assert.equal(converted.invoices[0].amount, 79);
-  assert.equal(converted.invoices[0].status, 'PAID');
+  const midTrial = new Date(start.getTime() + 12 * HOUR_MS);
+  assert.equal(isSubscriptionPaymentRequired(sub, midTrial), false);
 
-  const cancelledDuringTrial = cancelSubscriptionAutopayState(sub, new Date(start.getTime() + 4 * HOUR_MS));
+  const afterTrial = new Date(start.getTime() + DAY_MS + 2 * HOUR_MS);
+  const expiredAfterTrial = reconcileSubscriptionState(sub, afterTrial);
+  assert.equal(expiredAfterTrial.status, 'expired');
+  assert.equal(expiredAfterTrial.invoices.length, 1);
+  assert.equal(isSubscriptionPaymentRequired(sub, afterTrial), true);
+
+  const cancelledDuringTrial = cancelSubscriptionAutopayState(
+    sub,
+    new Date(start.getTime() + 4 * HOUR_MS)
+  );
   assert.equal(cancelledDuringTrial.status, 'cancelled');
   assert.equal(cancelledDuringTrial.autoRenew, false);
 
-  const expiredAfterTrial = reconcileSubscriptionState(cancelledDuringTrial, afterTrial);
-  assert.equal(expiredAfterTrial.status, 'expired');
-  const expiredSnap = getSubscriptionTimelineSnapshot(expiredAfterTrial, afterTrial);
+  const expiredCancelled = reconcileSubscriptionState(cancelledDuringTrial, afterTrial);
+  assert.equal(expiredCancelled.status, 'expired');
+  const expiredSnap = getSubscriptionTimelineSnapshot(expiredCancelled, afterTrial);
   assert.equal(expiredSnap.statusTone, 'danger');
   assert.equal(expiredSnap.upgradeWindow.urgency, 'urgent');
+
+  const { subscription: paidSub } = upgradeSubscriptionPlanState(
+    expiredAfterTrial,
+    'monthly',
+    afterTrial
+  );
+  assert.equal(paidSub.status, 'active');
+  assert.equal(paidSub.planId, 'monthly');
+  assert.equal(isSubscriptionPaymentRequired(paidSub, afterTrial), false);
 });
 
 test('calculates prorated unused credit when upgrading mid-cycle from Monthly to Annual', () => {

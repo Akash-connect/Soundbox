@@ -45,6 +45,7 @@ import {
   upgradeSubscriptionPlanState,
 } from '../utils/subscription';
 import {
+  RazorpayUnavailableError,
   buildRazorpayCheckoutOptions,
   isRazorpaySdkAvailable,
   openRazorpayCheckout,
@@ -802,7 +803,10 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      if (announce) {
+      const isSubscriptionExpired =
+        reconcileSubscriptionState(settingsRef.current.subscription, new Date()).status === 'expired';
+
+      if (announce && !isSubscriptionExpired) {
         setLatestArrival(normalizedTx);
         if (arrivalTimerRef.current) clearTimeout(arrivalTimerRef.current);
         arrivalTimerRef.current = setTimeout(() => setLatestArrival(null), 7000);
@@ -963,13 +967,77 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       startWithTrial?: boolean;
       applyProration?: boolean;
     }) => {
-      const activeMerchant = merchantRef.current;
-      if (
+      if (settingsRef.current.deviceRole !== 'owner') {
+        throw new Error('Only the Shop Admin account can authorize Razorpay payments.');
+      }
+
+      let activeMerchant = merchantRef.current;
+      let activeToken = authRef.current.token;
+
+      const needsCloudResolution =
         !activeMerchant.merchantId ||
+        activeMerchant.merchantId === 'demo-merchant' ||
         activeMerchant.merchantId.startsWith('local_') ||
-        !activeMerchant.vpa.includes('@')
-      ) {
-        throw new Error('Sign in with your Shop Admin account before activating Razorpay.');
+        !activeToken;
+
+      if (needsCloudResolution) {
+        if (activeMerchant.vpa && activeMerchant.vpa.includes('@')) {
+          try {
+            const resolved = await resolveQrChannelOnServer(
+              settingsRef.current.backendUrl,
+              {
+                vpa: activeMerchant.vpa,
+                businessName: activeMerchant.businessName,
+                merchantCode: activeMerchant.merchantCode,
+                language: activeMerchant.language,
+                rawQrUri: activeMerchant.rawQrUri,
+                linkedAccountLast4: activeMerchant.linkedAccountLast4,
+                qrAllowedPackages: activeMerchant.qrAllowedPackages,
+                deviceName: settingsRef.current.deviceName,
+                deviceId: authRef.current.deviceId || undefined,
+              },
+              activeToken
+            );
+            activeToken = resolved.token;
+            activeMerchant = {
+              ...resolved.merchant,
+              ...(activeMerchant.rawQrUri ? { rawQrUri: activeMerchant.rawQrUri } : {}),
+              ...(activeMerchant.linkedAccountLast4 !== undefined
+                ? { linkedAccountLast4: activeMerchant.linkedAccountLast4 }
+                : {}),
+              ...(activeMerchant.qrAllowedPackages !== undefined
+                ? { qrAllowedPackages: activeMerchant.qrAllowedPackages }
+                : {}),
+            };
+            await persistAuth({
+              token: resolved.token,
+              deviceId: resolved.device.deviceId,
+            });
+            merchantRef.current = activeMerchant;
+            setMerchant(activeMerchant);
+            setSyncError(null);
+            await AsyncStorage.setItem(
+              STORAGE_MERCHANT_KEY,
+              JSON.stringify(activeMerchant)
+            ).catch(() => { });
+          } catch (resolveErr: any) {
+            if (resolveErr instanceof QrPinRequiredError) {
+              throw new Error(
+                'Owner PIN required for this shop QR before activating Razorpay.'
+              );
+            }
+            throw new Error(
+              resolveErr?.message ||
+                'Unable to reach server to verify your Shop Admin session. Check internet and try again.'
+            );
+          }
+        } else {
+          throw new Error('Sign in with your Shop Admin account before activating Razorpay.');
+        }
+      }
+
+      if (!isRazorpaySdkAvailable()) {
+        throw new RazorpayUnavailableError();
       }
 
       const now = new Date();
@@ -1001,7 +1069,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           amountOverride: amountRupees,
           creditApplied,
         },
-        authRef.current.token
+        activeToken
       );
 
       const planMeta = SUBSCRIPTION_PLANS[input.planId];
@@ -1035,7 +1103,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           razorpay_order_id: paymentRes.razorpay_order_id,
           razorpay_signature: paymentRes.razorpay_signature,
         },
-        authRef.current.token
+        activeToken
       );
 
       const reconciled = reconcileSubscriptionState(verified.subscription, new Date());
@@ -1047,7 +1115,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         amountPaid: amountRupees,
       };
     },
-    [updateSettings]
+    [persistAuth, updateSettings]
   );
 
   const upgradeSubscriptionPlan = useCallback(
@@ -1283,26 +1351,37 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setConnectedDevices(data.connectedDevices);
       setRegisteredDevices(data.registeredDevices);
 
-      if (currentSettings.deviceRole === 'owner') {
-        void fetchCurrentSubscriptionFromServer(
-          currentSettings.backendUrl,
-          currentMerchant.merchantId,
-          token
-        )
-          .then((subRes) => {
-            setRazorpayConfiguredOnServer(Boolean(subRes.razorpayConfigured));
-            const serverSub = subRes.subscription;
-            if (
-              serverSub &&
-              (serverSub.gatewayPaymentId ||
-                serverSub.gatewaySubscriptionId ||
-                !settingsRef.current.subscription)
-            ) {
-              const reconciled = reconcileSubscriptionState(serverSub, new Date());
-              void updateSettings({ subscription: reconciled });
+      if (currentSettings.deviceRole === 'owner' || currentSettings.deviceRole === 'cashier') {
+        try {
+          const subRes = await fetchCurrentSubscriptionFromServer(
+            currentSettings.backendUrl,
+            currentMerchant.merchantId,
+            token
+          );
+          setRazorpayConfiguredOnServer(Boolean(subRes.razorpayConfigured));
+          const serverSub = subRes.subscription;
+          if (serverSub) {
+            const reconciledServer = reconcileSubscriptionState(serverSub, new Date());
+            const localSub = settingsRef.current.subscription;
+            const localReconciled = localSub
+              ? reconcileSubscriptionState(localSub, new Date())
+              : undefined;
+            const hasPaidOrMandateOnServer =
+              reconciledServer.status === 'active' ||
+              Boolean(reconciledServer.gatewayPaymentId) ||
+              Boolean(reconciledServer.gatewaySubscriptionId);
+            const canAdoptServer =
+              !localReconciled ||
+              hasPaidOrMandateOnServer ||
+              reconciledServer.status === 'expired';
+            if (canAdoptServer) {
+              setSubscriptionClockMs(Date.now());
+              await updateSettings({ subscription: reconciledServer });
             }
-          })
-          .catch(() => { });
+          }
+        } catch {
+          // Ignore transient subscription fetch error offline
+        }
       }
       if (Array.isArray(data.transactions) && data.transactions.length > 0) {
         const normalizedServerTxs = data.transactions.map((item) => ({
@@ -1840,9 +1919,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         ? merchant.qrAllowedPackages
         : inferQrProviderFromVpa(merchant.vpa).packages;
 
+    const effectiveSoundboxActive =
+      settings.isSoundboxActive && subscriptionSnapshot.status !== 'expired';
+
     void (async () => {
       await Promise.all([
-        syncSoundboxActiveToNative(settings.isSoundboxActive),
+        syncSoundboxActiveToNative(effectiveSoundboxActive),
         syncAutoMaxVolumeToNative(settings.autoMaxVolume),
         syncUniversalListenToNative(settings.universalListenAllApps),
         syncWatchedPackagesToNative(effectivePackages),
@@ -1875,7 +1957,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       if (serviceSetupCancelled || !isNativeAndroidListenerAvailable()) return;
 
       if (
-        settings.isSoundboxActive &&
+        effectiveSoundboxActive &&
         settings.foregroundServiceEnabled &&
         merchant.merchantId &&
         merchant.merchantId !== 'demo-merchant' &&
@@ -1968,6 +2050,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     settings.onlyAddedQrAlerts,
     settings.foregroundServiceEnabled,
     settings.isSoundboxActive,
+    subscriptionSnapshot.status,
     settings.autoMaxVolume,
     settings.watchedPackages,
     settings.language,
