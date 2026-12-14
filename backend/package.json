@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "migrate": "node src/migrate.js",
+    "seed:test-admin": "node src/seedTestAdmin.js",
     "test": "node --test tests/soundbox.test.js",
     "test:pg": "node --test tests/pg.integration.test.js"
   },
