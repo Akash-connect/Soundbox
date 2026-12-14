@@ -11,6 +11,7 @@ export class SoundboxWsHub {
     this.clients = new Map();
     this.heartbeatTimer = null;
     this.authValidator = null;
+    this.onDeviceTouch = null;
     this.redisUrl = redisUrl;
     this.pub = null;
     this.sub = null;
@@ -36,8 +37,9 @@ export class SoundboxWsHub {
     });
   }
 
-  attach(server, { authValidator } = {}) {
+  attach(server, { authValidator, onDeviceTouch } = {}) {
     this.authValidator = authValidator || null;
+    this.onDeviceTouch = typeof onDeviceTouch === 'function' ? onDeviceTouch : null;
     this.wss = new WebSocketServer({ server, path: '/ws' });
 
     this.wss.on('connection', async (ws, req) => {
@@ -85,6 +87,9 @@ export class SoundboxWsHub {
       };
 
       this.clients.set(ws, clientInfo);
+      if (clientInfo.deviceId && this.onDeviceTouch) {
+        this.onDeviceTouch(clientInfo.deviceId);
+      }
       this._send(ws, {
         type: 'CONNECTED',
         clientId: clientInfo.id,
@@ -122,6 +127,9 @@ export class SoundboxWsHub {
             }
             this.broadcastPresence(clientInfo.merchantId);
           } else if (msg?.type === 'PING') {
+            if (clientInfo.deviceId && this.onDeviceTouch) {
+              this.onDeviceTouch(clientInfo.deviceId);
+            }
             this._send(ws, { type: 'PONG', serverTime: new Date().toISOString() });
           }
         } catch {

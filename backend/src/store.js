@@ -540,21 +540,81 @@ export class SoundboxStore {
     };
   }
 
-  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier', cashierPhone = null }) {
-    const id = deviceId || `dev_${crypto.randomUUID()}`;
+  async registerDevice({
+    deviceId,
+    installationId = null,
+    merchantId,
+    deviceName,
+    role = 'cashier',
+    cashierPhone = null,
+  }) {
+    const cleanName = String(deviceName || '').trim() || 'Mobile Device';
+    const cleanRole = role === 'owner' ? 'owner' : 'cashier';
+    const cleanInstallId = installationId ? String(installationId).trim() || null : null;
+    const cleanCashierPhone = cashierPhone ? String(cashierPhone).trim() || null : null;
+
+    let existing = null;
+    if (cleanInstallId) {
+      existing = Object.values(this.data.devices).find(
+        (d) =>
+          d.merchantId === merchantId &&
+          d.installationId === cleanInstallId &&
+          d.role === cleanRole &&
+          !d.revoked
+      );
+    }
+    if (!existing && deviceId) {
+      const candidate = this.data.devices[deviceId];
+      if (candidate && candidate.merchantId === merchantId && !candidate.revoked) {
+        existing = candidate;
+      }
+    }
+    if (!existing && cleanRole === 'cashier' && cleanCashierPhone) {
+      existing = Object.values(this.data.devices).find(
+        (d) =>
+          d.merchantId === merchantId &&
+          d.role === 'cashier' &&
+          d.cashierPhone === cleanCashierPhone &&
+          !d.revoked
+      );
+    }
+    if (!existing && cleanInstallId) {
+      existing = Object.values(this.data.devices).find(
+        (d) =>
+          d.merchantId === merchantId &&
+          d.role === cleanRole &&
+          !d.revoked &&
+          !d.installationId &&
+          [cleanName.toLowerCase(), 'counter android', 'counter iphone', 'soundbox phone', 'admin phone', 'owner phone', 'cashier phone'].includes(
+            String(d.deviceName || '').trim().toLowerCase()
+          )
+      );
+    }
+
+    const id = existing?.deviceId || deviceId || `dev_${crypto.randomUUID()}`;
     const prev = this.data.devices[id];
     const record = {
       deviceId: id,
       merchantId,
-      deviceName: deviceName || 'Phone',
-      role,
-      cashierPhone: cashierPhone || prev?.cashierPhone || null,
+      deviceName: cleanName,
+      role: cleanRole,
+      cashierPhone: cleanCashierPhone || prev?.cashierPhone || null,
+      installationId: cleanInstallId || prev?.installationId || null,
       revoked: false,
       lastSeenAt: new Date().toISOString(),
     };
     this.data.devices[id] = record;
     this._save();
     return record;
+  }
+
+  async touchDevice(deviceId) {
+    if (!deviceId) return;
+    const dev = this.data.devices[deviceId];
+    if (dev && !dev.revoked) {
+      dev.lastSeenAt = new Date().toISOString();
+      this._save();
+    }
   }
 
   async listDevices(merchantId) {

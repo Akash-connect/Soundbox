@@ -180,12 +180,52 @@ export class PostgresSoundboxStore {
         device_name TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'cashier',
         cashier_phone TEXT,
+        installation_id TEXT,
         revoked BOOLEAN NOT NULL DEFAULT FALSE,
         last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS cashier_phone TEXT;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS installation_id TEXT;
+
+      CREATE INDEX IF NOT EXISTS idx_devices_merchant_install
+        ON devices (merchant_id, installation_id)
+        WHERE installation_id IS NOT NULL;
+
+      -- Purge legacy hardcoded demo merchant if it holds zero real transactions/subscriptions
+      DELETE FROM merchants m
+      WHERE m.merchant_id = 'demo-merchant'
+        AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.merchant_id = m.merchant_id)
+        AND NOT EXISTS (SELECT 1 FROM subscription_invoices si WHERE si.merchant_id = m.merchant_id);
+
+      -- Deduplicate historical duplicate devices keeping newest row per unique device identity
+      DELETE FROM devices
+      WHERE device_id NOT IN (
+        SELECT DISTINCT ON (
+          merchant_id,
+          revoked,
+          role,
+          COALESCE(
+            NULLIF(TRIM(installation_id), ''),
+            NULLIF(LOWER(TRIM(cashier_phone)), ''),
+            LOWER(TRIM(device_name))
+          )
+        )
+          device_id
+        FROM devices
+        ORDER BY
+          merchant_id,
+          revoked,
+          role,
+          COALESCE(
+            NULLIF(TRIM(installation_id), ''),
+            NULLIF(LOWER(TRIM(cashier_phone)), ''),
+            LOWER(TRIM(device_name))
+          ),
+          last_seen_at DESC,
+          created_at DESC
+      );
 
       CREATE TABLE IF NOT EXISTS push_tokens (
         id SERIAL PRIMARY KEY,
@@ -800,29 +840,152 @@ export class PostgresSoundboxStore {
     };
   }
 
-  async registerDevice({ deviceId, merchantId, deviceName, role = 'cashier', cashierPhone = null }) {
-    const id = deviceId || `dev_${crypto.randomUUID()}`;
-    const res = await this.pool.query(
-      `INSERT INTO devices (device_id, merchant_id, device_name, role, cashier_phone, revoked, last_seen_at)
-       VALUES ($1, $2, $3, $4, $5, FALSE, NOW())
-       ON CONFLICT (device_id) DO UPDATE SET
-         device_name = EXCLUDED.device_name,
-         role = EXCLUDED.role,
-         cashier_phone = COALESCE(EXCLUDED.cashier_phone, devices.cashier_phone),
-         last_seen_at = NOW()
-       RETURNING *`,
-      [id, merchantId, deviceName || 'Phone', role, cashierPhone || null]
+  async registerDevice({
+    deviceId,
+    installationId = null,
+    merchantId,
+    deviceName,
+    role = 'cashier',
+    cashierPhone = null,
+  }) {
+    const cleanMerchantId = String(merchantId || '').trim();
+    const cleanName = String(deviceName || '').trim() || 'Mobile Device';
+    const cleanRole = role === 'owner' ? 'owner' : 'cashier';
+    const cleanInstallId = installationId ? String(installationId).trim() || null : null;
+    const cleanCashierPhone = cashierPhone ? String(cashierPhone).trim() || null : null;
+
+    return this._withMerchantWriteLock(cleanMerchantId, async () => {
+      let targetDeviceId = null;
+
+      // 1. Prefer existing unrevoked row sharing the physical installationId + role
+      if (cleanInstallId) {
+        const byInstall = await this.pool.query(
+          `SELECT device_id FROM devices
+           WHERE merchant_id = $1 AND installation_id = $2 AND role = $3 AND revoked = FALSE
+           ORDER BY last_seen_at DESC
+           LIMIT 1`,
+          [cleanMerchantId, cleanInstallId, cleanRole]
+        );
+        if (byInstall.rows[0]) {
+          targetDeviceId = byInstall.rows[0].device_id;
+        }
+      }
+
+      // 2. Else reuse matching deviceId on the same merchant if still active
+      if (!targetDeviceId && deviceId) {
+        const byId = await this.pool.query(
+          `SELECT device_id, revoked FROM devices
+           WHERE merchant_id = $1 AND device_id = $2
+           LIMIT 1`,
+          [cleanMerchantId, deviceId]
+        );
+        if (byId.rows[0] && !byId.rows[0].revoked) {
+          targetDeviceId = byId.rows[0].device_id;
+        }
+      }
+
+      // 3. Else for cashiers with phone, reuse existing unrevoked row for that cashier mobile
+      if (!targetDeviceId && cleanRole === 'cashier' && cleanCashierPhone) {
+        const byPhone = await this.pool.query(
+          `SELECT device_id FROM devices
+           WHERE merchant_id = $1 AND role = 'cashier' AND cashier_phone = $2 AND revoked = FALSE
+           ORDER BY last_seen_at DESC
+           LIMIT 1`,
+          [cleanMerchantId, cleanCashierPhone]
+        );
+        if (byPhone.rows[0]) {
+          targetDeviceId = byPhone.rows[0].device_id;
+        }
+      }
+
+      // 4. Seamless upgrade: adopt unrevoked legacy row (installation_id IS NULL) matching exact name or generic placeholder
+      if (!targetDeviceId) {
+        const legacyMatch = await this.pool.query(
+          `SELECT device_id FROM devices
+           WHERE merchant_id = $1
+             AND role = $2
+             AND revoked = FALSE
+             AND installation_id IS NULL
+             AND LOWER(TRIM(device_name)) IN (
+               LOWER(TRIM($3)),
+               'counter android',
+               'counter iphone',
+               'soundbox phone',
+               'admin phone',
+               'owner phone',
+               'cashier phone'
+             )
+           ORDER BY last_seen_at DESC
+           LIMIT 1`,
+          [cleanMerchantId, cleanRole, cleanName]
+        );
+        if (legacyMatch.rows[0]) {
+          targetDeviceId = legacyMatch.rows[0].device_id;
+        }
+      }
+
+      const finalId = targetDeviceId || (deviceId ? String(deviceId).trim() : null) || `dev_${crypto.randomUUID()}`;
+
+      const res = await this.pool.query(
+        `INSERT INTO devices (
+           device_id, merchant_id, device_name, role, cashier_phone, installation_id, revoked, last_seen_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE, NOW())
+         ON CONFLICT (device_id) DO UPDATE SET
+           merchant_id = EXCLUDED.merchant_id,
+           device_name = EXCLUDED.device_name,
+           role = EXCLUDED.role,
+           cashier_phone = COALESCE(EXCLUDED.cashier_phone, devices.cashier_phone),
+           installation_id = COALESCE(EXCLUDED.installation_id, devices.installation_id),
+           last_seen_at = NOW()
+         RETURNING *`,
+        [finalId, cleanMerchantId, cleanName, cleanRole, cleanCashierPhone, cleanInstallId]
+      );
+
+      const row = res.rows[0];
+
+      // Prune any parallel/legacy duplicate unrevoked rows for the exact same phone/installation
+      if (cleanInstallId) {
+        await this.pool.query(
+          `DELETE FROM devices
+           WHERE merchant_id = $1
+             AND role = $2
+             AND device_id <> $3
+             AND revoked = FALSE
+             AND installation_id = $4`,
+          [cleanMerchantId, cleanRole, row.device_id, cleanInstallId]
+        );
+      } else if (cleanRole === 'cashier' && cleanCashierPhone) {
+        await this.pool.query(
+          `DELETE FROM devices
+           WHERE merchant_id = $1
+             AND role = 'cashier'
+             AND device_id <> $2
+             AND revoked = FALSE
+             AND cashier_phone = $3`,
+          [cleanMerchantId, row.device_id, cleanCashierPhone]
+        );
+      }
+
+      return {
+        deviceId: row.device_id,
+        merchantId: row.merchant_id,
+        deviceName: row.device_name,
+        role: row.role,
+        cashierPhone: row.cashier_phone || null,
+        installationId: row.installation_id || null,
+        revoked: row.revoked,
+        lastSeenAt: new Date(row.last_seen_at).toISOString(),
+      };
+    });
+  }
+
+  async touchDevice(deviceId) {
+    if (!deviceId) return;
+    await this.pool.query(
+      `UPDATE devices SET last_seen_at = NOW() WHERE device_id = $1 AND revoked = FALSE`,
+      [deviceId]
     );
-    const row = res.rows[0];
-    return {
-      deviceId: row.device_id,
-      merchantId: row.merchant_id,
-      deviceName: row.device_name,
-      role: row.role,
-      cashierPhone: row.cashier_phone || null,
-      revoked: row.revoked,
-      lastSeenAt: new Date(row.last_seen_at).toISOString(),
-    };
   }
 
   async listDevices(merchantId) {

@@ -380,7 +380,7 @@ export async function syncBackendConfigToNative(params: {
       params.merchantId,
       params.authToken || '',
       params.deviceRole,
-      params.deviceName || 'Counter Android',
+      params.deviceName || 'Android Device',
       params.deviceId || ''
     );
   } catch {

@@ -1,3 +1,11 @@
+export const PLAY_STORE_URL =
+  process.env.NEXT_PUBLIC_PLAY_STORE_URL?.trim() ||
+  'https://play.google.com/store/apps/details?id=com.bolpaisa.app';
+
+export const APP_STORE_URL =
+  process.env.NEXT_PUBLIC_APP_STORE_URL?.trim() ||
+  'https://apps.apple.com/search?term=BOL%20PAISA';
+
 export type VoiceLanguageCode =
   | 'en-IN'
   | 'hi-IN'

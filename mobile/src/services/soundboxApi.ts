@@ -120,6 +120,7 @@ export async function verifyOtpOnServer(
     ownerPin?: string;
     deviceName: string;
     deviceId?: string;
+    installationId?: string;
   }
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
@@ -142,6 +143,7 @@ export async function createOwnerSession(
     ownerPin?: string;
     deviceName: string;
     deviceId?: string;
+    installationId?: string;
   }
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
@@ -180,7 +182,12 @@ export async function fetchMerchantAndTransactions(
   ]);
 
   if (!merchantRes.ok || !txRes.ok) {
-    throw new Error('Could not reach Soundbox backend');
+    const failedStatus = !merchantRes.ok ? merchantRes.status : txRes.status;
+    const err = new Error(`Could not reach Soundbox backend (${failedStatus})`) as Error & {
+      status?: number;
+    };
+    err.status = failedStatus;
+    throw err;
   }
 
   const merchantData = await merchantRes.json();
@@ -313,6 +320,7 @@ export async function resolveQrChannelOnServer(
     qrAllowedPackages?: string[];
     deviceName?: string;
     deviceId?: string;
+    installationId?: string;
     updateMetadata?: boolean;
   },
   token?: string | null
@@ -371,7 +379,8 @@ export async function pairByCodeOnServer(
   baseUrl: string,
   pairingCode: string,
   deviceName = 'Cashier Phone',
-  deviceId?: string
+  deviceId?: string,
+  installationId?: string
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
@@ -381,6 +390,7 @@ export async function pairByCodeOnServer(
       pairingCode,
       deviceName,
       deviceId,
+      installationId,
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -394,7 +404,8 @@ export async function pairByMobileOnServer(
   baseUrl: string,
   mobileNumber: string,
   deviceName = 'Cashier Phone',
-  deviceId?: string
+  deviceId?: string,
+  installationId?: string
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
@@ -404,6 +415,7 @@ export async function pairByMobileOnServer(
       mobileNumber,
       deviceName,
       deviceId,
+      installationId,
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -420,6 +432,7 @@ export async function pairCashierOnServer(
     pairingCode: string;
     deviceName?: string;
     deviceId?: string;
+    installationId?: string;
   }
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
@@ -438,6 +451,7 @@ export async function pairCashierOnServer(
       pairingCode: cleanCode,
       deviceName,
       deviceId: payload.deviceId,
+      installationId: payload.installationId,
     }),
   });
 
@@ -446,7 +460,8 @@ export async function pairCashierOnServer(
       baseUrl,
       cleanCode,
       deviceName,
-      payload.deviceId
+      payload.deviceId,
+      payload.installationId
     );
   }
 
@@ -508,6 +523,7 @@ export async function registerAdminOnServer(
     merchantCode?: string;
     deviceName?: string;
     deviceId?: string;
+    installationId?: string;
   }
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
@@ -532,6 +548,7 @@ export async function loginAdminOnServer(
     password: string;
     deviceName?: string;
     deviceId?: string;
+    installationId?: string;
   }
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
@@ -586,6 +603,7 @@ export async function resetAdminPasswordOnServer(
     vpa?: string;
     deviceName?: string;
     deviceId?: string;
+    installationId?: string;
   }
 ): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);

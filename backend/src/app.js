@@ -100,6 +100,19 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
   app.use('/api/', apiLimiter);
 
+  const deviceTouchCache = new Map();
+  function touchDeviceThrottled(deviceId) {
+    if (!deviceId || typeof store.touchDevice !== 'function') return;
+    const now = Date.now();
+    const prev = deviceTouchCache.get(deviceId) || 0;
+    if (now - prev < 60_000) return;
+    deviceTouchCache.set(deviceId, now);
+    if (deviceTouchCache.size > 5000) {
+      deviceTouchCache.clear();
+    }
+    void store.touchDevice(deviceId).catch(() => {});
+  }
+
   async function resolveAuth(req) {
     const header = req.get('authorization') || '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
@@ -108,6 +121,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     if (!decoded) return null;
     if (decoded.deviceId && (await store.isDeviceRevoked(decoded.deviceId))) {
       return null;
+    }
+    if (decoded.deviceId) {
+      touchDeviceThrottled(decoded.deviceId);
     }
     return decoded;
   }
@@ -208,8 +224,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         vpa,
         rawQrUri,
         merchantCode = '',
-        deviceName = 'Admin Phone',
+        deviceName = 'Mobile Device',
         deviceId,
+        installationId,
       } = req.body || {};
 
       const { cleanName, cleanPhone, cleanPassword, cleanVpa } = validateAdminRegistration({
@@ -246,9 +263,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         });
       }
 
-      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
-        deviceId: assignedDeviceId,
+        deviceId: deviceId || undefined,
+        installationId,
         merchantId: merchant.merchantId,
         deviceName,
         role: 'owner',
@@ -274,8 +291,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       const {
         phone,
         password,
-        deviceName = 'Admin Phone',
+        deviceName = 'Mobile Device',
         deviceId,
+        installationId,
       } = req.body || {};
 
       const normalizedPhone = normalizeMobileNumber(phone);
@@ -296,9 +314,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         return res.status(401).json({ error: 'Invalid mobile number or password' });
       }
 
-      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
-        deviceId: assignedDeviceId,
+        deviceId: deviceId || undefined,
+        installationId,
         merchantId: merchant.merchantId,
         deviceName,
         role: 'owner',
@@ -359,8 +377,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         newPassword,
         otp: code,
         vpa,
-        deviceName = 'Admin Phone',
+        deviceName = 'Mobile Device',
         deviceId,
+        installationId,
       } = req.body || {};
 
       const normalizedPhone = normalizeMobileNumber(phone);
@@ -398,9 +417,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         ownerPasswordHash: passwordHash,
       });
 
-      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
-        deviceId: assignedDeviceId,
+        deviceId: deviceId || undefined,
+        installationId,
         merchantId: updatedMerchant.merchantId,
         deviceName,
         role: 'owner',
@@ -443,8 +462,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         otp: code,
         merchantId,
         ownerPin,
-        deviceName = 'Owner Phone',
+        deviceName = 'Mobile Device',
         deviceId,
+        installationId,
       } = req.body || {};
 
       const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
@@ -474,9 +494,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       }
 
       const merchant = await store.updateMerchant(cleanMerchantId, updates);
-      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
-        deviceId: assignedDeviceId,
+        deviceId: deviceId || undefined,
+        installationId,
         merchantId: cleanMerchantId,
         deviceName,
         role: 'owner',
@@ -502,8 +522,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       const {
         merchantId,
         ownerPin,
-        deviceName = 'Owner Phone',
+        deviceName = 'Mobile Device',
         deviceId,
+        installationId,
       } = req.body || {};
 
       const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
@@ -532,9 +553,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       }
 
       const merchant = await store.getOrCreateMerchant(cleanMerchantId);
-      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
-        deviceId: assignedDeviceId,
+        deviceId: deviceId || undefined,
+        installationId,
         merchantId: cleanMerchantId,
         deviceName,
         role: 'owner',
@@ -617,8 +638,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         rawQrUri,
         linkedAccountLast4,
         qrAllowedPackages,
-        deviceName = 'Soundbox Phone',
+        deviceName = 'Mobile Device',
         deviceId,
+        installationId,
         updateMetadata = false,
       } = req.body || {};
 
@@ -683,9 +705,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         created = result.created;
       }
 
-      const assignedDeviceId = deviceId || `dev_${crypto.randomUUID()}`;
       const device = await store.registerDevice({
-        deviceId: assignedDeviceId,
+        deviceId: deviceId || undefined,
+        installationId,
         merchantId: merchant.merchantId,
         deviceName,
         role: 'owner',
@@ -714,6 +736,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       phone,
       deviceName = 'Cashier Phone',
       deviceId,
+      installationId,
     } = req.body || {};
     const rawPhone = cashierPhone || mobileNumber || phone;
     const cleanCode = normalizePairingCodeInput(pairingCode);
@@ -738,7 +761,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     // Pairing code login MUST always grant strict cashier role (never admin/owner)
     const assignedRole = 'cashier';
     const device = await store.registerDevice({
-      deviceId: deviceId || `dev_${crypto.randomUUID()}`,
+      deviceId: deviceId || undefined,
+      installationId,
       merchantId: merchant.merchantId,
       deviceName,
       role: assignedRole,

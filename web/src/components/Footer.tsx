@@ -1,7 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
-import { BrandMark } from './Icons';
+import { APP_STORE_URL, PLAY_STORE_URL } from '../data/landingData';
+import { AppleStoreIcon, BrandMark, GooglePlayIcon } from './Icons';
 
 interface FooterProps {
   onStartTrial: () => void;
@@ -44,6 +46,32 @@ export function Footer({ onStartTrial }: FooterProps) {
             Zero-hardware UPI voice payment alerts &amp; synchronized shop
             accounting for Indian merchants.
           </p>
+          <div className="store-badges-row" aria-label="Download mobile apps">
+            <a
+              href={PLAY_STORE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="store-badge"
+            >
+              <GooglePlayIcon size={20} />
+              <div className="store-badge-copy">
+                <span className="store-badge-kicker">GET IT ON</span>
+                <span className="store-badge-name">Google Play</span>
+              </div>
+            </a>
+            <a
+              href={APP_STORE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="store-badge"
+            >
+              <AppleStoreIcon size={20} />
+              <div className="store-badge-copy">
+                <span className="store-badge-kicker">Download on the</span>
+                <span className="store-badge-name">App Store</span>
+              </div>
+            </a>
+          </div>
         </div>
 
         <div className="colophon-col">
@@ -53,6 +81,7 @@ export function Footer({ onStartTrial }: FooterProps) {
           <a href="#voice-lab">Regional Voice Lab</a>
           <a href="#ledger">Live Shop Ledger</a>
           <a href="#pricing">Pricing Plans</a>
+          <Link href="/admin">Admin Console</Link>
         </div>
 
         <div className="colophon-col">

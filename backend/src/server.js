@@ -72,7 +72,16 @@ const app = createApp({
 
 const server = http.createServer(app);
 
+const wsTouchCache = new Map();
 wsHub.attach(server, {
+  onDeviceTouch: (deviceId) => {
+    if (!deviceId || typeof store.touchDevice !== 'function') return;
+    const now = Date.now();
+    if (now - (wsTouchCache.get(deviceId) || 0) < 60_000) return;
+    wsTouchCache.set(deviceId, now);
+    if (wsTouchCache.size > 5000) wsTouchCache.clear();
+    void store.touchDevice(deviceId).catch(() => {});
+  },
   authValidator: async ({ token, merchantId }) => {
     if (token) {
       const decoded = verifyJwt(token, jwtSecret);
@@ -85,12 +94,12 @@ wsHub.attach(server, {
       if (decoded.deviceId && (await store.isDeviceRevoked(decoded.deviceId))) {
         return { allowed: false, reason: 'Device has been revoked' };
       }
-      return {
-        allowed: true,
-        merchantId: decoded.merchantId,
-        deviceId: decoded.deviceId,
-        role: decoded.role,
-      };
+        return {
+          allowed: true,
+          merchantId: decoded.merchantId,
+          deviceId: decoded.deviceId,
+          role: decoded.role,
+        };
     }
 
     if (allowUnauthenticatedDemo) {

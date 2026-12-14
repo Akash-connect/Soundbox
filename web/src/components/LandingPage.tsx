@@ -9,45 +9,34 @@ import { LedgerSection } from '@/components/LedgerSection';
 import { PricingSection } from '@/components/PricingSection';
 import { FaqSection } from '@/components/FaqSection';
 import { Footer } from '@/components/Footer';
-import { TrialModal } from '@/components/TrialModal';
-import type { PlanId, UpiAutopayAppId } from '@/data/landingData';
+import { PLAY_STORE_URL, type UpiAutopayAppId } from '@/data/landingData';
 
 export function LandingPage() {
-  const [trialModalOpen, setTrialModalOpen] = useState(false);
-  const [selectedPlanId, setSelectedPlanId] = useState<PlanId>('annual');
   const [selectedAutopayApp, setSelectedAutopayApp] =
     useState<UpiAutopayAppId>('paytm');
 
-  const handleOpenTrial = (planId: PlanId = 'annual') => {
-    setSelectedPlanId(planId);
-    setTrialModalOpen(true);
+  const handleStartTrial = () => {
+    window.location.assign(PLAY_STORE_URL);
   };
 
   return (
     <div className="app-shell">
-      <Navbar onStartTrial={() => handleOpenTrial('annual')} />
+      <Navbar onStartTrial={handleStartTrial} />
 
       <main>
-        <HeroSection onStartTrial={() => handleOpenTrial('annual')} />
+        <HeroSection onStartTrial={handleStartTrial} />
         <ArchitectureSection />
         <VoiceLabSection />
         <LedgerSection />
         <PricingSection
           selectedAutopayApp={selectedAutopayApp}
           onChangeAutopayApp={setSelectedAutopayApp}
-          onSelectPlan={handleOpenTrial}
+          onSelectPlan={() => handleStartTrial()}
         />
         <FaqSection />
       </main>
 
-      <Footer onStartTrial={() => handleOpenTrial('annual')} />
-
-      <TrialModal
-        open={trialModalOpen}
-        initialPlanId={selectedPlanId}
-        initialAutopayApp={selectedAutopayApp}
-        onClose={() => setTrialModalOpen(false)}
-      />
+      <Footer onStartTrial={handleStartTrial} />
     </div>
   );
 }
