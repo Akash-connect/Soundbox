@@ -9,7 +9,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.bolpaisa.app",
+      "bundleIdentifier": "in.bolpaisa.app",
       "infoPlist": {
         "UIBackgroundModes": [
           "audio"
@@ -23,7 +23,7 @@
       }
     },
     "android": {
-      "package": "com.bolpaisa.app",
+      "package": "in.bolpaisa.app",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#4A148C",

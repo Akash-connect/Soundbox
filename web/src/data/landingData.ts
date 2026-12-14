@@ -1,10 +1,13 @@
 export const PLAY_STORE_URL =
   process.env.NEXT_PUBLIC_PLAY_STORE_URL?.trim() ||
-  'https://play.google.com/store/apps/details?id=com.bolpaisa.app';
+  'https://play.google.com/store/apps/details?id=in.bolpaisa.app';
 
 export const APP_STORE_URL =
   process.env.NEXT_PUBLIC_APP_STORE_URL?.trim() ||
   'https://apps.apple.com/search?term=BOL%20PAISA';
+
+export const SUPPORT_EMAIL =
+  process.env.NEXT_PUBLIC_SUPPORT_EMAIL?.trim() || 'support@bolpaisa.app';
 
 export type VoiceLanguageCode =
   | 'en-IN'

@@ -93,19 +93,38 @@ export function Footer({ onStartTrial }: FooterProps) {
         </div>
 
         <div className="colophon-col">
-          <h4>SECURITY POSTURE</h4>
-          <span>Read-only local notification parse</span>
-          <span>Zero bank password or UPI PIN</span>
-          <span>UTR-locked deduplication</span>
-          <span>Razorpay AutoPay • 1-tap cancel</span>
+          <h4>LEGAL &amp; SUPPORT</h4>
+          <Link href="/privacy-policy">Privacy Policy</Link>
+          <Link href="/delete-account">Account Deletion</Link>
+          <Link href="/terms">Terms of Service</Link>
+          <Link href="/refund-policy">Refund Policy</Link>
+          <Link href="/contact">Contact &amp; Support</Link>
         </div>
       </div>
 
       <div className="container colophon-bottom">
         <span>© {new Date().getFullYear()} BOL PAISA. Engineered for Indian counters.</span>
-        <span>
-          Compatible with PhonePe, Google Pay, Paytm, BHIM, BharatQR &amp; 30+ apps.
-        </span>
+        <div className="colophon-bottom-links">
+          <Link href="/privacy-policy" className="colophon-legal-link">
+            Privacy Policy
+          </Link>
+          <span>•</span>
+          <Link href="/delete-account" className="colophon-legal-link">
+            Delete Account
+          </Link>
+          <span>•</span>
+          <Link href="/terms" className="colophon-legal-link">
+            Terms
+          </Link>
+          <span>•</span>
+          <Link href="/refund-policy" className="colophon-legal-link">
+            Refunds
+          </Link>
+          <span>•</span>
+          <Link href="/contact" className="colophon-legal-link">
+            Contact
+          </Link>
+        </div>
       </div>
     </footer>
   );

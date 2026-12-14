@@ -3744,7 +3744,7 @@ const NOTIFICATION_ICON_XML = `<vector xmlns:android="http://schemas.android.com
 `;
 
 module.exports = function withUpiNotificationListener(config) {
-    const androidPackage = config.android?.package || 'com.bolpaisa.app';
+    const androidPackage = config.android?.package || 'in.bolpaisa.app';
 
     // 1. Add Services, Receivers, TTS query & permissions to AndroidManifest.xml
     config = withAndroidManifest(config, (mod) => {
