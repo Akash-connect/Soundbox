@@ -7,8 +7,15 @@ const {
     withMainApplication,
 } = require('@expo/config-plugins');
 
+function escapeKotlinPackage(pkg) {
+    return pkg
+        .split('.')
+        .map((seg) => (['in', 'is', 'as', 'object'].includes(seg) ? `\`${seg}\`` : seg))
+        .join('.');
+}
+
 function buildVoiceTemplatesKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import java.util.Locale
 import kotlin.math.floor
@@ -82,7 +89,7 @@ object VoiceTemplates {
 }
 
 function buildUpiTextParserKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -669,7 +676,7 @@ object UpiTextParser {
 }
 
 function buildSoundboxAudioPlayerKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import android.content.Context
 import android.database.ContentObserver
@@ -1546,7 +1553,7 @@ object SoundboxAudioPlayer {
 }
 
 function buildBootReceiverKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -1581,7 +1588,7 @@ class BootReceiver : BroadcastReceiver() {
 }
 
 function buildSmsCreditReceiverKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -1610,7 +1617,7 @@ class SmsCreditReceiver : BroadcastReceiver() {
 }
 
 function buildForegroundServiceKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -2173,7 +2180,7 @@ class SoundboxForegroundService : Service() {
 }
 
 function buildListenerServiceKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import android.app.Notification
 import android.content.ComponentName
@@ -2776,7 +2783,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
 }
 
 function buildModuleKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import android.app.NotificationManager
 import android.content.Context
@@ -3587,7 +3594,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
 }
 
 function buildPackageKt(packageName) {
-    return `package ${packageName}.soundbox
+    return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
@@ -3608,7 +3615,7 @@ class UpiNotificationPackage : ReactPackage {
 }
 
 function buildFirebaseMessagingServiceKt(packageName) {
-  return `package ${packageName}.soundbox
+  return `package ${escapeKotlinPackage(packageName)}.soundbox
 
 import android.content.Context
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -4062,7 +4069,7 @@ module.exports = function withUpiNotificationListener(config) {
     // 3. Register UpiNotificationPackage in MainApplication.kt
     config = withMainApplication(config, (mod) => {
         let contents = mod.modResults.contents;
-        const importLine = `import ${androidPackage}.soundbox.UpiNotificationPackage`;
+        const importLine = `import ${escapeKotlinPackage(androidPackage)}.soundbox.UpiNotificationPackage`;
         if (!contents.includes(importLine)) {
             contents = contents.replace(
                 /^package\s+[^\n]+\n/,

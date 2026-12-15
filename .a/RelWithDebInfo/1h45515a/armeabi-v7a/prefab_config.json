@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "prefabPath": "C:\\Users\\ADMIN\\.gradle\\caches\\modules-2\\files-2.1\\com.google.prefab\\cli\\2.1.0\\aa32fec809c44fa531f01dcfb739b5b3304d3050\\cli-2.1.0-all.jar",
+  "packages": [
+    "C:\\Users\\ADMIN\\Soundbox\\mobile\\node_modules\\react-native-reanimated\\android\\build\\intermediates\\prefab_package\\release\\prefab",
+    "C:\\Users\\ADMIN\\Soundbox\\mobile\\node_modules\\react-native-worklets\\android\\build\\intermediates\\prefab_package\\release\\prefab",
+    "C:\\Users\\ADMIN\\.gradle\\caches\\9.4.1\\transforms\\99e2c36ef7a2e36284b84673b569c99e\\transformed\\react-android-0.88.1-release\\prefab",
+    "C:\\Users\\ADMIN\\.gradle\\caches\\9.4.1\\transforms\\3084c09dde45a9bda35064c7f8063ebe\\transformed\\kolibri-android-0.3.0\\prefab",
+    "C:\\Users\\ADMIN\\.gradle\\caches\\9.4.1\\transforms\\9e2c03b2f06c41d53159689eccaa5b6c\\transformed\\hermes-android-260318099.0.5-release\\prefab",
+    "C:\\Users\\ADMIN\\.gradle\\caches\\9.4.1\\transforms\\83708e9e1bf825ff58ac8a3bf314d613\\transformed\\fbjni-0.7.0\\prefab"
+  ]
+}
