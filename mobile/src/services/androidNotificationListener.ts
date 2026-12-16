@@ -3,7 +3,7 @@ import {
   AndroidListenerPermissionStatus,
   NotificationDiagnosticEntry,
 } from '../types/soundbox';
-import { parseUpiNotification, ParsedUpiNotification } from '../utils/upiParser';
+import { parseUpiNotification, ParsedUpiNotification, SMS_NOTIFICATION_PACKAGES } from '../utils/upiParser';
 
 interface NativeUpiListenerModule {
   isPermissionGranted: () => Promise<boolean>;
@@ -15,13 +15,6 @@ interface NativeUpiListenerModule {
   openAppInfoSettings?: () => Promise<boolean>;
   setWatchedPackages: (packages: string[]) => Promise<void>;
   setUniversalListen?: (enabled: boolean) => Promise<void>;
-  setAddedQrConfig?: (
-    onlyAddedQr: boolean,
-    vpa: string,
-    businessName: string,
-    accountLast4: string,
-    allowedPackages: string[]
-  ) => Promise<void>;
   setSoundboxActive?: (active: boolean) => Promise<void>;
   setAutoMaxVolume?: (enabled: boolean) => Promise<void>;
   ensureMaxVolume?: (force: boolean) => Promise<{
@@ -211,27 +204,6 @@ export async function syncUniversalListenToNative(enabled: boolean): Promise<voi
   if (!nativeModule?.setUniversalListen) return;
   try {
     await nativeModule.setUniversalListen(enabled);
-  } catch {
-    // Ignore
-  }
-}
-
-export async function syncAddedQrConfigToNative(params: {
-  onlyAddedQr: boolean;
-  vpa: string;
-  businessName: string;
-  accountLast4?: string;
-  allowedPackages?: string[];
-}): Promise<void> {
-  if (!nativeModule?.setAddedQrConfig) return;
-  try {
-    await nativeModule.setAddedQrConfig(
-      params.onlyAddedQr,
-      (params.vpa || '').trim(),
-      (params.businessName || '').trim(),
-      (params.accountLast4 || '').replace(/\D/g, '').slice(-4),
-      params.allowedPackages || []
-    );
   } catch {
     // Ignore
   }
@@ -516,11 +488,17 @@ export function subscribeToAndroidUpiNotifications(
     alreadyAnnounced: boolean,
     packageName?: string,
     nativeUploading?: boolean
-  ) => void
+  ) => void,
+  strictAllowlist = true
 ): () => void {
   if (!nativeModule) {
     return () => { };
   }
+
+  const watchedLower = new Set(watchedPackages.map((p) => p.trim().toLowerCase()).filter(Boolean));
+  const smsAllowed =
+    watchedLower.has('sms.bank') ||
+    Array.from(watchedLower).some((p) => SMS_NOTIFICATION_PACKAGES.has(p));
 
   const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
   const subscription = emitter.addListener(
@@ -533,10 +511,17 @@ export function subscribeToAndroidUpiNotifications(
       utr?: string;
       nativeUploading?: boolean;
     }) => {
-      if (
-        watchedPackages.length > 0 &&
-        event.packageName &&
-        !watchedPackages.includes(event.packageName)
+      const eventPkg = (event.packageName || '').trim().toLowerCase();
+      if (strictAllowlist) {
+        if (!eventPkg) return;
+        const allowed =
+          eventPkg === 'sms.bank' ? smsAllowed : watchedLower.has(eventPkg);
+        if (!allowed) return;
+      } else if (
+        watchedLower.size > 0 &&
+        eventPkg &&
+        !watchedLower.has(eventPkg) &&
+        !(eventPkg === 'sms.bank' && smsAllowed)
       ) {
         return;
       }

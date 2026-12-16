@@ -811,10 +811,7 @@ export default function QrStandeeScreen() {
             rawQrUri: result.rawQrUri,
           };
           try {
-            await signInWithQr({
-              ...payload,
-              linkedAccountLast4: merchant.linkedAccountLast4,
-            });
+            await signInWithQr(payload);
             showToast('Shop QR updated', 'success');
           } catch (err) {
             if (err instanceof QrPinRequiredError) {

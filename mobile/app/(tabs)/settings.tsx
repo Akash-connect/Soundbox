@@ -33,16 +33,11 @@ import {
   InstalledPaymentApp,
   getInstalledPaymentApps,
 } from '@/src/services/androidNotificationListener';
-import {
-  QR_PROVIDER_APP_GROUPS,
-  inferQrProviderFromVpa,
-} from '@/src/utils/upiParser';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
 import { SubscriptionSheetModal } from '@/src/components/settings/SubscriptionSheetModal';
 
 type ActiveSheet =
   | 'voice'
-  | 'qr_isolation'
   | 'apps'
   | 'devices'
   | 'reliability'
@@ -99,15 +94,6 @@ export default function SettingsScreen() {
   const [installedApps, setInstalledApps] = useState<InstalledPaymentApp[]>([]);
   const [loadingInstalledApps, setLoadingInstalledApps] = useState(false);
   const [draftWatchedPackages, setDraftWatchedPackages] = useState<string[]>([]);
-  const [draftAcct4, setDraftAcct4] = useState('');
-  const [draftQrPackages, setDraftQrPackages] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (activeSheet === 'qr_isolation') {
-      setDraftAcct4((merchant.linkedAccountLast4 || '').replace(/\D/g, '').slice(-4));
-      setDraftQrPackages(merchant.qrAllowedPackages || []);
-    }
-  }, [activeSheet, merchant.linkedAccountLast4, merchant.qrAllowedPackages]);
 
   useEffect(() => {
     let cancelled = false;
@@ -161,45 +147,15 @@ export default function SettingsScreen() {
       setActiveSheet(null);
       return;
     }
-    if (draftWatchedPackages.length === 0) {
-      showToast('Select at least 1 installed app to monitor', 'error');
-      return;
-    }
-    const allSelected =
-      installedApps.length > 0 &&
-      draftWatchedPackages.length >= installedApps.length;
     await updateSettings({
       watchedPackages: draftWatchedPackages,
-      universalListenAllApps: allSelected,
+      universalListenAllApps: false,
     });
     setActiveSheet(null);
     showToast(
-      `Monitoring ${draftWatchedPackages.length} installed app${draftWatchedPackages.length === 1 ? '' : 's'}`,
-      'success'
-    );
-  };
-
-  const qrProviderInfo = inferQrProviderFromVpa(merchant.vpa || '');
-
-  const packagesMatch = (a: string[], b: string[]) =>
-    a.length === b.length && a.every((pkg) => b.includes(pkg));
-
-  const handleSaveQrIsolation = async () => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    const cleanDigits = draftAcct4.replace(/\D/g, '');
-    if (cleanDigits.length > 0 && cleanDigits.length !== 4) {
-      showToast('Enter all 4 digits of your Bank A/c or leave blank', 'error');
-      return;
-    }
-    await saveMerchantProfile({
-      linkedAccountLast4: cleanDigits,
-      qrAllowedPackages: draftQrPackages,
-    });
-    setActiveSheet(null);
-    showToast(
-      settings.onlyAddedQrAlerts
-        ? 'QR isolation settings saved'
-        : 'QR isolation preferences saved (currently off)',
+      draftWatchedPackages.length === 0
+        ? 'All payment app notifications muted'
+        : `Voice alerts enabled for ${draftWatchedPackages.length} app${draftWatchedPackages.length === 1 ? '' : 's'}`,
       'success'
     );
   };
@@ -480,34 +436,14 @@ export default function SettingsScreen() {
         {!isCashier ? (
           <MenuRow
             theme={theme}
-            icon="qrcode-scan"
-            title="QR Alert Isolation"
-            subtitle={
-              settings.onlyAddedQrAlerts
-                ? merchant.vpa
-                  ? `Only ${merchant.vpa}${merchant.linkedAccountLast4 ? ` • A/c **${merchant.linkedAccountLast4}` : ''}`
-                  : 'Announcing only your added QR'
-                : 'Off • Announces all payment notifications'
-            }
-            badge={settings.onlyAddedQrAlerts ? 'Active' : undefined}
-            onPress={() => {
-              void Haptics.selectionAsync().catch(() => { });
-              setActiveSheet('qr_isolation');
-            }}
-            showDivider
-          />
-        ) : null}
-        {!isCashier ? (
-          <MenuRow
-            theme={theme}
             icon="wallet-outline"
             title="Manage Payment Apps"
             subtitle={
               installedApps.length > 0
-                ? settings.universalListenAllApps
-                  ? `All ${installedApps.length} installed UPI apps`
+                ? activeInstalledCount === 0
+                  ? '0 apps selected (muted)'
                   : `${activeInstalledCount} of ${installedApps.length} installed apps`
-                : 'Select installed UPI apps to monitor'
+                : 'Select UPI apps for voice alerts'
             }
             onPress={() => {
               void Haptics.selectionAsync().catch(() => { });
@@ -1379,13 +1315,29 @@ export default function SettingsScreen() {
           >
             <View style={[styles.sheetHandle, { backgroundColor: theme.textMuted }]} />
 
-            <View style={styles.appsSheetHeader}>
-              <Text style={[styles.appsSheetTitle, { color: theme.text }]}>
-                Manage Payment Apps
-              </Text>
-              <Text style={[styles.appsSheetSub, { color: theme.textSecondary }]}>
-                Select additional apps to monitor for payment alerts
-              </Text>
+            <View style={[styles.appsSheetHeader, { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.appsSheetTitle, { color: theme.text }]}>
+                  Manage Payment Apps
+                </Text>
+                <Text style={[styles.appsSheetSub, { color: theme.textSecondary }]}>
+                  Voice alerts ring only for the selected apps
+                </Text>
+              </View>
+              {installedApps.length > 0 ? (
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    const allChecked = draftWatchedPackages.length >= installedApps.length;
+                    setDraftWatchedPackages(allChecked ? [] : installedApps.map((a) => a.packageName));
+                  }}
+                  style={[styles.refreshMiniBtn, { backgroundColor: theme.primaryLight, marginTop: 4 }]}
+                >
+                  <Text style={[styles.refreshMiniText, { color: theme.primaryAccent }]}>
+                    {draftWatchedPackages.length >= installedApps.length ? 'Clear All' : 'Select All'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
 
             <ScrollView
@@ -1499,241 +1451,6 @@ export default function SettingsScreen() {
 
             <Pressable
               onPress={() => void handleSavePaymentApps()}
-              style={({ pressed }) => [
-                styles.appsSaveBtn,
-                { backgroundColor: theme.primary },
-                pressed && { opacity: 0.9 },
-              ]}
-            >
-              <Text style={styles.appsSaveBtnText}>Save</Text>
-            </Pressable>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* QR Alert Isolation Sheet */}
-      <Modal
-        visible={activeSheet === 'qr_isolation'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setActiveSheet(null)}
-      >
-        <KeyboardAvoidingView behavior="padding" style={styles.sheetBackdrop}>
-          <View style={[styles.appsSheetContainer, { backgroundColor: theme.surface }]}>
-            <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
-            <SheetHeader
-              theme={theme}
-              title="QR Alert Isolation"
-              onClose={() => setActiveSheet(null)}
-            />
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="on-drag"
-              automaticallyAdjustKeyboardInsets
-              contentContainerStyle={{ paddingBottom: 12 }}
-            >
-              {/* Primary Toggle Card */}
-              <View
-                style={[
-                  styles.isoCard,
-                  {
-                    backgroundColor: theme.background,
-                    borderColor: theme.hairline,
-                  },
-                ]}
-              >
-                <View style={styles.isoToggleRow}>
-                  <View style={{ flex: 1, marginRight: 12 }}>
-                    <Text style={[styles.isoTitle, { color: theme.text }]}>
-                      Only Added QR Alerts
-                    </Text>
-                    <Text style={[styles.isoSub, { color: theme.textMuted }]}>
-                      Silence payments from other QRs, apps, or bank accounts
-                    </Text>
-                  </View>
-                  <Switch
-                    value={settings.onlyAddedQrAlerts}
-                    onValueChange={(v) => {
-                      void Haptics.selectionAsync().catch(() => {});
-                      void updateSettings({ onlyAddedQrAlerts: v });
-                    }}
-                    trackColor={{ false: theme.border, true: theme.primaryMuted }}
-                    thumbColor={settings.onlyAddedQrAlerts ? theme.primaryAccent : '#FFFFFF'}
-                  />
-                </View>
-              </View>
-
-              {/* Active QR Summary */}
-              <View
-                style={[
-                  styles.isoCard,
-                  {
-                    backgroundColor: theme.background,
-                    borderColor: theme.hairline,
-                    opacity: settings.onlyAddedQrAlerts ? 1 : 0.5,
-                  },
-                ]}
-              >
-                <View style={styles.isoCardHeader}>
-                  <Text style={[styles.isoMicroLabel, { color: theme.textMuted }]}>
-                    ACTIVE QR
-                  </Text>
-                  <View
-                    style={[
-                      styles.isoStatusPill,
-                      {
-                        backgroundColor:
-                          draftQrPackages.length > 0 || qrProviderInfo.packages.length > 0
-                            ? theme.primaryLight
-                            : theme.surfaceAlt,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.isoStatusText,
-                        {
-                          color:
-                            draftQrPackages.length > 0 || qrProviderInfo.packages.length > 0
-                              ? theme.primaryAccent
-                              : theme.textMuted,
-                        },
-                      ]}
-                    >
-                      {draftQrPackages.length > 0
-                        ? 'Custom app'
-                        : qrProviderInfo.packages.length > 0
-                          ? qrProviderInfo.label
-                          : 'Select app or A/c'}
-                    </Text>
-                  </View>
-                </View>
-                <Text style={[styles.isoVpaText, { color: theme.text }]} numberOfLines={1}>
-                  {merchant.vpa || 'No QR added yet'}
-                </Text>
-              </View>
-
-              {/* Receiving App & Bank A/c Controls */}
-              <View
-                pointerEvents={settings.onlyAddedQrAlerts ? 'auto' : 'none'}
-                style={{ opacity: settings.onlyAddedQrAlerts ? 1 : 0.45 }}
-              >
-                <Text style={[styles.isoSectionLabel, { color: theme.textMuted }]}>
-                  Receiving App
-                </Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.isoChipRow}
-                >
-                  <Pressable
-                    onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
-                      setDraftQrPackages([]);
-                    }}
-                    style={[
-                      styles.isoChip,
-                      {
-                        backgroundColor:
-                          draftQrPackages.length === 0 ? theme.primaryLight : theme.background,
-                        borderColor:
-                          draftQrPackages.length === 0 ? theme.primaryAccent : theme.hairline,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.isoChipText,
-                        {
-                          color:
-                            draftQrPackages.length === 0
-                              ? theme.primaryAccent
-                              : theme.textSecondary,
-                        },
-                      ]}
-                    >
-                      Auto ({qrProviderInfo.label || 'QR'})
-                    </Text>
-                  </Pressable>
-                  {QR_PROVIDER_APP_GROUPS.map((group) => {
-                    const selected =
-                      draftQrPackages.length > 0 &&
-                      packagesMatch(draftQrPackages, group.packages);
-                    return (
-                      <Pressable
-                        key={group.id}
-                        onPress={() => {
-                          void Haptics.selectionAsync().catch(() => {});
-                          setDraftQrPackages(group.packages);
-                        }}
-                        style={[
-                          styles.isoChip,
-                          {
-                            backgroundColor: selected ? theme.primaryLight : theme.background,
-                            borderColor: selected ? theme.primaryAccent : theme.hairline,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.isoChipText,
-                            { color: selected ? theme.primaryAccent : theme.textSecondary },
-                          ]}
-                        >
-                          {group.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-
-                <Text style={[styles.isoSectionLabel, { color: theme.textMuted }]}>
-                  Bank A/c Last 4 (Optional)
-                </Text>
-                <View
-                  style={[
-                    styles.isoInputWrap,
-                    {
-                      backgroundColor: theme.background,
-                      borderColor: theme.hairline,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.isoInputPrefix, { color: theme.textMuted }]}>
-                    ••••
-                  </Text>
-                  <TextInput
-                    value={draftAcct4}
-                    onChangeText={(t) => setDraftAcct4(t.replace(/\D/g, '').slice(0, 4))}
-                    keyboardType="number-pad"
-                    maxLength={4}
-                    placeholder="4812"
-                    placeholderTextColor={theme.textMuted}
-                    style={[styles.isoInputField, { color: theme.text }]}
-                  />
-                  {draftAcct4.length > 0 ? (
-                    <Pressable
-                      onPress={() => setDraftAcct4('')}
-                      hitSlop={8}
-                      accessibilityLabel="Clear bank account digits"
-                    >
-                      <MaterialCommunityIcons
-                        name="close-circle"
-                        size={17}
-                        color={theme.textMuted}
-                      />
-                    </Pressable>
-                  ) : null}
-                </View>
-                <Text style={[styles.isoHint, { color: theme.textMuted }]}>
-                  Silences Bank SMS alerts for other account numbers.
-                </Text>
-              </View>
-            </ScrollView>
-
-            <Pressable
-              onPress={() => void handleSaveQrIsolation()}
               style={({ pressed }) => [
                 styles.appsSaveBtn,
                 { backgroundColor: theme.primary },
@@ -2628,30 +2345,6 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     marginTop: 2,
   },
-  isoCardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 4,
-  },
-  isoMicroLabel: {
-    fontSize: 10,
-    fontFamily: FontFamily.bold,
-    letterSpacing: 0.6,
-  },
-  isoStatusPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  isoStatusText: {
-    fontSize: 11,
-    fontFamily: FontFamily.semiBold,
-  },
-  isoVpaText: {
-    fontSize: 14,
-    fontFamily: FontFamily.semiBold,
-  },
   isoSectionLabel: {
     fontSize: 11,
     fontFamily: FontFamily.bold,
@@ -2659,48 +2352,6 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     marginTop: 8,
     marginBottom: 8,
-  },
-  isoChipRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingBottom: 6,
-  },
-  isoChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  isoChipText: {
-    fontSize: 12.5,
-    fontFamily: FontFamily.semiBold,
-  },
-  isoInputWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
-    height: 46,
-    gap: 8,
-  },
-  isoInputPrefix: {
-    fontSize: 14,
-    fontFamily: FontFamily.medium,
-    letterSpacing: 2,
-  },
-  isoInputField: {
-    flex: 1,
-    fontSize: 15,
-    fontFamily: FontFamily.semiBold,
-    letterSpacing: 2,
-    paddingVertical: 0,
-  },
-  isoHint: {
-    fontSize: 11.5,
-    fontFamily: FontFamily.regular,
-    marginTop: 6,
-    marginBottom: 4,
   },
   voiceDropdownItem: {
     flexDirection: 'row',

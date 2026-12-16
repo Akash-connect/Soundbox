@@ -45,8 +45,6 @@ export default function SoundboxHomeScreen() {
     smsPermissionGranted,
     sensitiveRedactedSeen,
     ttsLanguageAvailable,
-    mediaVolumePercent,
-    volumeDndBlocked,
     isSpeaking,
     speakingQueueCount,
     lastSpokenText,
@@ -62,8 +60,6 @@ export default function SoundboxHomeScreen() {
     openAppInfoSettings,
     requestSmsBackupAccess,
     rebindAndroidListener,
-    maximizeVolumeNow,
-    openDndPolicyAccess,
     openTtsVoiceInstall,
   } = useSoundbox();
 
@@ -517,37 +513,6 @@ export default function SoundboxHomeScreen() {
               {currentLang} offline voice missing (speaking English fallback). Tap to install.
             </Text>
           </Pressable>
-        ) : null}
-
-        {/* Passive mute notice (app-only +18 dB boost handles low volumes automatically) */}
-        {mediaVolumePercent <= 0 ? (
-          <View
-            style={[
-              styles.alertStrip,
-              { backgroundColor: theme.dangerLight },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name="volume-off"
-              size={18}
-              color={theme.danger}
-            />
-            <Text style={[styles.alertText, { color: theme.danger }]}>
-              {volumeDndBlocked
-                ? 'Phone volume is muted (DND active).'
-                : 'Phone media volume is muted (0%). Tap Unmute to hear voice alerts.'}
-            </Text>
-            <Pressable
-              onPress={() =>
-                volumeDndBlocked ? void openDndPolicyAccess() : void maximizeVolumeNow()
-              }
-              style={[styles.chimeCheckBtn, { backgroundColor: theme.danger }]}
-            >
-              <Text style={styles.chimeCheckText}>
-                {volumeDndBlocked ? 'Allow DND' : 'Unmute'}
-              </Text>
-            </Pressable>
-          </View>
         ) : null}
 
         {/* Offline / Pending Cloud Sync Banner */}

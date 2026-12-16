@@ -110,11 +110,6 @@ data class NativeParseOutcome(
     val isSensitiveRedacted: Boolean = false
 )
 
-data class AddedQrMatchResult(
-    val matched: Boolean,
-    val reason: String? = null
-)
-
 object UpiTextParser {
     private val KNOWN_UPI_PACKAGES = setOf(
         "com.phonepe.app.business",
@@ -500,228 +495,8 @@ object UpiTextParser {
         "com.android.messaging"
     )
 
-    private val accountContextRegex = Regex(
-        """\\b(?:a/?c|acct?|account)\\s*(?:no\\.?\\s*)?(?:ending\\s+(?:in\\s+)?)?(?:[xX*#]+\\s*)?([0-9]{4,18})\\b|\\b(?:ending\\s+(?:in\\s+)?)([0-9]{4})\\b""",
-        RegexOption.IGNORE_CASE
-    )
-    private val maskedAccountRegex = Regex(
-        """(?<![a-z0-9])[xX*#]{2,12}([0-9]{4})\\b"""
-    )
-    private val explicitReceiverVpaRegex = Regex(
-        """\\b(?:credited\\s+to\\s+(?:vpa\\s+|upi\\s+id\\s+)?|received\\s+(?:on|in)\\s+(?:vpa\\s+|upi\\s+id\\s+|qr\\s+)?|paid\\s+to\\s+(?:vpa\\s+)?|to\\s+your\\s+(?:vpa|upi\\s+id)\\s+|receiver(?:\\s+vpa)?\\s*[:=-]\\s*|receiver\\s+id\\s*[:=-]\\s*|merchant\\s+vpa\\s*[:=-]\\s*|qr\\s+vpa\\s*[:=-]\\s*)([a-z0-9._-]+@[a-z0-9]{2,})""",
-        RegexOption.IGNORE_CASE
-    )
-
-    fun inferPackagesForVpa(vpa: String): Set<String> {
-        val clean = vpa.trim().lowercase(Locale.ROOT)
-        val atIdx = clean.lastIndexOf('@')
-        if (atIdx <= 0 || atIdx == clean.length - 1) return emptySet()
-        val localPart = clean.substring(0, atIdx)
-        val handle = clean.substring(atIdx + 1)
-
-        if (localPart.startsWith("bharatpe") || localPart.startsWith("bp.") || handle in setOf("bharatpe", "postpe", "fbpe")) {
-            return setOf("com.bharatpe.merchant", "com.bharatpe.app", "com.postpe.app")
-        }
-        if (localPart.startsWith("paytm") || handle in setOf("paytm", "paytmqr", "ptyes", "ptaxis", "pthdfc", "ptsbi", "ptys")) {
-            return setOf("com.paytm.business", "net.one97.paytm")
-        }
-        if (handle in setOf("ybl", "ibl", "axl")) {
-            return setOf("com.phonepe.app.business", "com.phonepe.app")
-        }
-        if (handle in setOf("okicici", "okhdfcbank", "okaxis", "oksbi", "okbizaxis")) {
-            return setOf("com.google.android.apps.nbu.paisa.merchant", "com.google.android.apps.nbu.paisa.user")
-        }
-        if (handle == "upi") {
-            return setOf("in.org.npci.upiapp")
-        }
-        if (handle in setOf("apl", "rapl", "yapl")) {
-            return setOf("in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping")
-        }
-        if (handle in setOf("cred", "yescred")) {
-            return setOf("com.dreamplug.androidapp")
-        }
-        if (handle in setOf("waaxis", "wahdfcbank", "waicici", "wasbi")) {
-            return setOf("com.whatsapp")
-        }
-        if (handle in setOf("navi", "naviaxis")) {
-            return setOf("com.naviapp")
-        }
-        if (handle in setOf("superyes", "supermoney")) {
-            return setOf("money.super.payments")
-        }
-        if (handle in setOf("ikwik", "mbk")) {
-            return setOf("com.mobikwik_new")
-        }
-        if (handle in setOf("airtel", "airtelpaymentsbank", "mairtel")) {
-            return setOf("com.myairtelapp")
-        }
-        if (handle in setOf("jio", "jiopay")) {
-            return setOf("com.jio.myjio")
-        }
-        if (handle == "freecharge") {
-            return setOf("com.freecharge.android")
-        }
-        if (handle in setOf("fampay", "fam")) {
-            return setOf("com.fampay.in")
-        }
-        if (handle in setOf("hdfcbank", "pz", "payzapp")) {
-            return setOf("com.snapwork.hdfc", "com.hdfcbank.payzapp")
-        }
-        if (handle == "icici") {
-            return setOf("com.csam.icici.bank.imobile")
-        }
-        if (handle in setOf("sbi", "sbipay")) {
-            return setOf("com.sbi.lotusintouch", "com.sbi.upi")
-        }
-        if (handle in setOf("axisbank", "axis")) {
-            return setOf("com.axis.mobile")
-        }
-        if (handle in setOf("kotak", "kmbl", "kotak811")) {
-            return setOf("com.msf.kbank.mobile")
-        }
-        if (handle == "cnrb") {
-            return setOf("com.canarabank.mobility")
-        }
-        if (handle == "barodampay") {
-            return setOf("com.bankofbaroda.upi", "com.bankofbaroda.mconnect")
-        }
-        if (handle in setOf("uboi", "unionbank", "unionbankofindia")) {
-            return setOf("com.infrasoft.uboi")
-        }
-        if (handle == "pnb") {
-            return setOf("com.pnb.mobilebanking")
-        }
-        if (handle == "idbi") {
-            return setOf("com.idbi.goMobile")
-        }
-        if (handle == "idfcbank") {
-            return setOf("com.idfcfirstbank.optimus")
-        }
-        if (handle == "indus") {
-            return setOf("com.mgs.induspsp", "com.indusind.indie", "com.fss.indus")
-        }
-        if (handle in setOf("yesbank", "yespay")) {
-            return setOf("com.YesBank")
-        }
-        if (handle == "rbl") {
-            return setOf("com.rblbank.mobank")
-        }
-        if (handle == "federal") {
-            return setOf("com.upi.federalbank.org.lotza")
-        }
-        if (handle == "aubank") {
-            return setOf("com.aubank.au0101")
-        }
-        if (handle in setOf("centralbank", "cboi")) {
-            return setOf("com.infrasofttech.CentralBank")
-        }
-        if (handle == "jupiteraxis") {
-            return setOf("money.jupiter", "com.axis.mobile")
-        }
-        return emptySet()
-    }
-
-    fun extractAccountLast4Mentions(text: String): List<String> {
-        val found = linkedSetOf<String>()
-        accountContextRegex.findAll(text).forEach { m ->
-            val raw = m.groupValues.getOrNull(1)?.takeIf { it.isNotEmpty() }
-                ?: m.groupValues.getOrNull(2).orEmpty()
-            if (raw.length >= 4) {
-                found.add(raw.takeLast(4))
-            }
-        }
-        maskedAccountRegex.findAll(text).forEach { m ->
-            val digits = m.groupValues.getOrNull(1).orEmpty()
-            if (digits.length == 4) {
-                found.add(digits)
-            }
-        }
-        return found.toList()
-    }
-
-    fun matchesAddedQr(
-        packageName: String,
-        rawText: String,
-        addedQrVpa: String,
-        allowedPackages: Set<String>,
-        linkedAccountLast4: String
-    ): AddedQrMatchResult {
-        val pkg = packageName.trim().lowercase(Locale.ROOT)
-        val text = rawText.trim()
-        val textLower = text.lowercase(Locale.ROOT)
-        val addedVpa = addedQrVpa.trim().lowercase(Locale.ROOT)
-        val acct4 = linkedAccountLast4.filter { it.isDigit() }.takeLast(4)
-        val customPkgs = allowedPackages.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }.toSet()
-        val inferredPkgs = inferPackagesForVpa(addedVpa)
-        val effectivePkgs = if (customPkgs.isNotEmpty()) customPkgs else inferredPkgs
-
-        if (addedVpa.isEmpty() && acct4.length != 4 && effectivePkgs.isEmpty()) {
-            return AddedQrMatchResult(matched = true)
-        }
-
-        val explicitReceiverVpa = explicitReceiverVpaRegex.find(text)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
-        if (!explicitReceiverVpa.isNullOrEmpty() && addedVpa.isNotEmpty()) {
-            if (explicitReceiverVpa != addedVpa) {
-                return AddedQrMatchResult(matched = false, reason = "Other receiver VPA (\$explicitReceiverVpa)")
-            }
-            return AddedQrMatchResult(matched = true)
-        }
-
-        if (addedVpa.isNotEmpty() && textLower.contains(addedVpa)) {
-            val senderVpaRegex = Regex(
-                """\\b(?:from|by|payer)\\s+(?:upi[-:])?""" + Regex.escape(addedVpa),
-                RegexOption.IGNORE_CASE
-            )
-            if (!senderVpaRegex.containsMatchIn(text)) {
-                return AddedQrMatchResult(matched = true)
-            }
-        }
-
-        val mentionedAccounts = extractAccountLast4Mentions(text)
-        val isSmsSource = SMS_PACKAGES.contains(pkg)
-
-        if (isSmsSource) {
-            if (acct4.length == 4) {
-                if (mentionedAccounts.contains(acct4)) {
-                    return AddedQrMatchResult(matched = true)
-                }
-                if (mentionedAccounts.isNotEmpty()) {
-                    return AddedQrMatchResult(
-                        matched = false,
-                        reason = "Other bank A/c (**\${mentionedAccounts.first()}) != **\$acct4"
-                    )
-                }
-                return AddedQrMatchResult(matched = false, reason = "Bank SMS missing A/c **\$acct4")
-            }
-            return AddedQrMatchResult(
-                matched = false,
-                reason = "Bank SMS ignored until Linked Bank A/c last 4 are added"
-            )
-        }
-
-        if (acct4.length == 4 && mentionedAccounts.isNotEmpty() && !mentionedAccounts.contains(acct4)) {
-            return AddedQrMatchResult(
-                matched = false,
-                reason = "Other bank A/c (**\${mentionedAccounts.first()}) != **\$acct4"
-            )
-        }
-
-        if (effectivePkgs.isNotEmpty()) {
-            if (pkg.isNotEmpty() && effectivePkgs.contains(pkg)) {
-                return AddedQrMatchResult(matched = true)
-            }
-            val appLabel = inferAppName(pkg, text)
-            return AddedQrMatchResult(matched = false, reason = "Other UPI app (\$appLabel) ignored for Added QR")
-        }
-
-        if (acct4.length == 4 && mentionedAccounts.contains(acct4)) {
-            return AddedQrMatchResult(matched = true)
-        }
-
-        return AddedQrMatchResult(
-            matched = false,
-            reason = "Select receiving app or Bank A/c last 4 for \${addedVpa.ifEmpty { "Added QR" }}"
-        )
+    fun isSmsPackage(packageName: String): Boolean {
+        return SMS_PACKAGES.contains(packageName.trim().lowercase(Locale.ROOT))
     }
 }
 `;
@@ -2322,12 +2097,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
         }
 
         val watched = UpiNotificationModule.getWatchedPackages(applicationContext)
-        val qrPkgs = UpiNotificationModule.getAddedQrConfig(applicationContext).allowedPackages
-        val explicitlyWatched = watched.contains(pkg) || qrPkgs.contains(pkg)
+        val explicitlyWatched = UpiNotificationModule.isPackageAllowedForAlerts(applicationContext, pkg)
         val universalListen = UpiNotificationModule.isUniversalListenAllApps(applicationContext)
         if (!universalListen) {
-            if (watched.isNotEmpty() && !explicitlyWatched) return
-        } else if (!explicitlyWatched && IGNORED_NON_PAYMENT_PACKAGES.contains(pkg.lowercase(Locale.ROOT))) {
+            if (!explicitlyWatched) return
+        } else if (!watched.contains(pkg) && IGNORED_NON_PAYMENT_PACKAGES.contains(pkg.lowercase(Locale.ROOT))) {
             return
         }
 
@@ -2497,6 +2271,16 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 return
             }
 
+            if (!UpiNotificationModule.isPackageAllowedForAlerts(context, pkg)) {
+                appendDiagnosticLog(
+                    context = context,
+                    pkg = pkg,
+                    preview = listOf(title, body).filter { it.isNotBlank() }.joinToString(" - ").take(140),
+                    outcome = "Ignored: App not selected in Manage Payment Apps"
+                )
+                return
+            }
+
             val outcome = UpiTextParser.inspectCredit(pkg, title, body)
             if (outcome.isSensitiveRedacted) {
                 context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -2512,26 +2296,6 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     outcome = "Ignored: \${outcome.rejectionReason ?: "Not a credit alert"}"
                 )
                 return
-            }
-
-            val qrConfig = UpiNotificationModule.getAddedQrConfig(context)
-            if (qrConfig.onlyAddedQr) {
-                val qrMatch = UpiTextParser.matchesAddedQr(
-                    packageName = pkg,
-                    rawText = parsed.rawText,
-                    addedQrVpa = qrConfig.vpa,
-                    allowedPackages = qrConfig.allowedPackages,
-                    linkedAccountLast4 = qrConfig.accountLast4
-                )
-                if (!qrMatch.matched) {
-                    appendDiagnosticLog(
-                        context = context,
-                        pkg = pkg,
-                        preview = parsed.rawText.take(140),
-                        outcome = "Ignored (Other QR): \${qrMatch.reason ?: "Does not match Added QR"}"
-                    )
-                    return
-                }
             }
 
             if (!markPaymentIfNew(context, pkg, parsed)) {
@@ -3081,41 +2845,14 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             packages.getString(i)?.let { next.add(it) }
         }
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putStringSet(KEY_WATCHED_PACKAGES, next).apply()
+        prefs.edit().putStringSet(KEY_WATCHED_PACKAGES, next).commit()
         promise.resolve(null)
     }
 
     @ReactMethod
     fun setUniversalListen(enabled: Boolean, promise: Promise) {
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_UNIVERSAL_LISTEN, enabled).apply()
-        promise.resolve(null)
-    }
-
-    @ReactMethod
-    fun setAddedQrConfig(
-        onlyAddedQr: Boolean,
-        vpa: String?,
-        businessName: String?,
-        accountLast4: String?,
-        allowedPackages: ReadableArray?,
-        promise: Promise
-    ) {
-        val nextPackages = mutableSetOf<String>()
-        if (allowedPackages != null) {
-            for (i in 0 until allowedPackages.size()) {
-                allowedPackages.getString(i)?.trim()?.takeIf { it.isNotEmpty() }?.let { nextPackages.add(it) }
-            }
-        }
-        val cleanLast4 = (accountLast4 ?: "").filter { it.isDigit() }.takeLast(4)
-        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putBoolean(KEY_ONLY_ADDED_QR, onlyAddedQr)
-            .putString(KEY_ADDED_QR_VPA, (vpa ?: "").trim())
-            .putString(KEY_ADDED_QR_NAME, (businessName ?: "").trim())
-            .putString(KEY_ADDED_QR_ACCOUNT_LAST4, cleanLast4)
-            .putStringSet(KEY_ADDED_QR_PACKAGES, nextPackages)
-            .commit()
+        prefs.edit().putBoolean(KEY_UNIVERSAL_LISTEN, enabled).commit()
         promise.resolve(null)
     }
 
@@ -3454,6 +3191,47 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                     items.add(Triple(pkg, label, Pair(iconUri, defaultCorePackages.contains(pkg))))
                 }
 
+                // Also probe known merchant & UPI payment apps that may not advertise a upi://pay intent
+                val knownPaymentPackages = listOf(
+                    "com.phonepe.app.business",
+                    "com.google.android.apps.nbu.paisa.merchant",
+                    "com.paytm.business",
+                    "com.bharatpe.merchant",
+                    "com.bharatpe.app",
+                    "com.postpe.app",
+                    "com.phonepe.app",
+                    "com.google.android.apps.nbu.paisa.user",
+                    "net.one97.paytm",
+                    "in.org.npci.upiapp",
+                    "in.amazon.mShop.android.shopping",
+                    "com.amazon.mShop.android.shopping",
+                    "com.dreamplug.androidapp",
+                    "com.whatsapp",
+                    "com.naviapp",
+                    "money.super.payments",
+                    "com.mobikwik_new",
+                    "com.myairtelapp",
+                    "com.jio.myjio",
+                    "com.freecharge.android",
+                    "com.fampay.in",
+                    "com.flipkart.android"
+                )
+                for (knownPkg in knownPaymentPackages) {
+                    if (knownPkg == selfPkg || !seen.add(knownPkg)) continue
+                    try {
+                        val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            pm.getApplicationInfo(knownPkg, PackageManager.ApplicationInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pm.getApplicationInfo(knownPkg, 0)
+                        }
+                        val appName = pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty()
+                        if (appName.isEmpty()) continue
+                        val iconUri = drawableToBase64Png(pm.getApplicationIcon(appInfo))
+                        items.add(Triple(knownPkg, appName, Pair(iconUri, defaultCorePackages.contains(knownPkg))))
+                    } catch (_: Exception) {}
+                }
+
                 // Also include the device's active SMS app if available for Bank SMS alerts
                 val smsPkg = try {
                     Telephony.Sms.getDefaultSmsPackage(reactContext)
@@ -3563,30 +3341,6 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_PLAY_CHIME = "play_chime"
         const val KEY_ANNOUNCE_APP_NAME = "announce_app_name"
         const val KEY_ANNOUNCE_PAYER_NAME = "announce_payer_name"
-        const val KEY_ONLY_ADDED_QR = "only_added_qr"
-        const val KEY_ADDED_QR_VPA = "added_qr_vpa"
-        const val KEY_ADDED_QR_NAME = "added_qr_name"
-        const val KEY_ADDED_QR_ACCOUNT_LAST4 = "added_qr_account_last4"
-        const val KEY_ADDED_QR_PACKAGES = "added_qr_packages"
-
-        data class NativeAddedQrConfig(
-            val onlyAddedQr: Boolean,
-            val vpa: String,
-            val businessName: String,
-            val accountLast4: String,
-            val allowedPackages: Set<String>
-        )
-
-        fun getAddedQrConfig(context: Context): NativeAddedQrConfig {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return NativeAddedQrConfig(
-                onlyAddedQr = prefs.getBoolean(KEY_ONLY_ADDED_QR, true),
-                vpa = prefs.getString(KEY_ADDED_QR_VPA, "") ?: "",
-                businessName = prefs.getString(KEY_ADDED_QR_NAME, "") ?: "",
-                accountLast4 = prefs.getString(KEY_ADDED_QR_ACCOUNT_LAST4, "") ?: "",
-                allowedPackages = prefs.getStringSet(KEY_ADDED_QR_PACKAGES, emptySet()) ?: emptySet()
-            )
-        }
 
         data class NativeBackendConfig(
             val backendUrl: String,
@@ -3642,7 +3396,18 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
 
         fun isUniversalListenAllApps(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getBoolean(KEY_UNIVERSAL_LISTEN, true)
+            return prefs.getBoolean(KEY_UNIVERSAL_LISTEN, false)
+        }
+
+        fun isPackageAllowedForAlerts(context: Context, pkg: String): Boolean {
+            val cleanPkg = pkg.trim().lowercase(Locale.ROOT)
+            if (cleanPkg.isEmpty()) return false
+            if (isUniversalListenAllApps(context)) return true
+            val watched = getWatchedPackages(context).map { it.trim().lowercase(Locale.ROOT) }.toSet()
+            if (cleanPkg == "sms.bank") {
+                return watched.contains("sms.bank") || watched.any { UpiTextParser.isSmsPackage(it) }
+            }
+            return watched.contains(cleanPkg)
         }
 
         @Volatile
@@ -3985,6 +3750,44 @@ module.exports = function withUpiNotificationListener(config) {
                 action: [{ $: { 'android:name': 'android.intent.action.SENDTO' } }],
                 data: [{ $: { 'android:scheme': 'smsto' } }],
             });
+        }
+
+        const queryPackages = [
+            'com.google.android.apps.nbu.paisa.user',
+            'com.google.android.apps.nbu.paisa.merchant',
+            'com.phonepe.app',
+            'com.phonepe.app.business',
+            'net.one97.paytm',
+            'com.paytm.business',
+            'com.bharatpe.merchant',
+            'com.bharatpe.app',
+            'com.postpe.app',
+            'in.org.npci.upiapp',
+            'in.amazon.mShop.android.shopping',
+            'com.amazon.mShop.android.shopping',
+            'com.dreamplug.androidapp',
+            'com.whatsapp',
+            'com.naviapp',
+            'money.super.payments',
+            'com.mobikwik_new',
+            'com.myairtelapp',
+            'com.jio.myjio',
+            'com.freecharge.android',
+            'com.fampay.in',
+            'com.flipkart.android',
+        ];
+        const queriesBlock = manifest.queries[0] || {};
+        if (!manifest.queries[0]) {
+            manifest.queries.push(queriesBlock);
+        }
+        queriesBlock.package = queriesBlock.package || [];
+        for (const pkgName of queryPackages) {
+            const exists = manifest.queries.some((q) =>
+                (q.package || []).some((p) => p.$?.['android:name'] === pkgName)
+            );
+            if (!exists) {
+                queriesBlock.package.push({ $: { 'android:name': pkgName } });
+            }
         }
 
         const app = manifest.application?.[0];

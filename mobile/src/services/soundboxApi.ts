@@ -316,8 +316,6 @@ export async function resolveQrChannelOnServer(
     ownerPin?: string;
     pairingCode?: string;
     rawQrUri?: string;
-    linkedAccountLast4?: string;
-    qrAllowedPackages?: string[];
     deviceName?: string;
     deviceId?: string;
     installationId?: string;

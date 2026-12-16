@@ -55,9 +55,7 @@ import { ThemePalette, getThemePalette } from '../constants/theme';
 import {
   WATCHED_UPI_APPS,
   dedupeTransactionsList,
-  inferQrProviderFromVpa,
   isNearDuplicatePayment,
-  matchesAddedQrFilter,
   parseUpiNotification,
   resolveSenderDisplayName,
 } from '../utils/upiParser';
@@ -94,7 +92,6 @@ import {
   subscribeToNativeRemoteEvents,
   subscribeToVolumeChanged,
   syncAudioPrefsToNative,
-  syncAddedQrConfigToNative,
   syncAutoMaxVolumeToNative,
   syncBackendConfigToNative,
   syncSoundboxActiveToNative,
@@ -252,8 +249,7 @@ const DEFAULT_SETTINGS: SoundboxSettings = {
   deviceName: detectDefaultDeviceName(),
   deviceRole: 'owner',
   androidListenerEnabled: true,
-  universalListenAllApps: true,
-  onlyAddedQrAlerts: true,
+  universalListenAllApps: false,
   foregroundServiceEnabled: true,
   hasSeenPreOnboarding: false,
   hasCompletedOnboarding: false,
@@ -408,8 +404,6 @@ interface SoundboxContextValue {
     vpa: string;
     merchantCode?: string;
     rawQrUri?: string;
-    linkedAccountLast4?: string;
-    qrAllowedPackages?: string[];
     ownerPin?: string;
     language?: VoiceLanguageCode;
   }) => Promise<void>;
@@ -638,6 +632,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           const mergedHydratedSettings: SoundboxSettings = {
             ...DEFAULT_SETTINGS,
             ...parsedSettings,
+            universalListenAllApps: false,
             deviceName: isLegacyGenericDeviceName(parsedSettings.deviceName)
               ? detectDefaultDeviceName()
               : parsedSettings.deviceName,
@@ -647,10 +642,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             ...(migratedFromLegacyDemo
               ? { hasCompletedOnboarding: false, isSoundboxActive: false }
               : {}),
-            onlyAddedQrAlerts:
-              typeof parsedSettings.onlyAddedQrAlerts === 'boolean'
-                ? parsedSettings.onlyAddedQrAlerts
-                : true,
           };
           setSettings(mergedHydratedSettings);
           if (!parsedSettings.subscription && hydratedSub) {
@@ -823,8 +814,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               merchantCode: merchantRef.current.merchantCode,
               language: merchantRef.current.language,
               rawQrUri: merchantRef.current.rawQrUri,
-              linkedAccountLast4: merchantRef.current.linkedAccountLast4,
-              qrAllowedPackages: merchantRef.current.qrAllowedPackages,
               deviceName: settingsRef.current.deviceName,
               deviceId: forceFresh ? undefined : authRef.current.deviceId || undefined,
             },
@@ -837,12 +826,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           const mergedMerchant: MerchantProfile = {
             ...resolved.merchant,
             ...(merchantRef.current.rawQrUri ? { rawQrUri: merchantRef.current.rawQrUri } : {}),
-            ...(merchantRef.current.linkedAccountLast4 !== undefined
-              ? { linkedAccountLast4: merchantRef.current.linkedAccountLast4 }
-              : {}),
-            ...(merchantRef.current.qrAllowedPackages !== undefined
-              ? { qrAllowedPackages: merchantRef.current.qrAllowedPackages }
-              : {}),
           };
           merchantRef.current = mergedMerchant;
           setMerchant(mergedMerchant);
@@ -1219,8 +1202,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
                 merchantCode: activeMerchant.merchantCode,
                 language: activeMerchant.language,
                 rawQrUri: activeMerchant.rawQrUri,
-                linkedAccountLast4: activeMerchant.linkedAccountLast4,
-                qrAllowedPackages: activeMerchant.qrAllowedPackages,
                 deviceName: settingsRef.current.deviceName,
                 deviceId: authRef.current.deviceId || undefined,
               },
@@ -1230,12 +1211,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             activeMerchant = {
               ...resolved.merchant,
               ...(activeMerchant.rawQrUri ? { rawQrUri: activeMerchant.rawQrUri } : {}),
-              ...(activeMerchant.linkedAccountLast4 !== undefined
-                ? { linkedAccountLast4: activeMerchant.linkedAccountLast4 }
-                : {}),
-              ...(activeMerchant.qrAllowedPackages !== undefined
-                ? { qrAllowedPackages: activeMerchant.qrAllowedPackages }
-                : {}),
             };
             await persistAuth({
               token: resolved.token,
@@ -1568,12 +1543,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             ...data.merchant,
             ...(merchantRef.current.rawQrUri
               ? { rawQrUri: merchantRef.current.rawQrUri }
-              : {}),
-            ...(merchantRef.current.linkedAccountLast4 !== undefined
-              ? { linkedAccountLast4: merchantRef.current.linkedAccountLast4 }
-              : {}),
-            ...(merchantRef.current.qrAllowedPackages !== undefined
-              ? { qrAllowedPackages: merchantRef.current.qrAllowedPackages }
               : {}),
           };
           setMerchant(mergedMerchant);
@@ -2152,10 +2121,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const effectivePackages = settings.universalListenAllApps
       ? []
       : settings.watchedPackages;
-    const resolvedQrPackages =
-      merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0
-        ? merchant.qrAllowedPackages
-        : inferQrProviderFromVpa(merchant.vpa).packages;
 
     const effectiveSoundboxActive =
       settings.isSoundboxActive && subscriptionSnapshot.status !== 'expired';
@@ -2164,15 +2129,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       await Promise.all([
         syncSoundboxActiveToNative(effectiveSoundboxActive),
         syncAutoMaxVolumeToNative(settings.autoMaxVolume),
-        syncUniversalListenToNative(settings.universalListenAllApps),
-        syncWatchedPackagesToNative(effectivePackages),
-        syncAddedQrConfigToNative({
-          onlyAddedQr: settings.onlyAddedQrAlerts,
-          vpa: merchant.vpa,
-          businessName: merchant.businessName,
-          accountLast4: merchant.linkedAccountLast4,
-          allowedPackages: resolvedQrPackages,
-        }),
+        syncUniversalListenToNative(false),
+        syncWatchedPackagesToNative(settings.watchedPackages || []),
         syncVoiceLanguageToNative(settings.language),
         syncVoiceNameToNative(settings.voiceIdentifier),
         syncAudioPrefsToNative({
@@ -2237,21 +2195,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     }
 
     const unsub = subscribeToAndroidUpiNotifications(
-      effectivePackages,
-      (parsed, alreadyAnnounced, packageName, nativeUploading) => {
-        if (settingsRef.current.onlyAddedQrAlerts) {
-          const qrMatch = matchesAddedQrFilter({
-            packageName,
-            rawText: parsed.rawText,
-            addedQrVpa: merchantRef.current.vpa,
-            allowedPackages: merchantRef.current.qrAllowedPackages,
-            linkedAccountLast4: merchantRef.current.linkedAccountLast4,
-          });
-          if (!qrMatch.matched) {
-            void refreshDiagnosticLog();
-            return;
-          }
-        }
+      settings.watchedPackages || [],
+      (parsed, alreadyAnnounced, _packageName, nativeUploading) => {
         const tx: PaymentTransaction = {
           id: `ntf_${parsed.utr || Date.now()}`,
           merchantId: merchantRef.current.merchantId,
@@ -2285,7 +2230,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     hydrated,
     settings.androidListenerEnabled,
     settings.universalListenAllApps,
-    settings.onlyAddedQrAlerts,
     settings.foregroundServiceEnabled,
     settings.isSoundboxActive,
     subscriptionSnapshot.status,
@@ -2301,9 +2245,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     settings.deviceRole,
     merchant.merchantId,
     merchant.businessName,
-    merchant.vpa,
-    merchant.linkedAccountLast4,
-    merchant.qrAllowedPackages,
     settings.deviceName,
     authSession.token,
     authSession.deviceId,
@@ -2351,8 +2292,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             merchantCode: merchant.merchantCode,
             language: merchant.language,
             rawQrUri: merchant.rawQrUri,
-            linkedAccountLast4: merchant.linkedAccountLast4,
-            qrAllowedPackages: merchant.qrAllowedPackages,
             deviceName: settingsRef.current.deviceName,
             deviceId: authRef.current.deviceId || undefined,
           },
@@ -2365,12 +2304,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         const merged: MerchantProfile = {
           ...res.merchant,
           ...(merchantRef.current.rawQrUri ? { rawQrUri: merchantRef.current.rawQrUri } : {}),
-          ...(merchantRef.current.linkedAccountLast4 !== undefined
-            ? { linkedAccountLast4: merchantRef.current.linkedAccountLast4 }
-            : {}),
-          ...(merchantRef.current.qrAllowedPackages !== undefined
-            ? { qrAllowedPackages: merchantRef.current.qrAllowedPackages }
-            : {}),
         };
         setMerchant(merged);
         setSyncError(null);
@@ -2410,8 +2343,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     merchant.merchantCode,
     merchant.language,
     merchant.rawQrUri,
-    merchant.linkedAccountLast4,
-    merchant.qrAllowedPackages,
     settings.backendUrl,
     authSession.token,
     resolveRetryTick,
@@ -2450,16 +2381,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             : vpaChanged
               ? undefined
               : prevMerchantSnapshot.rawQrUri,
-        qrAllowedPackages:
-          updates.qrAllowedPackages !== undefined
-            ? updates.qrAllowedPackages
-            : vpaChanged
-              ? undefined
-              : prevMerchantSnapshot.qrAllowedPackages,
-        linkedAccountLast4:
-          updates.linkedAccountLast4 !== undefined
-            ? updates.linkedAccountLast4.replace(/\D/g, '').slice(-4)
-            : prevMerchantSnapshot.linkedAccountLast4,
       };
       setMerchant(localNext);
       AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => { });
@@ -2495,14 +2416,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               ownerPin: updates.ownerPin,
               pairingCode: updates.pairingCode,
               rawQrUri: updates.rawQrUri ?? localNext.rawQrUri,
-              linkedAccountLast4:
-                updates.linkedAccountLast4 !== undefined
-                  ? localNext.linkedAccountLast4
-                  : undefined,
-              qrAllowedPackages:
-                updates.qrAllowedPackages !== undefined
-                  ? localNext.qrAllowedPackages
-                  : undefined,
               deviceName: settingsRef.current.deviceName,
               deviceId: prevAuthSnapshot.deviceId || undefined,
               updateMetadata: Boolean(
@@ -2510,9 +2423,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
                 updates.language ||
                 updates.ownerPin ||
                 updates.pairingCode ||
-                updates.rawQrUri !== undefined ||
-                updates.linkedAccountLast4 !== undefined ||
-                updates.qrAllowedPackages !== undefined
+                updates.rawQrUri !== undefined
               ),
             },
             vpaChanged ? null : prevAuthSnapshot.token
@@ -2523,12 +2434,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           const mergedMerchant: MerchantProfile = {
             ...resolved.merchant,
             ...(localNext.rawQrUri ? { rawQrUri: localNext.rawQrUri } : {}),
-            ...(localNext.linkedAccountLast4 !== undefined
-              ? { linkedAccountLast4: localNext.linkedAccountLast4 }
-              : {}),
-            ...(localNext.qrAllowedPackages !== undefined
-              ? { qrAllowedPackages: localNext.qrAllowedPackages }
-              : {}),
           };
           setMerchant(mergedMerchant);
           setSyncError(null);
@@ -2579,8 +2484,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             regeneratePairingCode: updates.regeneratePairingCode,
             pairingCode: updates.pairingCode,
             rawQrUri: updates.rawQrUri,
-            linkedAccountLast4: updates.linkedAccountLast4,
-            qrAllowedPackages: updates.qrAllowedPackages,
             ownerPin: updates.ownerPin,
           },
           authRef.current.token
@@ -2588,12 +2491,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         const mergedMerchant: MerchantProfile = {
           ...serverMerchant,
           ...(localNext.rawQrUri ? { rawQrUri: localNext.rawQrUri } : {}),
-          ...(localNext.linkedAccountLast4 !== undefined
-            ? { linkedAccountLast4: localNext.linkedAccountLast4 }
-            : {}),
-          ...(localNext.qrAllowedPackages !== undefined
-            ? { qrAllowedPackages: localNext.qrAllowedPackages }
-            : {}),
         };
         setMerchant(mergedMerchant);
         setSyncError(null);
@@ -2619,8 +2516,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       vpa: string;
       merchantCode?: string;
       rawQrUri?: string;
-      linkedAccountLast4?: string;
-      qrAllowedPackages?: string[];
       ownerPin?: string;
       language?: VoiceLanguageCode;
     }) => {
@@ -2631,8 +2526,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         vpa: cleanVpa,
         merchantCode: input.merchantCode?.trim() || '',
         rawQrUri: input.rawQrUri,
-        linkedAccountLast4: input.linkedAccountLast4,
-        qrAllowedPackages: input.qrAllowedPackages,
         ownerPin: input.ownerPin,
         language: input.language || settingsRef.current.language,
       });
@@ -2640,7 +2533,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: settingsRef.current.onlyAddedQrAlerts ?? true,
         deviceRole: 'owner',
         ...(settingsRef.current.subscription
           ? {}
@@ -2662,13 +2554,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         deviceRole: 'owner',
         deviceName: settingsRef.current.deviceName,
         deviceId: '',
-      });
-      await syncAddedQrConfigToNative({
-        onlyAddedQr: true,
-        vpa: '',
-        businessName: '',
-        accountLast4: '',
-        allowedPackages: [],
       });
     }
     if (wsRef.current) {
@@ -2757,7 +2642,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: settingsRef.current.onlyAddedQrAlerts ?? true,
         subscription: ensuredSub,
       };
       await updateSettings({
@@ -2766,7 +2650,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: settingsRef.current.onlyAddedQrAlerts ?? true,
         subscription: ensuredSub,
       });
 
@@ -2993,21 +2876,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       const parsed = parseUpiNotification(input);
       if (!parsed.isPaymentCredit) {
         return { accepted: false, reason: parsed.reason };
-      }
-      if (settingsRef.current.onlyAddedQrAlerts) {
-        const qrMatch = matchesAddedQrFilter({
-          packageName: input.packageName,
-          rawText: parsed.rawText,
-          addedQrVpa: merchantRef.current.vpa,
-          allowedPackages: merchantRef.current.qrAllowedPackages,
-          linkedAccountLast4: merchantRef.current.linkedAccountLast4,
-        });
-        if (!qrMatch.matched) {
-          return {
-            accepted: false,
-            reason: `Ignored (Other QR): ${qrMatch.reason || 'Does not match Added QR'}`,
-          };
-        }
       }
       const tx: PaymentTransaction = {
         id: `test_ntf_${Date.now()}`,

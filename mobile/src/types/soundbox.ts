@@ -118,8 +118,6 @@ export interface MerchantProfile {
   ownerPhone?: string | null;
   hasOwnerPin?: boolean;
   rawQrUri?: string;
-  linkedAccountLast4?: string;
-  qrAllowedPackages?: string[];
 }
 
 export interface NotificationDiagnosticEntry {
@@ -174,7 +172,6 @@ export interface SoundboxSettings {
   deviceRole: 'owner' | 'cashier';
   androidListenerEnabled: boolean;
   universalListenAllApps: boolean;
-  onlyAddedQrAlerts: boolean;
   foregroundServiceEnabled: boolean;
   hasSeenPreOnboarding?: boolean;
   hasCompletedOnboarding: boolean;
