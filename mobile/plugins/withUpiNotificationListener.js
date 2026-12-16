@@ -139,22 +139,23 @@ object UpiTextParser {
         "com.freecharge.android"
     )
 
-    private val MERCHANT_BUSINESS_PACKAGES = setOf(
-        "com.phonepe.app.business",
-        "com.paytm.business",
-        "com.google.android.apps.nbu.paisa.merchant",
-        "com.bharatpe.app",
-        "com.bharatpe.merchant",
-        "com.postpe.app"
-    )
-
     private val redactedRegex = Regex(
         """(sensitive\\s+notification\\s+content\\s+hidden|contents?\\s+hidden|hidden\\s+for\\s+your\\s+security)""",
         RegexOption.IGNORE_CASE
     )
 
+    private val promoSmsHeaderRegex = Regex(
+        """^(?:[A-Z]{2}-)?[A-Z0-9]{2,12}-P$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val promoOfferOrSpamRegex = Regex(
+        """\\b(offer|offers|promo|promos|promotional|discount|discounts|flat\\s+\\d+%|flat\\s+(?:₹|rs\\.?|inr\\.?)|up\\s*to\\s+(?:₹|rs\\.?|inr\\.?)|upto\\s+(?:₹|rs\\.?|inr\\.?)|save\\s+(?:up\\s*to\\s+|flat\\s+|extra\\s+)?(?:₹|rs\\.?|inr\\.?|\\d+%)|worth\\s+(?:up\\s*to\\s+)?(?:₹|rs\\.?|inr\\.?)|(?:\\d+%|(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?)\\s+off|off\\s+on\\b|flat\\s+off|instant\\s+off|coupon|coupons|voucher|vouchers|gift\\s*card|e-?gift|promo\\s*code|coupon\\s*code|deal\\s+of|deals|flash\\s+sale|mega\\s+sale|festive\\s+sale|bonanza|jackpot|bumper|lucky\\s+draw|giveaway|limited\\s+(?:time|period|offer)|hurry|ending\\s+soon|expires?\\s+(?:today|soon|on|in)|last\\s+chance|exclusive\\s+offer|special\\s+offer|t\\s*&\\s*c|t&c|terms\\s*(?:and|&)\\s*conditions?\\s+apply|cashback|cash\\s+back|scratch\\s*card|scratch\\s*(?:and|&)\\s*win|reward|rewards|rewarded|bonus|supercoins?|cred\\s+coins?|(?:reward|loyalty|paytm|cred|super|bonus)\\s+(?:points|coins)|spin\\s*(?:and|&|the)\\s*(?:win|wheel)|win\\s+(?:up\\s*to\\s+|upto\\s+)?(?:₹|rs\\.?|inr\\.?|cashback|reward|rewards|prize|prizes|gold|voucher)|won\\s+(?:₹|rs\\.?|inr\\.?|a\\s+(?:scratch|cashback|reward|prize|voucher|gift|coupon))|unlock(?:ed)?\\s+(?:a\\s+|your\\s+)?(?:₹|rs\\.?|reward|scratch|cashback|offer|voucher|deal)|claim\\s+(?:now|your|this|₹|rs\\.?|reward|cashback|bonus|voucher|prize)|redeem|congratulations|congrats|refer\\s*(?:and|&)?\\s*earn|referral|invite\\s+(?:friends|your\\s+friends)|earn\\s+(?:up\\s*to\\s+|upto\\s+|flat\\s+|extra\\s+)?(?:₹|rs\\.?|inr\\.?|\\d+%|cashback|reward|rewards|coins|points)|get\\s+(?:flat|instant|up\\s*to|upto|guaranteed|extra|free|your)?\\s*(?:₹|rs\\.?|inr\\.?|\\d+%)|get\\s+(?:flat|instant|free|extra)?\\s*(?:cashback|reward|rewards|loan|discount|voucher|vouchers|coupon|coins)|assured\\s+(?:₹|rs\\.?|cashback|reward|gift)|free\\s+(?:voucher|coupon|gift|reward|cashback|delivery|soundbox|subscription|plan|pack|recharge|gold|loan)|pre-?approved|pre\\s+approved|(?:personal|business|instant|home|gold|car|bike|education)\\s+loan|loan\\s+(?:of|up\\s*to|upto|offer|offers|approved|sanctioned|disbursed|credited|eligibility|amount|emi)|loans|credit\\s+limit|credit\\s+line|credit\\s+score|cibil|pay\\s+later|postpaid|no-?cost\\s+emi|emi\\s+(?:starts|starting|plan|offer)|apply\\s+now|zero\\s+(?:processing\\s+)?fee|processing\\s+fee|interest\\s+rate|per\\s+annum|p\\.a\\.|mutual\\s+fund|sip\\s+(?:plan|installment|investment|amount|due|started|starting)|invest\\s+(?:in\\s+)?(?:mutual\\s+fund|sip|digital\\s+gold|stocks)|digital\\s+gold|24k\\s+gold|insurance|term\\s+plan|health\\s+cover|policy\\s+premium|demat|ipo\\b|fixed\\s+deposit|complete\\s+(?:your\\s+)?kyc|kyc\\s+(?:pending|update|required)|soundbox\\s+(?:plan|rental|offer)|subscription\\s+(?:plan|pack|renewal)|add\\s+to\\s+cart|added\\s+to\\s+(?:your\\s+)?cart|wishlist|price\\s+drop|back\\s+in\\s+stock|order\\s+(?:placed|confirmed|shipped|dispatched|delivered|received)|out\\s+for\\s+delivery|shipment|tracking\\s+id|booking\\s+confirmed|bill\\s+received|invoice\\s+received|recharge\\s+(?:now|pack|plan|offer|with)|(?:mobile|dth|fastag)\\s+recharge\\s+offer|validity|unlimited\\s+calls|dream11|rummy|fantasy|poker|casino|betting|tournament|contest|prize\\s+pool|daily\\s+summary|weekly\\s+summary|monthly\\s+summary|today'?s\\s+(?:collection|total|sales|earnings|summary)|yesterday'?s\\s+(?:collection|total|sales|summary)|total\\s+(?:collection|sales|earnings)\\s+(?:for|today)|eod\\s+report|business\\s+report|shop\\s+now|buy\\s+now|order\\s+now|book\\s+now|grab\\s+now|avail\\s+now|play\\s+now|join\\s+now|know\\s+more|tap\\s+here|click\\s+here|install\\s+now|download\\s+(?:now|the\\s+app)|subscribe\\s+now|upgrade\\s+now|activate\\s+now|(?:i|we|they)\\s+(?:have\\s+|had\\s+|just\\s+|already\\s+)?received|(?:did\\s+you|have\\s+you)\\s+receive|please\\s+(?:send|pay|transfer))\\b|(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s*(?:-|–|to)\\s*(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?|https?://|www\\.|\\b(?:bit\\.ly|goo\\.gl|tinyurl\\.com|amzn\\.to|fkrt\\.it)/|(?:कैशबैक|ऑफर|इनाम|पुरस्कार|स्क्रैच\\s+कार्ड|लोन|बोनस|वाउचर|छूट|जीते|जीतें|क्लेम\\s+करें|रिचार्ज\\s+ऑफर)""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val creditRegex = Regex(
-        """\\b(received|recieved|credited|deposited|added|paid you|sent you|paid by|money received|payment received|settled|prapt|upi/cr|cr\\s+alert|you got)\\b|(?!\\s*card)\\bcredit\\s+alert\\b|\\b(?:sent|paid)\\s+(?:₹|rs\\.?|inr\\.?)?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+to\\s+(?:you|your\\s+(?:bank|account|a/?c|wallet|upi))\\b|\\bpayment\\s+of\\s+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+(?:from|by)\\b|\\bgot\\s+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?|(?:प्राप्त|जमा|मिले|मिळाले)""",
+        """\\b(received|recieved|credited|paid\\s+you|sent\\s+you|paid\\s+by|money\\s+received|payment\\s+received|new\\s+payment|prapt|upi/cr|cr\\s+alert|you\\s+got|credit\\s+alert)\\b|\\bdeposited\\s+(?:to|in|into)\\s+(?:your\\s+)?(?:[A-Za-z0-9&.\\s]{0,30}?)?(?:bank|a/?c|acct?|account)\\b|\\b(?:sent|paid)\\s+(?:₹|rs\\.?|inr\\.?)?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+to\\s+(?:you|your\\s+(?:bank|account|a/?c|wallet|upi))\\b|\\bpayment\\s+(?:of\\s+)?(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+(?:from|by)\\b|\\bgot\\s+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?|(?:प्राप्त|जमा|मिले|मिळाले)""",
         RegexOption.IGNORE_CASE
     )
     private val signalRegex = Regex(
@@ -162,7 +163,15 @@ object UpiTextParser {
         RegexOption.IGNORE_CASE
     )
     private val debitRegex = Regex(
-        """\\b(debited|paid to|sent to|you paid|you sent|transfer to|failed|declined|unsuccessful|pending|requested|requesting|collect request|mandate|autopay reminder|otp|one time password|verification code|refunded to customer|settlement initiated|settled to your bank)\\b|\\b(?:paid|sent)\\s+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+to\\s+(?!you\\b|your\\s+(?:bank|account|a/?c|wallet|upi)\\b)""",
+        """\\b(debited|withdrawn|deducted|spent|paid\\s+to|sent\\s+to|you\\s+paid|you\\s+sent|you\\s+transferred|transfer(?:red)?\\s+to|money\\s+sent|payment\\s+sent|sent\\s+successfully|paid\\s+successfully|payment\\s+made|purchase\\s+of|spent\\s+(?:at|on)|auto-?debited|bill\\s+paid|failed|declined|unsuccessful|rejected|cancelled|canceled|timed\\s*out|expired|reversed|reversal|will\\s+be\\s+credited|to\\s+be\\s+credited|credit\\s+pending|pending|in\\s+progress|on\\s+hold|awaiting|requested|requesting|collect\\s+request|payment\\s+request|pay\\s+request|money\\s+request|request\\s+(?:of|for|from|received)|approve\\s+(?:to\\s+)?pay|approve\\s+(?:the\\s+)?(?:payment|request)|decline\\s+request|enter\\s+(?:your\\s+)?upi\\s+pin|tap\\s+to\\s+pay|click\\s+(?:here\\s+)?to\\s+pay|pay\\s+now|bill\\s+(?:due|alert|reminder|payment)|payment\\s+(?:due|reminder)|emi\\s+(?:due|reminder|bounce)|overdue|outstanding\\s+(?:due|amount)|min(?:imum)?\\s+amt\\s+due|total\\s+amt\\s+due|statement\\s+(?:is\\s+)?generated|mandate|autopay|auto-?pay|upi\\s+lite\\s+top-?up|wallet\\s+load|added\\s+to\\s+(?:your\\s+)?(?:wallet|upi\\s+lite)|otp|one\\s+time\\s+password|verification\\s+code|do\\s+not\\s+share|mpin|upi\\s+pin|refunded\\s+to\\s+customer|settlement\\s+initiated|settled\\s+to\\s+(?:your\\s+)?bank|bank\\s+settlement|payout\\s+initiated|credit\\s+card)\\b|\\b(?:paid|sent|transferred)\\s+(?:₹|rs\\.?|inr\\.?)?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+to\\s+(?!you\\b|your\\s+(?:bank|account|a/?c|wallet|upi)\\b)|\\b(?:send|pay)\\s+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+(?:via|using|on|and)\\b|(?:डेबिट|काटे\\s+गए|कट\\s+गए|भेजे\\s+गए|भुगतान\\s+किया|अनुरोध|रिक्वेस्ट|विफल|असफल|अस्वीकृत|ओटीपी)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val knownUpiPaidShortRegex = Regex(
+        """\\b(?!you\\b|we\\b|i\\b|they\\b|bill\\b|emi\\b|order\\b|fee\\b|tax\\b|rent\\b|amount\\b|amt\\b|already\\b|just\\b|also\\b|now\\b|pay\\b|get\\b)[A-Za-z\\u0900-\\u0DFF][A-Za-z\\u0900-\\u0DFF.'-]{1,25}(?:\\s+[A-Za-z\\u0900-\\u0DFF][A-Za-z\\u0900-\\u0DFF.'-]{1,25}){0,3}\\s+(?:has\\s+)?paid\\s+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val knownUpiFromShortRegex = Regex(
+        """^(?:(?:phonepe(?:\\s+for)?\\s+business|phonepe|google\\s+pay(?:\\s+for\\s+business)?|gpay|paytm(?:\\s+for)?\\s+business|paytm|bhim|bharatpe|amazon\\s+pay|cred|whatsapp\\s+pay)\\s*[-:|–•]\\s*)?(?:(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s*[-:|–•\\s]+(?:from|by)\\s+[A-Za-z\\u0900-\\u0DFF][A-Za-z\\u0900-\\u0DFF\\s.'&-]{1,40}|(?:from|by)\\s+[A-Za-z\\u0900-\\u0DFF][A-Za-z\\u0900-\\u0DFF\\s.'&-]{1,40}\\s*[-:|–•\\s]+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?)(?:\\s*[|•].*)?$""",
         RegexOption.IGNORE_CASE
     )
     private val amountRegexPrimary = Regex(
@@ -170,7 +179,7 @@ object UpiTextParser {
         RegexOption.IGNORE_CASE
     )
     private val amountRegexFallback = Regex(
-        """(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited|added)\\s*[:\\s]*(?:₹|rs\\.?|inr\\.?)?\\s*([\\d,]+(?:\\.\\d{1,2})?)""",
+        """(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited)\\s*[:\\s]*(?:₹|rs\\.?|inr\\.?)?\\s*([\\d,]+(?:\\.\\d{1,2})?)""",
         RegexOption.IGNORE_CASE
     )
     private val vpaRegex = Regex("""\\b([a-zA-Z0-9._-]+@[a-zA-Z]{2,})\\b""")
@@ -416,20 +425,24 @@ object UpiTextParser {
             )
         }
 
-        val hasDebit = debitRegex.containsMatchIn(rawText)
-        val hasCredit = creditRegex.containsMatchIn(rawText)
-
-        if (hasDebit && !hasCredit) {
-            return NativeParseOutcome(rejectionReason = "Debit, OTP, or failed alert ignored")
+        if (SMS_PACKAGES.contains(packageName) && title.isNotBlank() && promoSmsHeaderRegex.matches(title.trim())) {
+            return NativeParseOutcome(rejectionReason = "Promotional SMS (-P) ignored")
         }
+
+        if (promoOfferOrSpamRegex.containsMatchIn(rawText)) {
+            return NativeParseOutcome(rejectionReason = "Promotional offer, cashback, loan, or non-payment alert ignored")
+        }
+
+        if (debitRegex.containsMatchIn(rawText)) {
+            return NativeParseOutcome(rejectionReason = "Debit, request, OTP, settlement, or failed alert ignored")
+        }
+
+        val hasCredit = creditRegex.containsMatchIn(rawText)
 
         val knownUpiShortFormat =
             KNOWN_UPI_PACKAGES.contains(packageName) &&
-            !hasDebit &&
             amountRegexPrimary.containsMatchIn(rawText) &&
-            (MERCHANT_BUSINESS_PACKAGES.contains(packageName) ||
-                Regex("""\\b(?:from|by)\\s+[A-Za-z0-9]""", RegexOption.IGNORE_CASE).containsMatchIn(rawText) ||
-                Regex("""\\b[A-Za-z]{2,}\\s+(?:has\\s+)?paid\\s+(?:₹|rs\\.?|inr\\.?)""", RegexOption.IGNORE_CASE).containsMatchIn(rawText))
+            (knownUpiPaidShortRegex.containsMatchIn(rawText) || knownUpiFromShortRegex.containsMatchIn(rawText))
 
         if (!hasCredit && !knownUpiShortFormat) {
             return NativeParseOutcome(rejectionReason = "No incoming payment credit keyword")
@@ -2197,6 +2210,7 @@ import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -2227,11 +2241,24 @@ class UpiNotificationListenerService : NotificationListenerService() {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
 
+        val category = notification.category
+        if (category != null && IGNORED_NOTIFICATION_CATEGORIES.contains(category)) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channelId = notification.channelId?.lowercase(Locale.ROOT).orEmpty()
+            if (channelId.isNotEmpty() && PROMO_CHANNEL_REGEX.containsMatchIn(channelId)) {
+                return
+            }
+        }
+
+        val watched = UpiNotificationModule.getWatchedPackages(applicationContext)
+        val qrPkgs = UpiNotificationModule.getAddedQrConfig(applicationContext).allowedPackages
+        val explicitlyWatched = watched.contains(pkg) || qrPkgs.contains(pkg)
         val universalListen = UpiNotificationModule.isUniversalListenAllApps(applicationContext)
         if (!universalListen) {
-            val watched = UpiNotificationModule.getWatchedPackages(applicationContext)
-            val qrPkgs = UpiNotificationModule.getAddedQrConfig(applicationContext).allowedPackages
-            if (watched.isNotEmpty() && !watched.contains(pkg) && !qrPkgs.contains(pkg)) return
+            if (watched.isNotEmpty() && !explicitlyWatched) return
+        } else if (!explicitlyWatched && IGNORED_NON_PAYMENT_PACKAGES.contains(pkg.lowercase(Locale.ROOT))) {
+            return
         }
 
         val extras = notification.extras ?: return
@@ -2308,6 +2335,69 @@ class UpiNotificationListenerService : NotificationListenerService() {
         private val networkExecutor = Executors.newSingleThreadExecutor()
         private val recentOsKeys = ConcurrentHashMap<String, Long>()
         private val dedupLock = Any()
+
+        private val IGNORED_NOTIFICATION_CATEGORIES = setOf(
+            Notification.CATEGORY_PROMO,
+            Notification.CATEGORY_RECOMMENDATION,
+            Notification.CATEGORY_SOCIAL,
+            Notification.CATEGORY_REMINDER,
+            Notification.CATEGORY_EVENT,
+            Notification.CATEGORY_PROGRESS,
+            Notification.CATEGORY_ALARM,
+            Notification.CATEGORY_CALL,
+            Notification.CATEGORY_TRANSPORT,
+            "navigation",
+            "stopwatch",
+            "workout"
+        )
+
+        private val PROMO_CHANNEL_REGEX = Regex(
+            """(?:^|[_\\-.\\s])(promo|promos|promotion|promotions|promotional|marketing|offer|offers|campaign|campaigns|advert|ads|banner|engagement|digest|newsletter|recommend|recommendations|cashback|reward|rewards|scratch|referral|deals|loan|loans|insurance|wealth|mutual|gold)(?:$|[_\\-.\\s])""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val IGNORED_NON_PAYMENT_PACKAGES = setOf(
+            "com.android.chrome",
+            "com.chrome.beta",
+            "com.chrome.dev",
+            "com.sec.android.app.sbrowser",
+            "org.mozilla.firefox",
+            "com.brave.browser",
+            "com.opera.browser",
+            "com.opera.mini.native",
+            "com.microsoft.emmx",
+            "com.ucmobile.intl",
+            "com.duckduckgo.mobile.android",
+            "com.kiwibrowser.browser",
+            "com.vivaldi.browser",
+            "com.instagram.android",
+            "com.facebook.katana",
+            "com.facebook.orca",
+            "com.facebook.lite",
+            "com.snapchat.android",
+            "com.twitter.android",
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "com.spotify.music",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "in.swiggy.android",
+            "com.application.zomato",
+            "com.grofers.customerapp",
+            "com.zeptonow.app",
+            "com.meesho.supply",
+            "com.myntra.android",
+            "com.nykaa.app",
+            "com.tul.tatacliq",
+            "com.ril.ajio",
+            "com.bigbasket.mobileapp",
+            "in.mohalla.sharechat",
+            "com.netflix.mediaclient",
+            "in.startv.hotstar",
+            "com.android.vending",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.gm"
+        )
 
         private fun markOsNotificationKeyIfNew(key: String, title: String, body: String): Boolean {
             val now = System.currentTimeMillis()

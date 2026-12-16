@@ -40,7 +40,7 @@ export function MerchantDrawer({
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'subscription' | 'invoices' | 'devices' | 'upi'>(
+  const [tab, setTab] = useState<'subscription' | 'invoices' | 'devices'>(
     'subscription'
   );
 
@@ -209,8 +209,8 @@ export function MerchantDrawer({
                   </span>
                 </div>
                 <div className="adm-dm-cell">
-                  <span className="adm-dm-label">UPI VOLUME</span>
-                  <span className="adm-dm-val">{formatINR(m.txVolume)}</span>
+                  <span className="adm-dm-label">DEVICES</span>
+                  <span className="adm-dm-val">{detail.devices.length}</span>
                 </div>
                 <div className="adm-dm-cell">
                   <span className="adm-dm-label">SUB LTV</span>
@@ -247,15 +247,6 @@ export function MerchantDrawer({
                   className={`adm-d-tab ${tab === 'devices' ? 'is-active' : ''}`}
                 >
                   Devices ({detail.devices.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'upi'}
-                  onClick={() => setTab('upi')}
-                  className={`adm-d-tab ${tab === 'upi' ? 'is-active' : ''}`}
-                >
-                  UPI ({detail.transactions.length})
                 </button>
               </div>
 
@@ -377,28 +368,6 @@ export function MerchantDrawer({
                               : 'Revoke'}
                           </button>
                         )}
-                      </div>
-                    ))}
-                  </div>
-                )
-              ) : null}
-
-              {tab === 'upi' ? (
-                detail.transactions.length === 0 ? (
-                  <div className="adm-empty">No UPI payments ingested yet.</div>
-                ) : (
-                  <div className="adm-drawer-list">
-                    {detail.transactions.map((tx) => (
-                      <div key={tx.id} className="adm-drawer-item">
-                        <div>
-                          <div className="adm-primary-cell">{tx.payerName}</div>
-                          <div className="adm-sub-cell">
-                            {tx.appName} • {tx.utr} • {formatDate(tx.createdAt)}
-                          </div>
-                        </div>
-                        <div className="adm-mono-cell" style={{ color: '#0e9f6e' }}>
-                          +{formatINR(tx.amount)}
-                        </div>
                       </div>
                     ))}
                   </div>

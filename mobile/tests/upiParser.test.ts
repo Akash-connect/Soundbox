@@ -497,3 +497,155 @@ test('extracts real customer sender names across UPI notifications and Bank SMS 
     'Anita Verma'
   );
 });
+
+test('strictly rejects promotional offers, cashback, loans, scratch cards, collect requests, and summaries', () => {
+  const rejectedSamples = [
+    // Merchant app business loans & promos (previously bypassed via MERCHANT_BUSINESS_PACKAGES)
+    {
+      packageName: 'com.paytm.business',
+      title: 'Paytm for Business',
+      body: 'Get instant business loan up to ₹5,00,000 at low interest rates!',
+    },
+    {
+      packageName: 'com.phonepe.app.business',
+      title: 'PhonePe Business',
+      body: 'Upgrade to PhonePe Soundbox plan at just ₹1 today!',
+    },
+    {
+      packageName: 'com.bharatpe.merchant',
+      title: 'BharatPe',
+      body: '₹12,450 settled to your bank account',
+    },
+    {
+      packageName: 'com.phonepe.app.business',
+      title: 'Daily Collection Summary',
+      body: "Today's total collection: ₹8,500 received from 19 payments",
+    },
+    // Cashback, scratch cards, vouchers, rewards
+    {
+      packageName: 'net.one97.paytm',
+      title: 'Paytm',
+      body: 'Congratulations! You received ₹100 cashback offer on electricity bill',
+    },
+    {
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'You got a scratch card worth up to ₹1,000!',
+      body: 'Tap to scratch & win reward',
+    },
+    {
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Google Pay',
+      body: 'You got ₹50 cashback for paying Ramesh',
+    },
+    {
+      packageName: 'com.dreamplug.androidapp',
+      title: 'CRED',
+      body: 'You received ₹250 cashback reward! Claim now',
+    },
+    {
+      packageName: 'in.amazon.mShop.android.shopping',
+      title: 'Amazon Pay',
+      body: 'Save ₹500 on headphones from Boat today',
+    },
+    {
+      packageName: 'in.amazon.mShop.android.shopping',
+      title: 'Amazon Pay',
+      body: 'Flat ₹200 cashback credited on your order!',
+    },
+    {
+      packageName: 'com.flipkart.android',
+      title: 'Flipkart',
+      body: 'Order confirmed: Received order worth ₹1,999. Out for delivery',
+    },
+    // Collect requests & payment requests (even when phrased with "received")
+    {
+      packageName: 'com.phonepe.app',
+      title: 'Collect Request Received',
+      body: 'Collect request of ₹2,000 received from Unknown Caller. Tap to pay',
+    },
+    {
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Google Pay',
+      body: 'Rahul requested ₹500 from you',
+    },
+    // Failed / reversal / mandate / wallet self-load
+    {
+      packageName: 'net.one97.paytm',
+      title: 'Paytm',
+      body: 'Payment of ₹500 failed. If debited, ₹500 will be credited back in 3-5 working days.',
+    },
+    {
+      packageName: 'com.phonepe.app',
+      title: 'PhonePe',
+      body: 'Autopay mandate added for ₹599 with Jio',
+    },
+    {
+      packageName: 'net.one97.paytm',
+      title: 'Paytm Wallet',
+      body: '₹1,000 added to your Paytm Wallet from HDFC Bank',
+    },
+    // Promotional SMS, loan SMS, phishing URLs, credit card alerts
+    {
+      packageName: 'sms.bank',
+      title: 'AX-HDFCBK-P',
+      body: 'Rs. 1,000 bonus credited to your account today!',
+    },
+    {
+      packageName: 'sms.bank',
+      title: 'AD-HDFCBK',
+      body: 'Pre-approved Personal Loan up to Rs. 5,00,000 credited in 10 seconds! Apply now: https://bit.ly/demo',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'HDFC Bank',
+      body: 'HDFC Credit Card Alert: Rs. 500 reward points credited on statement',
+    },
+    // WhatsApp casual chat mentioning money
+    {
+      packageName: 'com.whatsapp',
+      title: 'Amit',
+      body: 'Bhai I received ₹500 from client just now',
+    },
+    // Hindi promo
+    {
+      packageName: 'com.phonepe.app',
+      title: 'PhonePe',
+      body: 'बधाई हो! ₹500 तक का कैशबैक ऑफर प्राप्त करें',
+    },
+  ];
+
+  for (const sample of rejectedSamples) {
+    const parsed = parseUpiNotification(sample);
+    assert.equal(
+      parsed.isPaymentCredit,
+      false,
+      `Expected false for non-credit sample (${sample.title} | ${sample.body}), got true (reason=${parsed.reason})`
+    );
+  }
+});
+
+test('preserves genuine customer credits and bank credit SMS even with remark/disclaimer variants', () => {
+  const sbiWithQuestion = parseUpiNotification({
+    packageName: 'sms.bank',
+    title: 'VK-SBIUPI',
+    body: 'Dear UPI user, A/C *X9115 credited by 2500.0 on date 16Dec26 trf from rahul@ybl Refno 632145789612. If not u? call 1800111109.',
+  });
+  assert.equal(sbiWithQuestion.isPaymentCredit, true);
+  assert.equal(sbiWithQuestion.amount, 2500);
+
+  const bankDeposit = parseUpiNotification({
+    packageName: 'sms.bank',
+    title: 'AD-HDFCBK-S',
+    body: 'INR 5,000.00 deposited in your HDFC Bank A/c XX1234 on 16-12-26. Avl Bal INR 30,000.00',
+  });
+  assert.equal(bankDeposit.isPaymentCredit, true);
+  assert.equal(bankDeposit.amount, 5000);
+
+  const rechargeShopPayment = parseUpiNotification({
+    packageName: 'com.google.android.apps.nbu.paisa.merchant',
+    title: 'Google Pay for Business',
+    body: 'Suresh paid you ₹299',
+  });
+  assert.equal(rechargeShopPayment.isPaymentCredit, true);
+  assert.equal(rechargeShopPayment.amount, 299);
+});

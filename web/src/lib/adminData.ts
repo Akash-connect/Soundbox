@@ -34,13 +34,12 @@ export interface AdminMerchantRow {
   subscription: AdminSubscriptionSummary;
   deviceCount: number;
   cashierCount: number;
-  txCount: number;
-  txVolume: number;
 }
 
 export interface AdminInvoiceRow {
   id: string;
   merchantId: string;
+  businessName?: string;
   title: string;
   planId: string;
   amount: number;
@@ -48,6 +47,25 @@ export interface AdminInvoiceRow {
   status: string;
   paymentMethod: string;
   externalPaymentId: string | null;
+  createdAt: string;
+}
+
+export interface AdminDeletionRequestRow {
+  id: string;
+  phone: string;
+  vpa: string | null;
+  scope: string;
+  reason: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface AdminAuditLogRow {
+  id: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
   createdAt: string;
 }
 
@@ -60,19 +78,6 @@ export interface AdminDeviceRow {
   cashierPhone: string | null;
   revoked: boolean;
   lastSeenAt: string;
-  createdAt: string;
-}
-
-export interface AdminTransactionRow {
-  id: string;
-  merchantId: string;
-  businessName: string;
-  amount: number;
-  appName: string;
-  payerName: string;
-  source: string;
-  utr: string;
-  status: string;
   createdAt: string;
 }
 
@@ -91,10 +96,9 @@ export interface AdminOverviewMetrics {
   totalDevices: number;
   totalDevicesRegistered: number;
   activeCashiers: number;
-  todayUpiVolume: number;
-  todayUpiCount: number;
-  allTimeUpiVolume: number;
-  allTimeUpiCount: number;
+  expiringSoonCount: number;
+  failedMandatesCount: number;
+  pendingDeletionCount: number;
   planBreakdown: Array<{
     planId: AdminPlanId;
     label: string;
@@ -102,19 +106,15 @@ export interface AdminOverviewMetrics {
     mrrShare: number;
     pct: number;
   }>;
-  appVolumeBreakdown: Array<{
-    appName: string;
-    volume: number;
-    count: number;
-    pct: number;
-  }>;
 }
 
 export interface AdminDashboardSnapshot {
   overview: AdminOverviewMetrics;
   merchants: AdminMerchantRow[];
-  recentTransactions: AdminTransactionRow[];
   devices: AdminDeviceRow[];
+  recentInvoices: AdminInvoiceRow[];
+  deletionRequests: AdminDeletionRequestRow[];
+  auditLogs: AdminAuditLogRow[];
   fetchedAt: string;
 }
 
@@ -122,7 +122,6 @@ export interface AdminMerchantDetail {
   merchant: AdminMerchantRow;
   invoices: AdminInvoiceRow[];
   devices: AdminDeviceRow[];
-  transactions: AdminTransactionRow[];
 }
 
 const EXCLUDED_DEMO_MERCHANT_ID = 'demo-merchant';
@@ -294,8 +293,6 @@ function mapMerchantRow(r: Record<string, unknown>): AdminMerchantRow {
     },
     deviceCount: Number(r.device_count || 0),
     cashierCount: Number(r.cashier_count || 0),
-    txCount: Number(r.tx_count || 0),
-    txVolume: Number(r.tx_volume || 0),
   };
 }
 
@@ -330,9 +327,7 @@ function buildMerchantSelectSql(hasInstallCol: boolean, whereClause = ''): strin
       COALESCE(inv.ltv_amount, 0) AS ltv_amount,
       COALESCE(inv.invoice_count, 0) AS invoice_count,
       COALESCE(dev.device_count, 0) AS device_count,
-      COALESCE(dev.cashier_count, 0) AS cashier_count,
-      COALESCE(tx.tx_count, 0) AS tx_count,
-      COALESCE(tx.tx_volume, 0) AS tx_volume
+      COALESCE(dev.cashier_count, 0) AS cashier_count
     FROM merchants m
     LEFT JOIN merchant_subscriptions ms ON ms.merchant_id = m.merchant_id
     LEFT JOIN (
@@ -349,13 +344,6 @@ function buildMerchantSelectSql(hasInstallCol: boolean, whereClause = ''): strin
       FROM dedup_active_devices
       GROUP BY merchant_id
     ) dev ON dev.merchant_id = m.merchant_id
-    LEFT JOIN (
-      SELECT merchant_id,
-             COUNT(*) AS tx_count,
-             COALESCE(SUM(amount), 0) AS tx_volume
-      FROM transactions
-      GROUP BY merchant_id
-    ) tx ON tx.merchant_id = m.merchant_id
     WHERE m.merchant_id <> '${EXCLUDED_DEMO_MERCHANT_ID}'
     ${whereClause}
   `;
@@ -363,6 +351,25 @@ function buildMerchantSelectSql(hasInstallCol: boolean, whereClause = ''): strin
 
 export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapshot> {
   const pool = requirePool();
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS account_deletion_requests (
+      id TEXT PRIMARY KEY,
+      phone TEXT NOT NULL,
+      vpa TEXT,
+      scope TEXT NOT NULL,
+      reason TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id TEXT PRIMARY KEY,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
   const hasInstallCol = await hasDeviceInstallationColumn(pool);
   const dedupCte = buildDedupActiveDevicesCte(hasInstallCol);
 
@@ -370,11 +377,10 @@ export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapsho
     merchantsRes,
     devicesRes,
     deviceAggRes,
-    recentTxRes,
-    aggTxRes,
-    todayTxRes,
-    appSplitRes,
     invAggRes,
+    recentInvRes,
+    delReqRes,
+    auditRes,
   ] = await Promise.all([
     pool.query(`${buildMerchantSelectSql(hasInstallCol)} ORDER BY m.created_at DESC`),
     pool.query(`
@@ -403,51 +409,31 @@ export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapsho
       FROM dedup_active_devices
     `),
     pool.query(
-      `SELECT
-        t.id,
-        t.merchant_id,
-        COALESCE(m.business_name, t.merchant_id) AS business_name,
-        t.amount,
-        t.app_name,
-        t.payer_name,
-        t.source,
-        t.utr,
-        t.status,
-        t.created_at
-      FROM transactions t
-      LEFT JOIN merchants m ON m.merchant_id = t.merchant_id
-      WHERE t.merchant_id <> $1
-      ORDER BY t.created_at DESC
-      LIMIT 250`,
-      [EXCLUDED_DEMO_MERCHANT_ID]
-    ),
-    pool.query(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS vol
-       FROM transactions
-       WHERE merchant_id <> $1`,
-      [EXCLUDED_DEMO_MERCHANT_ID]
-    ),
-    pool.query(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS vol
-       FROM transactions
-       WHERE merchant_id <> $1
-         AND created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'`,
-      [EXCLUDED_DEMO_MERCHANT_ID]
-    ),
-    pool.query(
-      `SELECT app_name, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS vol
-       FROM transactions
-       WHERE merchant_id <> $1
-       GROUP BY app_name
-       ORDER BY vol DESC
-       LIMIT 8`,
-      [EXCLUDED_DEMO_MERCHANT_ID]
-    ),
-    pool.query(
       `SELECT COALESCE(SUM(CASE WHEN status = 'PAID' THEN amount ELSE 0 END), 0) AS total_rev
        FROM subscription_invoices
        WHERE merchant_id <> $1`,
       [EXCLUDED_DEMO_MERCHANT_ID]
+    ),
+    pool.query(
+      `SELECT i.*, COALESCE(m.business_name, i.merchant_id) AS business_name
+       FROM subscription_invoices i
+       LEFT JOIN merchants m ON m.merchant_id = i.merchant_id
+       WHERE i.merchant_id <> $1
+       ORDER BY i.created_at DESC
+       LIMIT 250`,
+      [EXCLUDED_DEMO_MERCHANT_ID]
+    ),
+    pool.query(
+      `SELECT id, phone, vpa, scope, reason, status, created_at
+       FROM account_deletion_requests
+       ORDER BY created_at DESC
+       LIMIT 100`
+    ),
+    pool.query(
+      `SELECT id, action, target_type, target_id, summary, created_at
+       FROM admin_audit_logs
+       ORDER BY created_at DESC
+       LIMIT 150`
     ),
   ]);
 
@@ -465,19 +451,6 @@ export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapsho
     revoked: Boolean(d.revoked),
     lastSeenAt: new Date(d.last_seen_at).toISOString(),
     createdAt: new Date(d.created_at).toISOString(),
-  }));
-
-  const recentTransactions: AdminTransactionRow[] = recentTxRes.rows.map((t) => ({
-    id: String(t.id),
-    merchantId: String(t.merchant_id),
-    businessName: String(t.business_name || t.merchant_id),
-    amount: Number(t.amount || 0),
-    appName: String(t.app_name || '—'),
-    payerName: String(t.payer_name || '—'),
-    source: String(t.source || '—'),
-    utr: String(t.utr || ''),
-    status: String(t.status || '—'),
-    createdAt: new Date(t.created_at).toISOString(),
   }));
 
   const totalMerchants = merchants.length;
@@ -526,12 +499,66 @@ export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapsho
   const totalDevicesRegistered = Number(deviceAggRes.rows[0]?.total_registered || 0);
   const totalDevices = Number(deviceAggRes.rows[0]?.active_devices || 0);
   const activeCashiers = Number(deviceAggRes.rows[0]?.active_cashiers || 0);
-
-  const allTimeUpiCount = Number(aggTxRes.rows[0]?.cnt || 0);
-  const allTimeUpiVolume = Number(aggTxRes.rows[0]?.vol || 0);
-  const todayUpiCount = Number(todayTxRes.rows[0]?.cnt || 0);
-  const todayUpiVolume = Number(todayTxRes.rows[0]?.vol || 0);
   const totalSubscriptionRevenue = Number(invAggRes.rows[0]?.total_rev || 0);
+
+  const nowMs = Date.now();
+  const soonWindowMs = 48 * 60 * 60 * 1000;
+  let expiringSoonCount = 0;
+  let failedMandatesCount = 0;
+  for (const m of merchants) {
+    if (m.subscription.status === 'trial' || m.subscription.status === 'active') {
+      const endIso = m.subscription.currentPeriodEnd ?? m.subscription.trialEndsAt;
+      if (endIso) {
+        const diff = new Date(endIso).getTime() - nowMs;
+        if (diff > 0 && diff <= soonWindowMs) {
+          expiringSoonCount += 1;
+        }
+      }
+    }
+    const ms = (m.subscription.mandateStatus || '').toLowerCase();
+    if (
+      m.subscription.planId !== 'none' &&
+      m.subscription.status !== 'cancelled' &&
+      ['failed', 'halted', 'paused', 'cancelled'].includes(ms)
+    ) {
+      failedMandatesCount += 1;
+    }
+  }
+
+  const recentInvoices: AdminInvoiceRow[] = recentInvRes.rows.map((inv) => ({
+    id: String(inv.id),
+    merchantId: String(inv.merchant_id),
+    businessName: String(inv.business_name || inv.merchant_id),
+    title: String(inv.title || '—'),
+    planId: String(inv.plan_id || '—'),
+    amount: Number(inv.amount || 0),
+    creditApplied: Number(inv.credit_applied || 0),
+    status: String(inv.status || '—'),
+    paymentMethod: String(inv.payment_method || '—'),
+    externalPaymentId: inv.external_payment_id ? String(inv.external_payment_id) : null,
+    createdAt: new Date(inv.created_at).toISOString(),
+  }));
+
+  const deletionRequests: AdminDeletionRequestRow[] = delReqRes.rows.map((r) => ({
+    id: String(r.id),
+    phone: String(r.phone),
+    vpa: r.vpa ? String(r.vpa) : null,
+    scope: String(r.scope || 'full_account'),
+    reason: r.reason ? String(r.reason) : null,
+    status: String(r.status || 'PENDING'),
+    createdAt: new Date(r.created_at).toISOString(),
+  }));
+
+  const pendingDeletionCount = deletionRequests.filter((r) => r.status === 'PENDING').length;
+
+  const auditLogs: AdminAuditLogRow[] = auditRes.rows.map((a) => ({
+    id: String(a.id),
+    action: String(a.action),
+    targetType: String(a.target_type),
+    targetId: String(a.target_id),
+    summary: String(a.summary),
+    createdAt: new Date(a.created_at).toISOString(),
+  }));
 
   const breakdownSpecs: Array<{ planId: AdminPlanId; label: string }> = [
     { planId: 'annual', label: 'Annual Pro' },
@@ -554,16 +581,6 @@ export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapsho
     };
   });
 
-  const appVolumeBreakdown = appSplitRes.rows.map((a) => {
-    const vol = Number(a.vol || 0);
-    return {
-      appName: String(a.app_name || '—'),
-      volume: vol,
-      count: Number(a.cnt || 0),
-      pct: allTimeUpiVolume > 0 ? Math.round((vol / allTimeUpiVolume) * 100) : 0,
-    };
-  });
-
   return {
     overview: {
       dataSource: 'postgres',
@@ -580,16 +597,16 @@ export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapsho
       totalDevices,
       totalDevicesRegistered,
       activeCashiers,
-      todayUpiVolume,
-      todayUpiCount,
-      allTimeUpiVolume,
-      allTimeUpiCount,
+      expiringSoonCount,
+      failedMandatesCount,
+      pendingDeletionCount,
       planBreakdown,
-      appVolumeBreakdown,
     },
     merchants,
-    recentTransactions,
     devices,
+    recentInvoices,
+    deletionRequests,
+    auditLogs,
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -602,7 +619,7 @@ export async function getAdminMerchantDetail(
   const hasInstallCol = await hasDeviceInstallationColumn(pool);
   const merchantDedupCte = buildDedupActiveDevicesCte(hasInstallCol, 'AND d.merchant_id = $1');
 
-  const [merchantRes, invRes, devRes, txRes] = await Promise.all([
+  const [merchantRes, invRes, devRes] = await Promise.all([
     pool.query(
       `${buildMerchantSelectSql(hasInstallCol, 'AND m.merchant_id = $1')} LIMIT 1`,
       [merchantId]
@@ -617,15 +634,6 @@ export async function getAdminMerchantDetail(
        FROM dedup_active_devices d
        LEFT JOIN merchants m ON m.merchant_id = d.merchant_id
        ORDER BY d.last_seen_at DESC, d.created_at DESC`,
-      [merchantId]
-    ),
-    pool.query(
-      `SELECT t.*, m.business_name
-       FROM transactions t
-       LEFT JOIN merchants m ON m.merchant_id = t.merchant_id
-       WHERE t.merchant_id = $1
-       ORDER BY t.created_at DESC
-       LIMIT 50`,
       [merchantId]
     ),
   ]);
@@ -657,18 +665,6 @@ export async function getAdminMerchantDetail(
       revoked: Boolean(d.revoked),
       lastSeenAt: new Date(d.last_seen_at).toISOString(),
       createdAt: new Date(d.created_at).toISOString(),
-    })),
-    transactions: txRes.rows.map((t) => ({
-      id: String(t.id),
-      merchantId: String(t.merchant_id),
-      businessName: String(t.business_name || merchant.businessName),
-      amount: Number(t.amount || 0),
-      appName: String(t.app_name || '—'),
-      payerName: String(t.payer_name || '—'),
-      source: String(t.source || '—'),
-      utr: String(t.utr || ''),
-      status: String(t.status || '—'),
-      createdAt: new Date(t.created_at).toISOString(),
     })),
   };
 }
@@ -761,6 +757,62 @@ export async function performMerchantAdminAction(input: {
       [input.merchantId]
     );
   }
+
+  await recordAdminAudit(
+    pool,
+    input.action,
+    'merchant',
+    input.merchantId,
+    input.planId ? `${input.action} (${input.planId})` : input.action
+  );
+}
+
+async function recordAdminAudit(
+  pool: Pool,
+  action: string,
+  targetType: string,
+  targetId: string,
+  summary: string
+): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id TEXT PRIMARY KEY,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  const id = `AUD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  await pool.query(
+    `INSERT INTO admin_audit_logs (id, action, target_type, target_id, summary) VALUES ($1, $2, $3, $4, $5)`,
+    [id, action, targetType, targetId, summary]
+  );
+}
+
+export async function restoreDeviceAdminAction(deviceId: string): Promise<void> {
+  const pool = requirePool();
+  await pool.query(`UPDATE devices SET revoked = FALSE WHERE device_id = $1`, [deviceId]);
+  await recordAdminAudit(pool, 'restore_device', 'device', deviceId, `Restored device ${deviceId}`);
+}
+
+export async function updateDeletionRequestStatusAction(
+  requestId: string,
+  status: 'PROCESSED' | 'DISMISSED'
+): Promise<void> {
+  const pool = requirePool();
+  await pool.query(`UPDATE account_deletion_requests SET status = $2 WHERE id = $1`, [
+    requestId,
+    status,
+  ]);
+  await recordAdminAudit(
+    pool,
+    status === 'PROCESSED' ? 'process_deletion' : 'dismiss_deletion',
+    'deletion_request',
+    requestId,
+    `Marked deletion request ${requestId} as ${status}`
+  );
 }
 
 export async function revokeDeviceAdminAction(deviceId: string): Promise<void> {
@@ -808,4 +860,5 @@ export async function revokeDeviceAdminAction(deviceId: string): Promise<void> {
        )`,
     [row.merchant_id, row.role, deviceId, row.cashier_phone ?? null, row.device_name ?? '']
   );
+  await recordAdminAudit(pool, 'revoke_device', 'device', deviceId, `Revoked device ${deviceId} (${row.merchant_id})`);
 }

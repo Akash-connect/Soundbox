@@ -4,7 +4,7 @@ import '@/styles/admin.css';
 
 export const metadata: Metadata = {
   title: 'Admin Console — BOL PAISA',
-  description: 'Merchant subscriptions, Razorpay AutoPay mandates, counter devices, and UPI telemetry.',
+  description: 'Merchant subscriptions, Razorpay AutoPay mandates, and counter devices.',
   robots: { index: false, follow: false },
 };
 

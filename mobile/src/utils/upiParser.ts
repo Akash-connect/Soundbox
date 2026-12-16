@@ -75,15 +75,6 @@ const KNOWN_UPI_PACKAGES = new Set([
   'com.whizdm.moneyview.loans',
 ]);
 
-const MERCHANT_BUSINESS_PACKAGES = new Set([
-  'com.phonepe.app.business',
-  'com.paytm.business',
-  'com.google.android.apps.nbu.paisa.merchant',
-  'com.bharatpe.app',
-  'com.bharatpe.merchant',
-  'com.postpe.app',
-]);
-
 const PACKAGE_TO_APP: Record<string, string> = {
   'com.phonepe.app.business': 'PhonePe',
   'com.phonepe.app': 'PhonePe',
@@ -257,12 +248,25 @@ export const MANAGE_PAYMENT_APP_GROUPS: PaymentAppMonitorGroup[] = [
 ];
 
 const CREDIT_KEYWORDS =
-  /\b(received|recieved|credited|deposited|added|paid you|sent you|paid by|money received|payment received|settled|prapt|upi\/cr|cr\s+alert|you got)\b|(?!\s*card)\bcredit\s+alert\b|\b(?:sent|paid)\s+(?:₹|rs\.?|inr\.?)?\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?:you|your\s+(?:bank|account|a\/?c|wallet|upi))\b|\bpayment\s+of\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+(?:from|by)\b|\bgot\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?|(?:प्राप्त|जमा|मिले|मिळाले)/i;
+  /\b(received|recieved|credited|paid\s+you|sent\s+you|paid\s+by|money\s+received|payment\s+received|new\s+payment|prapt|upi\/cr|cr\s+alert|you\s+got|credit\s+alert)\b|\bdeposited\s+(?:to|in|into)\s+(?:your\s+)?(?:[A-Za-z0-9&.\s]{0,30}?)?(?:bank|a\/?c|acct?|account)\b|\b(?:sent|paid)\s+(?:₹|rs\.?|inr\.?)?\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?:you|your\s+(?:bank|account|a\/?c|wallet|upi))\b|\bpayment\s+(?:of\s+)?(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+(?:from|by)\b|\bgot\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?|(?:प्राप्त|जमा|मिले|मिळाले)/i;
 
 const CURRENCY_OR_UPI_SIGNAL = /(₹|rs\.?|inr\.?|\bupi\b|\ba\/?c\b|\bacct?\b|\baccount\b|\butr\b|\bvpa\b|\bimps\b|\bneft\b|रुपये)/i;
 
+// Unconditionally rejected debit, outgoing, collect-request, pending, failure, mandate, OTP, and own-settlement alerts.
 const DEBIT_OR_NON_CREDIT_KEYWORDS =
-  /\b(debited|paid to|sent to|you paid|you sent|transfer to|failed|declined|unsuccessful|pending|requested|requesting|collect request|mandate|autopay reminder|otp|one time password|verification code|refunded to customer|settlement initiated|settled to your bank)\b|\b(?:paid|sent)\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?!you\b|your\s+(?:bank|account|a\/?c|wallet|upi)\b)/i;
+  /\b(debited|withdrawn|deducted|spent|paid\s+to|sent\s+to|you\s+paid|you\s+sent|you\s+transferred|transfer(?:red)?\s+to|money\s+sent|payment\s+sent|sent\s+successfully|paid\s+successfully|payment\s+made|purchase\s+of|spent\s+(?:at|on)|auto-?debited|bill\s+paid|failed|declined|unsuccessful|rejected|cancelled|canceled|timed\s*out|expired|reversed|reversal|will\s+be\s+credited|to\s+be\s+credited|credit\s+pending|pending|in\s+progress|on\s+hold|awaiting|requested|requesting|collect\s+request|payment\s+request|pay\s+request|money\s+request|request\s+(?:of|for|from|received)|approve\s+(?:to\s+)?pay|approve\s+(?:the\s+)?(?:payment|request)|decline\s+request|enter\s+(?:your\s+)?upi\s+pin|tap\s+to\s+pay|click\s+(?:here\s+)?to\s+pay|pay\s+now|bill\s+(?:due|alert|reminder|payment)|payment\s+(?:due|reminder)|emi\s+(?:due|reminder|bounce)|overdue|outstanding\s+(?:due|amount)|min(?:imum)?\s+amt\s+due|total\s+amt\s+due|statement\s+(?:is\s+)?generated|mandate|autopay|auto-?pay|upi\s+lite\s+top-?up|wallet\s+load|added\s+to\s+(?:your\s+)?(?:wallet|upi\s+lite)|otp|one\s+time\s+password|verification\s+code|do\s+not\s+share|mpin|upi\s+pin|refunded\s+to\s+customer|settlement\s+initiated|settled\s+to\s+(?:your\s+)?bank|bank\s+settlement|payout\s+initiated|credit\s+card)\b|\b(?:paid|sent|transferred)\s+(?:₹|rs\.?|inr\.?)?\s*[\d,]+(?:\.\d{1,2})?\s+to\s+(?!you\b|your\s+(?:bank|account|a\/?c|wallet|upi)\b)|\b(?:send|pay)\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+(?:via|using|on|and)\b|(?:डेबिट|काटे\s+गए|कट\s+गए|भेजे\s+गए|भुगतान\s+किया|अनुरोध|रिक्वेस्ट|विफल|असफल|अस्वीकृत|ओटीपी)/i;
+
+// Unconditionally rejected promotional offers, cashback, scratch cards, rewards, loans, investments, order updates, chat text, summaries, and links.
+const PROMO_OFFER_OR_SPAM_KEYWORDS =
+  /\b(offer|offers|promo|promos|promotional|discount|discounts|flat\s+\d+%|flat\s+(?:₹|rs\.?|inr\.?)|up\s*to\s+(?:₹|rs\.?|inr\.?)|upto\s+(?:₹|rs\.?|inr\.?)|save\s+(?:up\s*to\s+|flat\s+|extra\s+)?(?:₹|rs\.?|inr\.?|\d+%)|worth\s+(?:up\s*to\s+)?(?:₹|rs\.?|inr\.?)|(?:\d+%|(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?)\s+off|off\s+on\b|flat\s+off|instant\s+off|coupon|coupons|voucher|vouchers|gift\s*card|e-?gift|promo\s*code|coupon\s*code|deal\s+of|deals|flash\s+sale|mega\s+sale|festive\s+sale|bonanza|jackpot|bumper|lucky\s+draw|giveaway|limited\s+(?:time|period|offer)|hurry|ending\s+soon|expires?\s+(?:today|soon|on|in)|last\s+chance|exclusive\s+offer|special\s+offer|t\s*&\s*c|t&c|terms\s*(?:and|&)\s*conditions?\s+apply|cashback|cash\s+back|scratch\s*card|scratch\s*(?:and|&)\s*win|reward|rewards|rewarded|bonus|supercoins?|cred\s+coins?|(?:reward|loyalty|paytm|cred|super|bonus)\s+(?:points|coins)|spin\s*(?:and|&|the)\s*(?:win|wheel)|win\s+(?:up\s*to\s+|upto\s+)?(?:₹|rs\.?|inr\.?|cashback|reward|rewards|prize|prizes|gold|voucher)|won\s+(?:₹|rs\.?|inr\.?|a\s+(?:scratch|cashback|reward|prize|voucher|gift|coupon))|unlock(?:ed)?\s+(?:a\s+|your\s+)?(?:₹|rs\.?|reward|scratch|cashback|offer|voucher|deal)|claim\s+(?:now|your|this|₹|rs\.?|reward|cashback|bonus|voucher|prize)|redeem|congratulations|congrats|refer\s*(?:and|&)?\s*earn|referral|invite\s+(?:friends|your\s+friends)|earn\s+(?:up\s*to\s+|upto\s+|flat\s+|extra\s+)?(?:₹|rs\.?|inr\.?|\d+%|cashback|reward|rewards|coins|points)|get\s+(?:flat|instant|up\s*to|upto|guaranteed|extra|free|your)?\s*(?:₹|rs\.?|inr\.?|\d+%)|get\s+(?:flat|instant|free|extra)?\s*(?:cashback|reward|rewards|loan|discount|voucher|vouchers|coupon|coins)|assured\s+(?:₹|rs\.?|cashback|reward|gift)|free\s+(?:voucher|coupon|gift|reward|cashback|delivery|soundbox|subscription|plan|pack|recharge|gold|loan)|pre-?approved|pre\s+approved|(?:personal|business|instant|home|gold|car|bike|education)\s+loan|loan\s+(?:of|up\s*to|upto|offer|offers|approved|sanctioned|disbursed|credited|eligibility|amount|emi)|loans|credit\s+limit|credit\s+line|credit\s+score|cibil|pay\s+later|postpaid|no-?cost\s+emi|emi\s+(?:starts|starting|plan|offer)|apply\s+now|zero\s+(?:processing\s+)?fee|processing\s+fee|interest\s+rate|per\s+annum|p\.a\.|mutual\s+fund|sip\s+(?:plan|installment|investment|amount|due|started|starting)|invest\s+(?:in\s+)?(?:mutual\s+fund|sip|digital\s+gold|stocks)|digital\s+gold|24k\s+gold|insurance|term\s+plan|health\s+cover|policy\s+premium|demat|ipo\b|fixed\s+deposit|complete\s+(?:your\s+)?kyc|kyc\s+(?:pending|update|required)|soundbox\s+(?:plan|rental|offer)|subscription\s+(?:plan|pack|renewal)|add\s+to\s+cart|added\s+to\s+(?:your\s+)?cart|wishlist|price\s+drop|back\s+in\s+stock|order\s+(?:placed|confirmed|shipped|dispatched|delivered|received)|out\s+for\s+delivery|shipment|tracking\s+id|booking\s+confirmed|bill\s+received|invoice\s+received|recharge\s+(?:now|pack|plan|offer|with)|(?:mobile|dth|fastag)\s+recharge\s+offer|validity|unlimited\s+calls|dream11|rummy|fantasy|poker|casino|betting|tournament|contest|prize\s+pool|daily\s+summary|weekly\s+summary|monthly\s+summary|today'?s\s+(?:collection|total|sales|earnings|summary)|yesterday'?s\s+(?:collection|total|sales|summary)|total\s+(?:collection|sales|earnings)\s+(?:for|today)|eod\s+report|business\s+report|shop\s+now|buy\s+now|order\s+now|book\s+now|grab\s+now|avail\s+now|play\s+now|join\s+now|know\s+more|tap\s+here|click\s+here|install\s+now|download\s+(?:now|the\s+app)|subscribe\s+now|upgrade\s+now|activate\s+now|(?:i|we|they)\s+(?:have\s+|had\s+|just\s+|already\s+)?received|(?:did\s+you|have\s+you)\s+receive|please\s+(?:send|pay|transfer))\b|(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s*(?:-|–|to)\s*(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?|https?:\/\/|www\.|\b(?:bit\.ly|goo\.gl|tinyurl\.com|amzn\.to|fkrt\.it)\/|(?:कैशबैक|ऑफर|इनाम|पुरस्कार|स्क्रैच\s+कार्ड|लोन|बोनस|वाउचर|छूट|जीते|जीतें|क्लेम\s+करें|रिचार्ज\s+ऑफर)/i;
+
+const KNOWN_UPI_PAID_SHORT_REGEX =
+  /\b(?!you\b|we\b|i\b|they\b|bill\b|emi\b|order\b|fee\b|tax\b|rent\b|amount\b|amt\b|already\b|just\b|also\b|now\b|pay\b|get\b)[A-Za-z\u0900-\u0DFF][A-Za-z\u0900-\u0DFF.'-]{1,25}(?:\s+[A-Za-z\u0900-\u0DFF][A-Za-z\u0900-\u0DFF.'-]{1,25}){0,3}\s+(?:has\s+)?paid\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?/i;
+
+const KNOWN_UPI_FROM_SHORT_REGEX =
+  /^(?:(?:phonepe(?:\s+for)?\s+business|phonepe|google\s+pay(?:\s+for\s+business)?|gpay|paytm(?:\s+for)?\s+business|paytm|bhim|bharatpe|amazon\s+pay|cred|whatsapp\s+pay)\s*[-:|–•]\s*)?(?:(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s*[-:|–•\s]+(?:from|by)\s+[A-Za-z\u0900-\u0DFF][A-Za-z\u0900-\u0DFF\s.'&-]{1,40}|(?:from|by)\s+[A-Za-z\u0900-\u0DFF][A-Za-z\u0900-\u0DFF\s.'&-]{1,40}\s*[-:|–•\s]+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?)(?:\s*[|•].*)?$/i;
+
+const PROMO_SMS_HEADER_REGEX = /^(?:[A-Z]{2}-)?[A-Z0-9]{2,12}-P$/i;
 
 const STOP_SENDER_WORDS = new Set([
   'upi', 'vpa', 'you', 'your', 'customer', 'merchant', 'bank', 'payment', 'payments',
@@ -508,10 +512,7 @@ export function parseUpiNotification(input: {
     };
   }
 
-  const hasDebit = DEBIT_OR_NON_CREDIT_KEYWORDS.test(rawText);
-  const hasCredit = CREDIT_KEYWORDS.test(rawText);
-
-  if (hasDebit && !hasCredit) {
+  if (input.packageName && SMS_NOTIFICATION_PACKAGES.has(input.packageName) && title && PROMO_SMS_HEADER_REGEX.test(title)) {
     return {
       isPaymentCredit: false,
       amount: 0,
@@ -520,17 +521,42 @@ export function parseUpiNotification(input: {
       appName,
       utr: '',
       rawText,
-      reason: 'Debit, request, or failed transaction ignored',
+      reason: 'Promotional SMS header (-P) ignored',
     };
   }
 
+  if (PROMO_OFFER_OR_SPAM_KEYWORDS.test(rawText)) {
+    return {
+      isPaymentCredit: false,
+      amount: 0,
+      payerName: '',
+      payerVpa: '',
+      appName,
+      utr: '',
+      rawText,
+      reason: 'Promotional offer, cashback, loan, or non-payment notification ignored',
+    };
+  }
+
+  if (DEBIT_OR_NON_CREDIT_KEYWORDS.test(rawText)) {
+    return {
+      isPaymentCredit: false,
+      amount: 0,
+      payerName: '',
+      payerVpa: '',
+      appName,
+      utr: '',
+      rawText,
+      reason: 'Debit, request, OTP, settlement, or failed transaction ignored',
+    };
+  }
+
+  const hasCredit = CREDIT_KEYWORDS.test(rawText);
+
   const knownUpiShortFormat =
     Boolean(input.packageName && KNOWN_UPI_PACKAGES.has(input.packageName)) &&
-    !hasDebit &&
     /(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?/i.test(rawText) &&
-    (MERCHANT_BUSINESS_PACKAGES.has(input.packageName!) ||
-      /\b(?:from|by)\s+[A-Za-z0-9]/i.test(rawText) ||
-      /\b[A-Za-z]{2,}\s+(?:has\s+)?paid\s+(?:₹|rs\.?|inr\.?)/i.test(rawText));
+    (KNOWN_UPI_PAID_SHORT_REGEX.test(rawText) || KNOWN_UPI_FROM_SHORT_REGEX.test(rawText));
 
   if (!hasCredit && !knownUpiShortFormat) {
     return {
@@ -561,7 +587,7 @@ export function parseUpiNotification(input: {
 
   const amountPatterns = [
     /(?:₹|rs\.?|inr\.?)\s*([\d,]+(?:\.\d{1,2})?)/i,
-    /(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited|added)\s*[:\s]*(?:₹|rs\.?|inr\.?)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+    /(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited)\s*[:\s]*(?:₹|rs\.?|inr\.?)?\s*([\d,]+(?:\.\d{1,2})?)/i,
   ];
 
   let amount = 0;

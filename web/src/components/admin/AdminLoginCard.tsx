@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { Eye, EyeOff, Lock } from 'lucide-react';
 import { BrandMark } from '@/components/Icons';
 
 interface AdminLoginCardProps {
@@ -10,6 +11,7 @@ interface AdminLoginCardProps {
 
 export function AdminLoginCard({ onSuccess }: AdminLoginCardProps) {
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,8 +55,8 @@ export function AdminLoginCard({ onSuccess }: AdminLoginCardProps) {
 
         <h1 className="adm-login-title">Sign in to console</h1>
         <p className="adm-login-sub">
-          Inspect live merchant subscriptions, Razorpay mandates, UPI volume, and
-          counter devices.
+          Inspect live merchant subscriptions, Razorpay mandates, and counter
+          devices.
         </p>
 
         <form onSubmit={handleSubmit}>
@@ -62,18 +64,28 @@ export function AdminLoginCard({ onSuccess }: AdminLoginCardProps) {
             <label htmlFor="admin-passcode" className="adm-login-label">
               ADMIN PASSCODE
             </label>
-            <input
-              id="admin-passcode"
-              type="password"
-              value={password}
-              onChange={(e) => {
-                setPassword(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder="Enter admin passcode"
-              autoFocus
-              className="adm-login-input"
-            />
+            <div className="adm-login-input-wrap">
+              <input
+                id="admin-passcode"
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="Enter admin passcode"
+                autoFocus
+                className="adm-login-input"
+              />
+              <button
+                type="button"
+                className="adm-login-eye"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide passcode' : 'Show passcode'}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
           </div>
 
           {error ? <p className="adm-login-err">{error}</p> : null}
@@ -82,8 +94,9 @@ export function AdminLoginCard({ onSuccess }: AdminLoginCardProps) {
             type="submit"
             disabled={submitting}
             className="btn btn-primary btn-lg"
-            style={{ width: '100%' }}
+            style={{ width: '100%', gap: 8 }}
           >
+            <Lock size={15} />
             {submitting ? 'Verifying...' : 'Open Admin Console'}
           </button>
         </form>
