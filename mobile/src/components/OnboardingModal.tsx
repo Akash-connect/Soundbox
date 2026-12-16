@@ -220,7 +220,7 @@ function SubmitButtonContent({
   );
 }
 
-export function OnboardingOverlay() {
+export function OnboardingOverlay({ visible }: { visible?: boolean } = {}) {
   const {
     hydrated,
     isSignedIn,
@@ -341,9 +341,9 @@ export function OnboardingOverlay() {
   }));
 
   const shouldShowModal =
-    hydrated &&
-    Boolean(isSignedIn || settings.hasSeenPreOnboarding || settings.hasCompletedOnboarding) &&
-    (!isSignedIn || !settings.hasCompletedOnboarding);
+    typeof visible === 'boolean'
+      ? visible
+      : hydrated && (!isSignedIn || !settings.hasCompletedOnboarding);
 
   const resetAllFormState = () => {
     setEntryMode('register');
@@ -512,16 +512,8 @@ export function OnboardingOverlay() {
       setRegStep((prev) => (prev > 1 ? ((prev - 1) as RegStep) : 1));
       return true;
     }
-    if (!isSignedIn) {
-      void Haptics.selectionAsync().catch(() => {});
-      void updateSettings({
-        hasSeenPreOnboarding: false,
-        hasCompletedOnboarding: false,
-      });
-      return true;
-    }
-    return true;
-  }, [scannerTarget, entryMode, loginRole, adminSubMode, regStep, isSignedIn, updateSettings]);
+    return false;
+  }, [scannerTarget, entryMode, loginRole, adminSubMode, regStep]);
 
   // Hardware Back handling on Android overlay
   useEffect(() => {
@@ -872,7 +864,8 @@ export function OnboardingOverlay() {
             <View pointerEvents="none" style={styles.heroDecorCircleB} />
 
             <View style={styles.brandRow}>
-              {!isSignedIn ? (
+              {(entryMode === 'register' && regStep > 1) ||
+              (entryMode === 'login' && loginRole === 'admin' && adminSubMode !== 'signin') ? (
                 <Pressable
                   onPress={handleBackNavigation}
                   style={({ pressed }) => [
@@ -881,7 +874,7 @@ export function OnboardingOverlay() {
                   ]}
                   hitSlop={8}
                   accessibilityRole="button"
-                  accessibilityLabel="Go back to Pre-Onboarding"
+                  accessibilityLabel="Go back"
                 >
                   <MaterialCommunityIcons name="arrow-left" size={20} color="#FFFFFF" />
                 </Pressable>

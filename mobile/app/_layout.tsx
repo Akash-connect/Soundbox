@@ -104,7 +104,7 @@ function AppShell() {
           onRequireSignIn={() => setForceAuthForExpired(true)}
         />
       ) : (
-        <OnboardingOverlay />
+        <OnboardingOverlay visible={onboardingOpen} />
       )}
       {latestArrival ? (
         <View
