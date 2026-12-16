@@ -95,6 +95,7 @@ export default function SettingsScreen() {
   const [testingCashierRing, setTestingCashierRing] = useState(false);
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoiceOption[]>([]);
   const [loadingVoices, setLoadingVoices] = useState(false);
+  const [voiceDropdownOpen, setVoiceDropdownOpen] = useState(false);
   const [installedApps, setInstalledApps] = useState<InstalledPaymentApp[]>([]);
   const [loadingInstalledApps, setLoadingInstalledApps] = useState(false);
   const [draftWatchedPackages, setDraftWatchedPackages] = useState<string[]>([]);
@@ -277,6 +278,7 @@ export default function SettingsScreen() {
 
   const handleDeviceVoicePick = async (identifier: string) => {
     void Haptics.selectionAsync().catch(() => { });
+    setVoiceDropdownOpen(false);
     await updateSettings({ voiceIdentifier: identifier });
     setTimeout(() => testSampleAnnouncement(), 90);
   };
@@ -618,7 +620,8 @@ export default function SettingsScreen() {
         onRequestClose={() => setActiveSheet(null)}
       >
         <KeyboardAvoidingView behavior="padding" style={styles.sheetBackdrop}>
-          <View style={[styles.sheet, { backgroundColor: theme.surface }]}>
+          <View style={[styles.appsSheetContainer, { backgroundColor: theme.surface }]}>
+            <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
             <SheetHeader
               theme={theme}
               title="Voice & Language"
@@ -629,27 +632,28 @@ export default function SettingsScreen() {
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
               automaticallyAdjustKeyboardInsets
+              contentContainerStyle={{ paddingBottom: 12 }}
             >
               {/* Live Voice Status & Sample Preview Card */}
               <View
                 style={[
-                  styles.voicePreviewBar,
+                  styles.isoCard,
                   {
                     backgroundColor: theme.background,
                     borderColor: theme.hairline,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    padding: 12,
-                    borderRadius: 14,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
                   },
                 ]}
               >
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.voicePreviewTitle, { color: theme.text }]}>
+                  <Text style={[styles.isoTitle, { color: theme.text }]} numberOfLines={1}>
                     {currentLangObj?.nativeLabel || settings.language} •{' '}
                     {selectedDeviceVoice?.displayName || 'Auto Voice'}
                   </Text>
-                  <Text style={[styles.voicePreviewSub, { color: theme.textMuted }]}>
-                    Tap Preview to test payment ring sound
+                  <Text style={[styles.isoSub, { color: theme.textMuted }]}>
+                    Tap Preview to test payment ring
                   </Text>
                 </View>
                 <Pressable
@@ -657,22 +661,20 @@ export default function SettingsScreen() {
                     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
                     testSampleAnnouncement();
                   }}
-                  style={[styles.previewVoiceBtn, { backgroundColor: theme.primary }]}
+                  style={[styles.previewVoiceBtn, { backgroundColor: theme.primaryLight }]}
                 >
-                  <MaterialCommunityIcons name="volume-high" size={15} color="#FFFFFF" />
-                  <Text style={styles.previewVoiceBtnText}>Preview</Text>
+                  <MaterialCommunityIcons name="volume-high" size={15} color={theme.primaryAccent} />
+                  <Text style={[styles.previewVoiceBtnText, { color: theme.primaryAccent }]}>
+                    Preview
+                  </Text>
                 </Pressable>
               </View>
 
               {/* Step 1: Announcement Language */}
-              <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 2 }]}>
+              <Text style={[styles.isoSectionLabel, { color: theme.textMuted }]}>
                 Language
               </Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.langPillsRow}
-              >
+              <View style={styles.langSquareGrid}>
                 {VOICE_LANGUAGES.map((lang) => {
                   const active = settings.language === lang.code;
                   return (
@@ -680,25 +682,35 @@ export default function SettingsScreen() {
                       key={lang.code}
                       onPress={() => void handleLanguagePick(lang.code)}
                       style={[
-                        styles.langPillClean,
+                        styles.langSquareTile,
                         {
-                          backgroundColor: active ? theme.primary : theme.background,
-                          borderColor: active ? theme.primary : theme.hairline,
+                          backgroundColor: active ? theme.primaryLight : theme.background,
+                          borderColor: active ? theme.primaryAccent : theme.hairline,
                         },
                       ]}
                     >
                       <Text
                         style={[
-                          styles.langNativeClean,
-                          { color: active ? '#FFFFFF' : theme.text },
+                          styles.langSquareNative,
+                          { color: active ? theme.primaryAccent : theme.text },
                         ]}
+                        numberOfLines={1}
                       >
                         {lang.nativeLabel}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.langSquareSub,
+                          { color: active ? theme.primaryAccent : theme.textMuted },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {lang.label}
                       </Text>
                     </Pressable>
                   );
                 })}
-              </ScrollView>
+              </View>
 
               {/* Step 2: Voice Selection */}
               <View style={styles.devicesSectionHeader}>
@@ -720,111 +732,138 @@ export default function SettingsScreen() {
                 </Pressable>
               </View>
 
-              <View style={styles.voiceModelList}>
-                <Pressable
-                  onPress={() => void handleDeviceVoicePick('')}
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => { });
+                  setVoiceDropdownOpen((prev) => !prev);
+                }}
+                style={[
+                  styles.isoCard,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: voiceDropdownOpen ? theme.primaryAccent : theme.hairline,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    marginBottom: voiceDropdownOpen ? 6 : 10,
+                  },
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.isoTitle, { color: theme.text }]} numberOfLines={1}>
+                    {selectedDeviceVoice?.displayName || 'Auto (Default)'}
+                  </Text>
+                  <Text style={[styles.isoSub, { color: theme.textMuted }]} numberOfLines={1}>
+                    {selectedDeviceVoice?.subtitle ||
+                      `Best match for ${currentLangObj?.label || settings.language}`}
+                  </Text>
+                </View>
+                <MaterialCommunityIcons
+                  name={voiceDropdownOpen ? 'chevron-up' : 'chevron-down'}
+                  size={20}
+                  color={theme.textMuted}
+                />
+              </Pressable>
+
+              {voiceDropdownOpen ? (
+                <View
                   style={[
-                    styles.systemVoiceRow,
+                    styles.isoCard,
                     {
-                      backgroundColor: !settings.voiceIdentifier ? theme.primaryLight : theme.background,
-                      borderColor: !settings.voiceIdentifier ? theme.primaryAccent : theme.hairline,
+                      backgroundColor: theme.background,
+                      borderColor: theme.hairline,
+                      paddingVertical: 4,
+                      paddingHorizontal: 6,
+                      maxHeight: 220,
                     },
                   ]}
                 >
-                  <View
-                    style={[
-                      styles.voiceAvatar,
-                      {
-                        backgroundColor: !settings.voiceIdentifier ? theme.primary : theme.surface,
-                      },
-                    ]}
-                  >
-                    <MaterialCommunityIcons
-                      name="auto-fix"
-                      size={15}
-                      color={!settings.voiceIdentifier ? '#FFFFFF' : theme.primaryAccent}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text
+                  <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false}>
+                    <Pressable
+                      onPress={() => void handleDeviceVoicePick('')}
                       style={[
-                        styles.systemVoiceName,
-                        { color: !settings.voiceIdentifier ? theme.primaryAccent : theme.text },
+                        styles.voiceDropdownItem,
+                        !settings.voiceIdentifier && { backgroundColor: theme.primaryLight },
                       ]}
                     >
-                      Auto (Default)
-                    </Text>
-                    <Text style={[styles.systemVoiceSub, { color: theme.textMuted }]}>
-                      Best match for {currentLangObj?.label || settings.language}
-                    </Text>
-                  </View>
-                  <MaterialCommunityIcons
-                    name={!settings.voiceIdentifier ? 'check-circle' : 'circle-outline'}
-                    size={18}
-                    color={!settings.voiceIdentifier ? theme.primaryAccent : theme.textMuted}
-                  />
-                </Pressable>
-
-                {loadingVoices ? (
-                  <Text style={[styles.systemVoiceSub, { color: theme.textMuted, paddingVertical: 6 }]}>
-                    Loading voices...
-                  </Text>
-                ) : (
-                  deviceVoices.map((v) => {
-                    const selected = settings.voiceIdentifier === v.identifier;
-                    return (
-                      <Pressable
-                        key={v.identifier}
-                        onPress={() => void handleDeviceVoicePick(v.identifier)}
-                        style={[
-                          styles.systemVoiceRow,
-                          {
-                            backgroundColor: selected ? theme.primaryLight : theme.background,
-                            borderColor: selected ? theme.primaryAccent : theme.hairline,
-                          },
-                        ]}
-                      >
-                        <View
+                      <View style={{ flex: 1 }}>
+                        <Text
                           style={[
-                            styles.voiceAvatar,
+                            styles.systemVoiceName,
                             {
-                              backgroundColor: selected ? theme.primary : theme.surface,
+                              color: !settings.voiceIdentifier
+                                ? theme.primaryAccent
+                                : theme.text,
                             },
                           ]}
                         >
-                          <Text
-                            style={[
-                              styles.voiceAvatarText,
-                              { color: selected ? '#FFFFFF' : theme.primaryAccent },
-                            ]}
-                          >
-                            {v.displayName.slice(0, 1).toUpperCase()}
-                          </Text>
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text
-                            style={[
-                              styles.systemVoiceName,
-                              { color: selected ? theme.primaryAccent : theme.text },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {v.displayName}
-                          </Text>
-                          <Text style={[styles.systemVoiceSub, { color: theme.textMuted }]}>
-                            {v.subtitle}
-                          </Text>
-                        </View>
+                          Auto (Default)
+                        </Text>
+                        <Text style={[styles.systemVoiceSub, { color: theme.textMuted }]}>
+                          Best match for {currentLangObj?.label || settings.language}
+                        </Text>
+                      </View>
+                      {!settings.voiceIdentifier ? (
                         <MaterialCommunityIcons
-                          name={selected ? 'check-circle' : 'circle-outline'}
+                          name="check"
                           size={18}
-                          color={selected ? theme.primaryAccent : theme.textMuted}
+                          color={theme.primaryAccent}
                         />
-                      </Pressable>
-                    );
-                  })
-                )}
-              </View>
+                      ) : null}
+                    </Pressable>
+
+                    {loadingVoices ? (
+                      <Text
+                        style={[
+                          styles.systemVoiceSub,
+                          { color: theme.textMuted, padding: 10 },
+                        ]}
+                      >
+                        Loading voices...
+                      </Text>
+                    ) : (
+                      deviceVoices.map((v) => {
+                        const selected = settings.voiceIdentifier === v.identifier;
+                        return (
+                          <Pressable
+                            key={v.identifier}
+                            onPress={() => void handleDeviceVoicePick(v.identifier)}
+                            style={[
+                              styles.voiceDropdownItem,
+                              selected && { backgroundColor: theme.primaryLight },
+                            ]}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text
+                                style={[
+                                  styles.systemVoiceName,
+                                  { color: selected ? theme.primaryAccent : theme.text },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {v.displayName}
+                              </Text>
+                              <Text
+                                style={[styles.systemVoiceSub, { color: theme.textMuted }]}
+                                numberOfLines={1}
+                              >
+                                {v.subtitle}
+                              </Text>
+                            </View>
+                            {selected ? (
+                              <MaterialCommunityIcons
+                                name="check"
+                                size={18}
+                                color={theme.primaryAccent}
+                              />
+                            ) : null}
+                          </Pressable>
+                        );
+                      })
+                    )}
+                  </ScrollView>
+                </View>
+              ) : null}
 
               {/* Step 3: Speed & Soundbox Alert Options */}
               <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
@@ -862,34 +901,46 @@ export default function SettingsScreen() {
                 })}
               </View>
 
-              <ToggleRow
-                theme={theme}
-                label="Play Chime Before Voice"
-                sub="Crisp payment chime before reading amount"
-                value={settings.playChime}
-                onValueChange={(v) => updateSettings({ playChime: v })}
-              />
-              <ToggleRow
-                theme={theme}
-                label="Boost App Volume (+18 dB)"
-                sub="Raises Soundbox alert volume without changing phone sliders"
-                value={settings.autoMaxVolume}
-                onValueChange={(v) => updateSettings({ autoMaxVolume: v })}
-              />
-              <ToggleRow
-                theme={theme}
-                label="Announce UPI App Name"
-                sub="Says PhonePe, Google Pay, Paytm, CRED, etc."
-                value={settings.announceAppName}
-                onValueChange={(v) => updateSettings({ announceAppName: v })}
-              />
-              <ToggleRow
-                theme={theme}
-                label="Announce Payer Name"
-                sub="Reads customer name when available"
-                value={settings.announcePayerName}
-                onValueChange={(v) => updateSettings({ announcePayerName: v })}
-              />
+              <View
+                style={[
+                  styles.isoCard,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.hairline,
+                    paddingVertical: 2,
+                    marginTop: 4,
+                  },
+                ]}
+              >
+                <ToggleRow
+                  theme={theme}
+                  label="Play Chime Before Voice"
+                  sub="Crisp payment chime before reading amount"
+                  value={settings.playChime}
+                  onValueChange={(v) => updateSettings({ playChime: v })}
+                />
+                <ToggleRow
+                  theme={theme}
+                  label="Boost App Volume (+18 dB)"
+                  sub="Raises Soundbox alert volume without changing phone sliders"
+                  value={settings.autoMaxVolume}
+                  onValueChange={(v) => updateSettings({ autoMaxVolume: v })}
+                />
+                <ToggleRow
+                  theme={theme}
+                  label="Announce UPI App Name"
+                  sub="Says PhonePe, Google Pay, Paytm, CRED, etc."
+                  value={settings.announceAppName}
+                  onValueChange={(v) => updateSettings({ announceAppName: v })}
+                />
+                <ToggleRow
+                  theme={theme}
+                  label="Announce Payer Name"
+                  sub="Reads customer name when available"
+                  value={settings.announcePayerName}
+                  onValueChange={(v) => updateSettings({ announcePayerName: v })}
+                />
+              </View>
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
@@ -1480,118 +1531,205 @@ export default function SettingsScreen() {
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
               automaticallyAdjustKeyboardInsets
+              contentContainerStyle={{ paddingBottom: 12 }}
             >
-              <ToggleRow
-                theme={theme}
-                label="Announce Only Added QR"
-                sub="Ignore payment notifications from other UPI apps, QRs, or unlinked bank accounts"
-                value={settings.onlyAddedQrAlerts}
-                onValueChange={(v) => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  void updateSettings({ onlyAddedQrAlerts: v });
-                }}
-              />
-
-              <View style={[styles.qrFilterCard, { backgroundColor: theme.background }]}>
-                <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0 }]}>
-                  Active Added QR
-                </Text>
-                <Text style={[styles.toggleLabel, { color: theme.text }]} numberOfLines={1}>
-                  {merchant.vpa || 'No QR added yet'}
-                </Text>
-                <Text style={[styles.toggleSub, { color: theme.textMuted, marginTop: 3 }]}>
-                  {draftQrPackages.length > 0
-                    ? `Custom receiving app filter (${draftQrPackages.length} app${draftQrPackages.length === 1 ? '' : 's'})`
-                    : qrProviderInfo.packages.length > 0
-                      ? `Auto-matched to ${qrProviderInfo.label} notifications`
-                      : merchant.vpa
-                        ? 'Bank VPA handle — select the receiving app below or add Bank A/c last 4'
-                        : 'Add a UPI QR in My QR to lock alerts to it'}
-                </Text>
+              {/* Primary Toggle Card */}
+              <View
+                style={[
+                  styles.isoCard,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.hairline,
+                  },
+                ]}
+              >
+                <View style={styles.isoToggleRow}>
+                  <View style={{ flex: 1, marginRight: 12 }}>
+                    <Text style={[styles.isoTitle, { color: theme.text }]}>
+                      Only Added QR Alerts
+                    </Text>
+                    <Text style={[styles.isoSub, { color: theme.textMuted }]}>
+                      Silence payments from other QRs, apps, or bank accounts
+                    </Text>
+                  </View>
+                  <Switch
+                    value={settings.onlyAddedQrAlerts}
+                    onValueChange={(v) => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      void updateSettings({ onlyAddedQrAlerts: v });
+                    }}
+                    trackColor={{ false: theme.border, true: theme.primaryMuted }}
+                    thumbColor={settings.onlyAddedQrAlerts ? theme.primaryAccent : '#FFFFFF'}
+                  />
+                </View>
               </View>
 
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Receiving UPI App for This QR
-              </Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.chipRow}
+              {/* Active QR Summary */}
+              <View
+                style={[
+                  styles.isoCard,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.hairline,
+                    opacity: settings.onlyAddedQrAlerts ? 1 : 0.5,
+                  },
+                ]}
               >
-                <Pressable
-                  onPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    setDraftQrPackages([]);
-                  }}
-                  style={[
-                    styles.providerChip,
-                    {
-                      backgroundColor:
-                        draftQrPackages.length === 0 ? theme.primary : theme.background,
-                    },
-                  ]}
-                >
-                  <Text
+                <View style={styles.isoCardHeader}>
+                  <Text style={[styles.isoMicroLabel, { color: theme.textMuted }]}>
+                    ACTIVE QR
+                  </Text>
+                  <View
                     style={[
-                      styles.providerChipText,
-                      { color: draftQrPackages.length === 0 ? '#FFFFFF' : theme.text },
+                      styles.isoStatusPill,
+                      {
+                        backgroundColor:
+                          draftQrPackages.length > 0 || qrProviderInfo.packages.length > 0
+                            ? theme.primaryLight
+                            : theme.surfaceAlt,
+                      },
                     ]}
                   >
-                    Auto ({qrProviderInfo.label || 'From QR'})
-                  </Text>
-                </Pressable>
-                {QR_PROVIDER_APP_GROUPS.map((group) => {
-                  const selected =
-                    draftQrPackages.length > 0 &&
-                    packagesMatch(draftQrPackages, group.packages);
-                  return (
-                    <Pressable
-                      key={group.id}
-                      onPress={() => {
-                        void Haptics.selectionAsync().catch(() => {});
-                        setDraftQrPackages(group.packages);
-                      }}
+                    <Text
                       style={[
-                        styles.providerChip,
+                        styles.isoStatusText,
                         {
-                          backgroundColor: selected ? theme.primary : theme.background,
+                          color:
+                            draftQrPackages.length > 0 || qrProviderInfo.packages.length > 0
+                              ? theme.primaryAccent
+                              : theme.textMuted,
                         },
                       ]}
                     >
-                      <Text
+                      {draftQrPackages.length > 0
+                        ? 'Custom app'
+                        : qrProviderInfo.packages.length > 0
+                          ? qrProviderInfo.label
+                          : 'Select app or A/c'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[styles.isoVpaText, { color: theme.text }]} numberOfLines={1}>
+                  {merchant.vpa || 'No QR added yet'}
+                </Text>
+              </View>
+
+              {/* Receiving App & Bank A/c Controls */}
+              <View
+                pointerEvents={settings.onlyAddedQrAlerts ? 'auto' : 'none'}
+                style={{ opacity: settings.onlyAddedQrAlerts ? 1 : 0.45 }}
+              >
+                <Text style={[styles.isoSectionLabel, { color: theme.textMuted }]}>
+                  Receiving App
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.isoChipRow}
+                >
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setDraftQrPackages([]);
+                    }}
+                    style={[
+                      styles.isoChip,
+                      {
+                        backgroundColor:
+                          draftQrPackages.length === 0 ? theme.primaryLight : theme.background,
+                        borderColor:
+                          draftQrPackages.length === 0 ? theme.primaryAccent : theme.hairline,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.isoChipText,
+                        {
+                          color:
+                            draftQrPackages.length === 0
+                              ? theme.primaryAccent
+                              : theme.textSecondary,
+                        },
+                      ]}
+                    >
+                      Auto ({qrProviderInfo.label || 'QR'})
+                    </Text>
+                  </Pressable>
+                  {QR_PROVIDER_APP_GROUPS.map((group) => {
+                    const selected =
+                      draftQrPackages.length > 0 &&
+                      packagesMatch(draftQrPackages, group.packages);
+                    return (
+                      <Pressable
+                        key={group.id}
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => {});
+                          setDraftQrPackages(group.packages);
+                        }}
                         style={[
-                          styles.providerChipText,
-                          { color: selected ? '#FFFFFF' : theme.text },
+                          styles.isoChip,
+                          {
+                            backgroundColor: selected ? theme.primaryLight : theme.background,
+                            borderColor: selected ? theme.primaryAccent : theme.hairline,
+                          },
                         ]}
                       >
-                        {group.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
+                        <Text
+                          style={[
+                            styles.isoChipText,
+                            { color: selected ? theme.primaryAccent : theme.textSecondary },
+                          ]}
+                        >
+                          {group.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
 
-              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-                Linked Bank A/c Last 4 (Optional)
-              </Text>
-              <TextInput
-                value={draftAcct4}
-                onChangeText={(t) => setDraftAcct4(t.replace(/\D/g, '').slice(0, 4))}
-                keyboardType="number-pad"
-                maxLength={4}
-                placeholder="e.g. 4812 (only for matching Bank SMS alerts)"
-                placeholderTextColor={theme.textMuted}
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.background,
-                    color: theme.text,
-                  },
-                ]}
-              />
-              <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
-                When Bank A/c last 4 is set, SMS credits mentioning another account (like **9104) are silenced automatically.
-              </Text>
+                <Text style={[styles.isoSectionLabel, { color: theme.textMuted }]}>
+                  Bank A/c Last 4 (Optional)
+                </Text>
+                <View
+                  style={[
+                    styles.isoInputWrap,
+                    {
+                      backgroundColor: theme.background,
+                      borderColor: theme.hairline,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.isoInputPrefix, { color: theme.textMuted }]}>
+                    ••••
+                  </Text>
+                  <TextInput
+                    value={draftAcct4}
+                    onChangeText={(t) => setDraftAcct4(t.replace(/\D/g, '').slice(0, 4))}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    placeholder="4812"
+                    placeholderTextColor={theme.textMuted}
+                    style={[styles.isoInputField, { color: theme.text }]}
+                  />
+                  {draftAcct4.length > 0 ? (
+                    <Pressable
+                      onPress={() => setDraftAcct4('')}
+                      hitSlop={8}
+                      accessibilityLabel="Clear bank account digits"
+                    >
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={17}
+                        color={theme.textMuted}
+                      />
+                    </Pressable>
+                  ) : null}
+                </View>
+                <Text style={[styles.isoHint, { color: theme.textMuted }]}>
+                  Silences Bank SMS alerts for other account numbers.
+                </Text>
+              </View>
             </ScrollView>
 
             <Pressable
@@ -2467,5 +2605,135 @@ const styles = StyleSheet.create({
   signOutFullText: {
     fontSize: 14,
     fontFamily: FontFamily.bold,
+  },
+  isoCard: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    marginBottom: 10,
+  },
+  isoToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  isoTitle: {
+    fontSize: 15,
+    fontFamily: FontFamily.semiBold,
+  },
+  isoSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    lineHeight: 16,
+    marginTop: 2,
+  },
+  isoCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  isoMicroLabel: {
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+    letterSpacing: 0.6,
+  },
+  isoStatusPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  isoStatusText: {
+    fontSize: 11,
+    fontFamily: FontFamily.semiBold,
+  },
+  isoVpaText: {
+    fontSize: 14,
+    fontFamily: FontFamily.semiBold,
+  },
+  isoSectionLabel: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginTop: 8,
+    marginBottom: 8,
+  },
+  isoChipRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingBottom: 6,
+  },
+  isoChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  isoChipText: {
+    fontSize: 12.5,
+    fontFamily: FontFamily.semiBold,
+  },
+  isoInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    height: 46,
+    gap: 8,
+  },
+  isoInputPrefix: {
+    fontSize: 14,
+    fontFamily: FontFamily.medium,
+    letterSpacing: 2,
+  },
+  isoInputField: {
+    flex: 1,
+    fontSize: 15,
+    fontFamily: FontFamily.semiBold,
+    letterSpacing: 2,
+    paddingVertical: 0,
+  },
+  isoHint: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.regular,
+    marginTop: 6,
+    marginBottom: 4,
+  },
+  voiceDropdownItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    borderRadius: 10,
+    gap: 8,
+  },
+  langSquareGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 8,
+    marginBottom: 8,
+  },
+  langSquareTile: {
+    width: '48.6%',
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    gap: 2,
+  },
+  langSquareNative: {
+    fontSize: 14,
+    fontFamily: FontFamily.bold,
+  },
+  langSquareSub: {
+    fontSize: 10.5,
+    fontFamily: FontFamily.medium,
   },
 });
