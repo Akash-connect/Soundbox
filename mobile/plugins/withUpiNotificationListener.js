@@ -579,6 +579,45 @@ object UpiTextParser {
         if (handle in setOf("kotak", "kmbl", "kotak811")) {
             return setOf("com.msf.kbank.mobile")
         }
+        if (handle == "cnrb") {
+            return setOf("com.canarabank.mobility")
+        }
+        if (handle == "barodampay") {
+            return setOf("com.bankofbaroda.upi", "com.bankofbaroda.mconnect")
+        }
+        if (handle in setOf("uboi", "unionbank", "unionbankofindia")) {
+            return setOf("com.infrasoft.uboi")
+        }
+        if (handle == "pnb") {
+            return setOf("com.pnb.mobilebanking")
+        }
+        if (handle == "idbi") {
+            return setOf("com.idbi.goMobile")
+        }
+        if (handle == "idfcbank") {
+            return setOf("com.idfcfirstbank.optimus")
+        }
+        if (handle == "indus") {
+            return setOf("com.mgs.induspsp", "com.indusind.indie", "com.fss.indus")
+        }
+        if (handle in setOf("yesbank", "yespay")) {
+            return setOf("com.YesBank")
+        }
+        if (handle == "rbl") {
+            return setOf("com.rblbank.mobank")
+        }
+        if (handle == "federal") {
+            return setOf("com.upi.federalbank.org.lotza")
+        }
+        if (handle == "aubank") {
+            return setOf("com.aubank.au0101")
+        }
+        if (handle in setOf("centralbank", "cboi")) {
+            return setOf("com.infrasofttech.CentralBank")
+        }
+        if (handle == "jupiteraxis") {
+            return setOf("money.jupiter", "com.axis.mobile")
+        }
         return emptySet()
     }
 
@@ -746,6 +785,7 @@ object SoundboxAudioPlayer {
     private var pendingTaskAwaitingInit: SpeechTask? = null
     private var activeWakeLock: PowerManager.WakeLock? = null
     private var activeFocusRequest: Any? = null
+    private var savedMusicVolumeForRestore: Int? = null
     private var watchdogRunnable: Runnable? = null
     private var initWaitRunnable: Runnable? = null
     private var synthTimeoutRunnable: Runnable? = null
@@ -945,6 +985,7 @@ object SoundboxAudioPlayer {
         mainHandler.post {
             acquireWakeLock(ctx)
             requestFocus(ctx)
+            boostMusicVolumeTemporarily(ctx)
             playChimeInternal(ctx) {
                 releaseAudioFocusAndWakeLock()
             }
@@ -1136,6 +1177,7 @@ object SoundboxAudioPlayer {
             isBusy = true
             acquireWakeLock(ctx)
             requestFocus(ctx)
+            boostMusicVolumeTemporarily(ctx)
         }
 
         if (task.playChime) {
@@ -1547,7 +1589,35 @@ object SoundboxAudioPlayer {
         } catch (_: Exception) {}
     }
 
+    private fun boostMusicVolumeTemporarily(ctx: Context) {
+        if (!UpiNotificationModule.isAutoMaxVolumeEnabled(ctx)) return
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (am.isVolumeFixed || am.mode != AudioManager.MODE_NORMAL) return
+            val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            if (current < max) {
+                if (savedMusicVolumeForRestore == null) {
+                    savedMusicVolumeForRestore = current
+                }
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun restoreMusicVolumeIfSaved(ctx: Context) {
+        val prev = savedMusicVolumeForRestore ?: return
+        savedMusicVolumeForRestore = null
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (!am.isVolumeFixed) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, prev, 0)
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun releaseAudioFocusAndWakeLock() {
+        appContext?.let { restoreMusicVolumeIfSaved(it) }
         try {
             val ctx = appContext
             if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

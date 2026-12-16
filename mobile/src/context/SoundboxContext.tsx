@@ -253,11 +253,11 @@ const DEFAULT_SETTINGS: SoundboxSettings = {
   deviceRole: 'owner',
   androidListenerEnabled: true,
   universalListenAllApps: true,
-  onlyAddedQrAlerts: false,
+  onlyAddedQrAlerts: true,
   foregroundServiceEnabled: true,
   hasSeenPreOnboarding: false,
   hasCompletedOnboarding: false,
-  themePreference: 'system',
+  themePreference: 'light',
   watchedPackages: WATCHED_UPI_APPS.filter((a) => a.defaultEnabled).map(
     (a) => a.packageName
   ),
@@ -647,7 +647,10 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             ...(migratedFromLegacyDemo
               ? { hasCompletedOnboarding: false, isSoundboxActive: false }
               : {}),
-            onlyAddedQrAlerts: false,
+            onlyAddedQrAlerts:
+              typeof parsedSettings.onlyAddedQrAlerts === 'boolean'
+                ? parsedSettings.onlyAddedQrAlerts
+                : true,
           };
           setSettings(mergedHydratedSettings);
           if (!parsedSettings.subscription && hydratedSub) {
@@ -2637,7 +2640,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: false,
+        onlyAddedQrAlerts: settingsRef.current.onlyAddedQrAlerts ?? true,
         deviceRole: 'owner',
         ...(settingsRef.current.subscription
           ? {}
@@ -2754,7 +2757,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: false,
+        onlyAddedQrAlerts: settingsRef.current.onlyAddedQrAlerts ?? true,
         subscription: ensuredSub,
       };
       await updateSettings({
@@ -2763,7 +2766,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
-        onlyAddedQrAlerts: false,
+        onlyAddedQrAlerts: settingsRef.current.onlyAddedQrAlerts ?? true,
         subscription: ensuredSub,
       });
 

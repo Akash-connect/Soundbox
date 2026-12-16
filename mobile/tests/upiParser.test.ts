@@ -334,6 +334,56 @@ test('isolates notifications and Bank SMS strictly to Added QR', () => {
     addedQrVpa: 'myshop@ybl',
   });
   assert.equal(explicitMatch.matched, true);
+
+  // 7. Indian bank VPA handles (@cnrb, @barodampay, @idfcbank) & Paytm @ptyes isolation
+  assert.equal(
+    matchesAddedQrFilter({
+      packageName: 'com.canarabank.mobility',
+      rawText: 'Rs 350 credited via UPI',
+      addedQrVpa: 'shop@cnrb',
+    }).matched,
+    true
+  );
+  assert.equal(
+    matchesAddedQrFilter({
+      packageName: 'com.phonepe.app.business',
+      rawText: 'Received Rs 350 from Amit',
+      addedQrVpa: 'shop@cnrb',
+    }).matched,
+    false
+  );
+  assert.equal(
+    matchesAddedQrFilter({
+      packageName: 'com.bankofbaroda.upi',
+      rawText: 'Rs 450 received via UPI',
+      addedQrVpa: 'shop@barodampay',
+    }).matched,
+    true
+  );
+  assert.equal(
+    matchesAddedQrFilter({
+      packageName: 'com.idfcfirstbank.optimus',
+      rawText: 'Rs 600 credited via UPI',
+      addedQrVpa: 'shop@idfcbank',
+    }).matched,
+    true
+  );
+  assert.equal(
+    matchesAddedQrFilter({
+      packageName: 'net.one97.paytm',
+      rawText: 'Received Rs 1 from Akash',
+      addedQrVpa: '9325174465@ptyes',
+    }).matched,
+    true
+  );
+  assert.equal(
+    matchesAddedQrFilter({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      rawText: 'Akash paid you ₹1',
+      addedQrVpa: '9325174465@ptyes',
+    }).matched,
+    false
+  );
 });
 
 test('parses real Indian UPI QRs including EMVCo BharatQR TLV, HTTPS wrapper, and plain VPA', () => {

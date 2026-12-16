@@ -33,11 +33,16 @@ import {
   InstalledPaymentApp,
   getInstalledPaymentApps,
 } from '@/src/services/androidNotificationListener';
+import {
+  QR_PROVIDER_APP_GROUPS,
+  inferQrProviderFromVpa,
+} from '@/src/utils/upiParser';
 import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
 import { SubscriptionSheetModal } from '@/src/components/settings/SubscriptionSheetModal';
 
 type ActiveSheet =
   | 'voice'
+  | 'qr_isolation'
   | 'apps'
   | 'devices'
   | 'reliability'
@@ -93,6 +98,15 @@ export default function SettingsScreen() {
   const [installedApps, setInstalledApps] = useState<InstalledPaymentApp[]>([]);
   const [loadingInstalledApps, setLoadingInstalledApps] = useState(false);
   const [draftWatchedPackages, setDraftWatchedPackages] = useState<string[]>([]);
+  const [draftAcct4, setDraftAcct4] = useState('');
+  const [draftQrPackages, setDraftQrPackages] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (activeSheet === 'qr_isolation') {
+      setDraftAcct4((merchant.linkedAccountLast4 || '').replace(/\D/g, '').slice(-4));
+      setDraftQrPackages(merchant.qrAllowedPackages || []);
+    }
+  }, [activeSheet, merchant.linkedAccountLast4, merchant.qrAllowedPackages]);
 
   useEffect(() => {
     let cancelled = false;
@@ -160,6 +174,31 @@ export default function SettingsScreen() {
     setActiveSheet(null);
     showToast(
       `Monitoring ${draftWatchedPackages.length} installed app${draftWatchedPackages.length === 1 ? '' : 's'}`,
+      'success'
+    );
+  };
+
+  const qrProviderInfo = inferQrProviderFromVpa(merchant.vpa || '');
+
+  const packagesMatch = (a: string[], b: string[]) =>
+    a.length === b.length && a.every((pkg) => b.includes(pkg));
+
+  const handleSaveQrIsolation = async () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const cleanDigits = draftAcct4.replace(/\D/g, '');
+    if (cleanDigits.length > 0 && cleanDigits.length !== 4) {
+      showToast('Enter all 4 digits of your Bank A/c or leave blank', 'error');
+      return;
+    }
+    await saveMerchantProfile({
+      linkedAccountLast4: cleanDigits,
+      qrAllowedPackages: draftQrPackages,
+    });
+    setActiveSheet(null);
+    showToast(
+      settings.onlyAddedQrAlerts
+        ? 'QR isolation settings saved'
+        : 'QR isolation preferences saved (currently off)',
       'success'
     );
   };
@@ -436,6 +475,26 @@ export default function SettingsScreen() {
           }}
           showDivider
         />
+        {!isCashier ? (
+          <MenuRow
+            theme={theme}
+            icon="qrcode-scan"
+            title="QR Alert Isolation"
+            subtitle={
+              settings.onlyAddedQrAlerts
+                ? merchant.vpa
+                  ? `Only ${merchant.vpa}${merchant.linkedAccountLast4 ? ` • A/c **${merchant.linkedAccountLast4}` : ''}`
+                  : 'Announcing only your added QR'
+                : 'Off • Announces all payment notifications'
+            }
+            badge={settings.onlyAddedQrAlerts ? 'Active' : undefined}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => { });
+              setActiveSheet('qr_isolation');
+            }}
+            showDivider
+          />
+        ) : null}
         {!isCashier ? (
           <MenuRow
             theme={theme}
@@ -1389,6 +1448,154 @@ export default function SettingsScreen() {
 
             <Pressable
               onPress={() => void handleSavePaymentApps()}
+              style={({ pressed }) => [
+                styles.appsSaveBtn,
+                { backgroundColor: theme.primary },
+                pressed && { opacity: 0.9 },
+              ]}
+            >
+              <Text style={styles.appsSaveBtnText}>Save</Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* QR Alert Isolation Sheet */}
+      <Modal
+        visible={activeSheet === 'qr_isolation'}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveSheet(null)}
+      >
+        <KeyboardAvoidingView behavior="padding" style={styles.sheetBackdrop}>
+          <View style={[styles.appsSheetContainer, { backgroundColor: theme.surface }]}>
+            <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
+            <SheetHeader
+              theme={theme}
+              title="QR Alert Isolation"
+              onClose={() => setActiveSheet(null)}
+            />
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              automaticallyAdjustKeyboardInsets
+            >
+              <ToggleRow
+                theme={theme}
+                label="Announce Only Added QR"
+                sub="Ignore payment notifications from other UPI apps, QRs, or unlinked bank accounts"
+                value={settings.onlyAddedQrAlerts}
+                onValueChange={(v) => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  void updateSettings({ onlyAddedQrAlerts: v });
+                }}
+              />
+
+              <View style={[styles.qrFilterCard, { backgroundColor: theme.background }]}>
+                <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0 }]}>
+                  Active Added QR
+                </Text>
+                <Text style={[styles.toggleLabel, { color: theme.text }]} numberOfLines={1}>
+                  {merchant.vpa || 'No QR added yet'}
+                </Text>
+                <Text style={[styles.toggleSub, { color: theme.textMuted, marginTop: 3 }]}>
+                  {draftQrPackages.length > 0
+                    ? `Custom receiving app filter (${draftQrPackages.length} app${draftQrPackages.length === 1 ? '' : 's'})`
+                    : qrProviderInfo.packages.length > 0
+                      ? `Auto-matched to ${qrProviderInfo.label} notifications`
+                      : merchant.vpa
+                        ? 'Bank VPA handle — select the receiving app below or add Bank A/c last 4'
+                        : 'Add a UPI QR in My QR to lock alerts to it'}
+                </Text>
+              </View>
+
+              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                Receiving UPI App for This QR
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.chipRow}
+              >
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setDraftQrPackages([]);
+                  }}
+                  style={[
+                    styles.providerChip,
+                    {
+                      backgroundColor:
+                        draftQrPackages.length === 0 ? theme.primary : theme.background,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.providerChipText,
+                      { color: draftQrPackages.length === 0 ? '#FFFFFF' : theme.text },
+                    ]}
+                  >
+                    Auto ({qrProviderInfo.label || 'From QR'})
+                  </Text>
+                </Pressable>
+                {QR_PROVIDER_APP_GROUPS.map((group) => {
+                  const selected =
+                    draftQrPackages.length > 0 &&
+                    packagesMatch(draftQrPackages, group.packages);
+                  return (
+                    <Pressable
+                      key={group.id}
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => {});
+                        setDraftQrPackages(group.packages);
+                      }}
+                      style={[
+                        styles.providerChip,
+                        {
+                          backgroundColor: selected ? theme.primary : theme.background,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.providerChipText,
+                          { color: selected ? '#FFFFFF' : theme.text },
+                        ]}
+                      >
+                        {group.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+                Linked Bank A/c Last 4 (Optional)
+              </Text>
+              <TextInput
+                value={draftAcct4}
+                onChangeText={(t) => setDraftAcct4(t.replace(/\D/g, '').slice(0, 4))}
+                keyboardType="number-pad"
+                maxLength={4}
+                placeholder="e.g. 4812 (only for matching Bank SMS alerts)"
+                placeholderTextColor={theme.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.background,
+                    color: theme.text,
+                  },
+                ]}
+              />
+              <Text style={[styles.qrLimitNote, { color: theme.textMuted }]}>
+                When Bank A/c last 4 is set, SMS credits mentioning another account (like **9104) are silenced automatically.
+              </Text>
+            </ScrollView>
+
+            <Pressable
+              onPress={() => void handleSaveQrIsolation()}
               style={({ pressed }) => [
                 styles.appsSaveBtn,
                 { backgroundColor: theme.primary },

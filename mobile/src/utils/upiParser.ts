@@ -961,6 +961,111 @@ export function inferQrProviderFromVpa(vpa?: string): QrProviderInference {
     return { label: 'Kotak Bank', handle, packages: ['com.msf.kbank.mobile'], isBankHandle: true };
   }
 
+  if (handle === 'cnrb') {
+    return {
+      label: 'Canara Bank',
+      handle,
+      packages: ['com.canarabank.mobility'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'barodampay') {
+    return {
+      label: 'Bank of Baroda',
+      handle,
+      packages: ['com.bankofbaroda.upi', 'com.bankofbaroda.mconnect'],
+      isBankHandle: true,
+    };
+  }
+  if (['uboi', 'unionbank', 'unionbankofindia'].includes(handle)) {
+    return {
+      label: 'Union Bank',
+      handle,
+      packages: ['com.infrasoft.uboi'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'pnb') {
+    return {
+      label: 'PNB',
+      handle,
+      packages: ['com.pnb.mobilebanking'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'idbi') {
+    return {
+      label: 'IDBI Bank',
+      handle,
+      packages: ['com.idbi.goMobile'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'idfcbank') {
+    return {
+      label: 'IDFC FIRST Bank',
+      handle,
+      packages: ['com.idfcfirstbank.optimus'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'indus') {
+    return {
+      label: 'IndusInd Bank',
+      handle,
+      packages: ['com.mgs.induspsp', 'com.indusind.indie', 'com.fss.indus'],
+      isBankHandle: true,
+    };
+  }
+  if (['yesbank', 'yespay'].includes(handle)) {
+    return {
+      label: 'Yes Bank',
+      handle,
+      packages: ['com.YesBank'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'rbl') {
+    return {
+      label: 'RBL Bank',
+      handle,
+      packages: ['com.rblbank.mobank'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'federal') {
+    return {
+      label: 'Federal Bank',
+      handle,
+      packages: ['com.upi.federalbank.org.lotza'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'aubank') {
+    return {
+      label: 'AU Bank',
+      handle,
+      packages: ['com.aubank.au0101'],
+      isBankHandle: true,
+    };
+  }
+  if (['centralbank', 'cboi'].includes(handle)) {
+    return {
+      label: 'Central Bank',
+      handle,
+      packages: ['com.infrasofttech.CentralBank'],
+      isBankHandle: true,
+    };
+  }
+  if (handle === 'jupiteraxis') {
+    return {
+      label: 'Jupiter',
+      handle,
+      packages: ['money.jupiter', 'com.axis.mobile'],
+      isBankHandle: true,
+    };
+  }
+
   return {
     label: `@${handle}`,
     handle,

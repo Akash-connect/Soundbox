@@ -3,6 +3,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -67,6 +68,45 @@ export default function QrStandeeScreen() {
   const [pinRequiredMsg, setPinRequiredMsg] = useState<string | null>(null);
 
   const parsedAmount = Number(fixedAmount);
+
+  const swipeStateRef = useRef({
+    savedQrs,
+    activeVpa: merchant.vpa,
+    switchActiveQr,
+    showToast,
+  });
+  swipeStateRef.current = {
+    savedQrs,
+    activeVpa: merchant.vpa,
+    switchActiveQr,
+    showToast,
+  };
+
+  const qrSwipeResponder = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_evt, gesture) =>
+        swipeStateRef.current.savedQrs.length > 1 &&
+        Math.abs(gesture.dx) > 18 &&
+        Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4,
+      onPanResponderRelease: (_evt, gesture) => {
+        const { savedQrs: list, activeVpa, switchActiveQr: doSwitch, showToast: toast } =
+          swipeStateRef.current;
+        if (list.length <= 1 || Math.abs(gesture.dx) < 45) return;
+        const currentIdx = list.findIndex(
+          (q) => q.vpa.trim().toLowerCase() === (activeVpa || '').trim().toLowerCase()
+        );
+        const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+        const step = gesture.dx < 0 ? 1 : -1;
+        const nextIdx = (baseIdx + step + list.length) % list.length;
+        const nextQr = list[nextIdx];
+        if (!nextQr) return;
+        void Haptics.selectionAsync().catch(() => { });
+        void doSwitch(nextQr.id)
+          .then(() => toast(`Switched QR to ${nextQr.vpa}`, 'success'))
+          .catch((err: any) => toast(err?.message || 'Could not switch QR', 'error'));
+      },
+    })
+  ).current;
 
   const qrValue = useMemo(() => {
     if (!merchant.vpa || !merchant.vpa.includes('@')) return '';
@@ -210,29 +250,6 @@ export default function QrStandeeScreen() {
                 : 'Soundbox Muted'}
           </Text>
         </View>
-
-        {!isCashier ? (
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync().catch(() => {});
-              setShowScanner(true);
-            }}
-            style={({ pressed }) => [
-              styles.modePill,
-              { backgroundColor: theme.primaryLight },
-              pressed && { opacity: 0.8 },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name="qrcode-scan"
-              size={15}
-              color={theme.primaryAccent}
-            />
-            <Text style={[styles.modePillText, { color: theme.primaryAccent }]}>
-              Scan New QR
-            </Text>
-          </Pressable>
-        ) : null}
       </View>
 
       {!isSignedIn || !qrValue ? (
@@ -273,7 +290,7 @@ export default function QrStandeeScreen() {
                 {!isCashier ? (
                   <Pressable
                     onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
+                      void Haptics.selectionAsync().catch(() => { });
                       setShowScanner(true);
                     }}
                     style={[styles.addQrMiniBtn, { backgroundColor: theme.primaryLight }]}
@@ -314,7 +331,7 @@ export default function QrStandeeScreen() {
                       <Pressable
                         onPress={() => {
                           if (isActive) return;
-                          void Haptics.selectionAsync().catch(() => {});
+                          void Haptics.selectionAsync().catch(() => { });
                           void switchActiveQr(item.id)
                             .then(() => showToast(`Switched QR to ${item.vpa}`, 'success'))
                             .catch((err: any) =>
@@ -341,7 +358,7 @@ export default function QrStandeeScreen() {
                       {!isCashier && !isActive ? (
                         <Pressable
                           onPress={() => {
-                            void Haptics.selectionAsync().catch(() => {});
+                            void Haptics.selectionAsync().catch(() => { });
                             Alert.alert(
                               'Remove QR Code?',
                               `Are you sure you want to remove ${item.vpa}?`,
@@ -378,6 +395,7 @@ export default function QrStandeeScreen() {
           {/* Pure Universal UPI QR Card (QR only — no personal/user details shown) */}
           <ViewShot ref={standeeRef} options={{ format: 'png', quality: 1 }}>
             <View
+              {...qrSwipeResponder.panHandlers}
               style={[
                 styles.standeeCard,
                 cardShadowStyle,
@@ -389,10 +407,12 @@ export default function QrStandeeScreen() {
               ]}
             >
               <View
-                style={[styles.standeeHeader, { backgroundColor: theme.primary }]}
+                style={[styles.standeeHeader, { backgroundColor: theme.primary, paddingVertical: 16 }]}
               >
-                <Text style={styles.standeeKicker}>UNIVERSAL UPI QR</Text>
                 <Text style={styles.standeeShop}>Scan &amp; Pay</Text>
+                <Text style={[styles.standeeKicker, { marginTop: 4, opacity: 0.85 }]}>
+                  {merchant.vpa}
+                </Text>
                 {parsedAmount > 0 ? (
                   <View style={styles.amountBadge}>
                     <Text style={[styles.amountBadgeText, tabularNumsStyle]}>
@@ -402,29 +422,33 @@ export default function QrStandeeScreen() {
                 ) : null}
               </View>
 
-              <View style={styles.qrFrame}>
+              <View style={[styles.qrFrame, { paddingVertical: 28 }]}>
                 <QRCode
                   value={qrValue}
-                  size={232}
+                  size={236}
                   color="#101820"
                   backgroundColor="#FFFFFF"
                 />
-              </View>
-
-              <View style={styles.appsStrip}>
-                {['PhonePe', 'GPay', 'Paytm', 'BHIM', 'Any UPI'].map((app) => (
-                  <View
-                    key={app}
-                    style={[
-                      styles.appMicroBadge,
-                      { backgroundColor: theme.surfaceAlt },
-                    ]}
-                  >
-                    <Text style={[styles.appMicroText, { color: theme.textSecondary }]}>
-                      {app}
-                    </Text>
+                {savedQrs.length > 1 ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14 }}>
+                    {savedQrs.map((item) => {
+                      const activeDot =
+                        item.vpa.trim().toLowerCase() ===
+                        (merchant.vpa || '').trim().toLowerCase();
+                      return (
+                        <View
+                          key={item.id}
+                          style={{
+                            width: activeDot ? 16 : 6,
+                            height: 6,
+                            borderRadius: 999,
+                            backgroundColor: activeDot ? theme.primary : theme.hairline,
+                          }}
+                        />
+                      );
+                    })}
                   </View>
-                ))}
+                ) : null}
               </View>
             </View>
           </ViewShot>
@@ -433,7 +457,7 @@ export default function QrStandeeScreen() {
           <View style={styles.actionRow}>
             <Pressable
               onPress={() => {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
                 void openDeskKioskMode();
               }}
               style={({ pressed }) => [
@@ -442,13 +466,13 @@ export default function QrStandeeScreen() {
                 pressed && { opacity: 0.9 },
               ]}
             >
-              <MaterialCommunityIcons name="monitor-dashboard" size={18} color="#FFF" />
-              <Text style={styles.primaryBtnText}>Desk Mode</Text>
+              <MaterialCommunityIcons name="storefront-outline" size={18} color="#FFF" />
+              <Text style={styles.primaryBtnText}>Counter Mode</Text>
             </Pressable>
 
             <Pressable
               onPress={() => {
-                void Haptics.selectionAsync().catch(() => {});
+                void Haptics.selectionAsync().catch(() => { });
                 void handleSharePoster();
               }}
               style={({ pressed }) => [
@@ -487,7 +511,7 @@ export default function QrStandeeScreen() {
               {parsedAmount > 0 ? (
                 <Pressable
                   onPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
+                    void Haptics.selectionAsync().catch(() => { });
                     setFixedAmount('');
                   }}
                   style={[styles.clearChip, { backgroundColor: theme.dangerLight }]}
@@ -506,7 +530,7 @@ export default function QrStandeeScreen() {
                   <Pressable
                     key={amt}
                     onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
+                      void Haptics.selectionAsync().catch(() => { });
                       setFixedAmount(active ? '' : String(amt));
                     }}
                     style={[
@@ -531,7 +555,7 @@ export default function QrStandeeScreen() {
               })}
               <Pressable
                 onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
+                  void Haptics.selectionAsync().catch(() => { });
                   setShowAmountModal(true);
                 }}
                 style={[
@@ -561,7 +585,7 @@ export default function QrStandeeScreen() {
           <Pressable
             onPress={() => void closeDeskKioskMode()}
             accessibilityRole="button"
-            accessibilityLabel="Exit Desk Mode"
+            accessibilityLabel="Exit Counter Mode"
             style={styles.fullscreenClose}
           >
             <MaterialCommunityIcons name="close" size={24} color="#101820" />
@@ -638,7 +662,7 @@ export default function QrStandeeScreen() {
             >
               <Pressable
                 style={[styles.modalCard, { backgroundColor: theme.surface }]}
-                onPress={() => {}}
+                onPress={() => { }}
               >
                 <Text style={[styles.modalTitle, { color: theme.text }]}>
                   Set Request Amount
@@ -719,7 +743,7 @@ export default function QrStandeeScreen() {
             >
               <Pressable
                 style={[styles.modalCard, { backgroundColor: theme.surface }]}
-                onPress={() => {}}
+                onPress={() => { }}
               >
                 <Text style={[styles.modalTitle, { color: theme.text }]}>
                   Enter Owner PIN

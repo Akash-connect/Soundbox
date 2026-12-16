@@ -6,6 +6,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -84,14 +85,32 @@ export function QrScannerView({
   const [locked, setLocked] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [pickingGallery, setPickingGallery] = useState(false);
+  const [manualMode, setManualMode] = useState(false);
+  const [manualVpa, setManualVpa] = useState('');
+  const [manualError, setManualError] = useState<string | null>(null);
 
   useEffect(() => {
     if (active) {
       setLocked(false);
+      setManualMode(false);
+      setManualVpa('');
+      setManualError(null);
     } else {
       setTorchOn(false);
     }
   }, [active]);
+
+  const handleManualSubmit = () => {
+    const cleaned = manualVpa.trim().toLowerCase();
+    const parsed = parseUpiQrUri(cleaned);
+    if (!parsed) {
+      setManualError('Enter a valid UPI ID (e.g. shop@okaxis or 9876543210@paytm)');
+      return;
+    }
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    onScannedUpi(parsed);
+    onClose();
+  };
 
   const handleDecodedPayload = (rawData: string) => {
     const parsed = parseUpiQrUri(rawData);
@@ -176,7 +195,62 @@ export function QrScannerView({
         </View>
       </View>
 
-      {Platform.OS === 'web' ? (
+      {manualMode ? (
+        <View style={styles.permissionBox}>
+          <MaterialCommunityIcons name="at" size={44} color={theme.primaryAccent} />
+          <Text style={styles.permTitle}>Enter Shop UPI ID</Text>
+          <Text style={styles.permSub}>
+            Type or paste your UPI ID (VPA) to generate your counter QR without scanning.
+          </Text>
+          <TextInput
+            value={manualVpa}
+            onChangeText={(t) => {
+              setManualVpa(t);
+              if (manualError) setManualError(null);
+            }}
+            placeholder="e.g. myshop@okaxis"
+            placeholderTextColor="#9CA3AF"
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="email-address"
+            autoFocus
+            style={{
+              width: '100%',
+              height: 48,
+              borderRadius: 12,
+              backgroundColor: 'rgba(255,255,255,0.1)',
+              borderWidth: 1,
+              borderColor: manualError ? '#EF4444' : 'rgba(255,255,255,0.2)',
+              color: '#FFFFFF',
+              paddingHorizontal: 14,
+              fontSize: 15,
+              fontFamily: FontFamily.semiBold,
+              marginTop: 6,
+            }}
+          />
+          {manualError ? (
+            <Text style={{ color: '#FCA5A5', fontSize: 12.5, textAlign: 'center' }}>
+              {manualError}
+            </Text>
+          ) : null}
+          <Pressable
+            onPress={handleManualSubmit}
+            style={[styles.permBtn, { backgroundColor: theme.primary, width: '100%', alignItems: 'center' }]}
+          >
+            <Text style={styles.permBtnText}>Save UPI ID</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              setManualMode(false);
+              setManualError(null);
+            }}
+            style={[styles.gallerySecondaryBtn, { marginTop: 4 }]}
+          >
+            <MaterialCommunityIcons name="qrcode-scan" size={18} color="#FFFFFF" />
+            <Text style={styles.galleryBtnText}>Back to QR Scanner</Text>
+          </Pressable>
+        </View>
+      ) : Platform.OS === 'web' ? (
         <View style={styles.permissionBox}>
           <MaterialCommunityIcons name="camera-off" size={44} color="#94A3B8" />
           <Text style={styles.permTitle}>Camera Scanner on Mobile Only</Text>
@@ -237,20 +311,32 @@ export function QrScannerView({
               Align any PhonePe, GPay, Paytm, BharatPe, or Bank UPI QR inside the frame
             </Text>
             <View style={{ flex: 1 }} />
-            <Pressable
-              disabled={pickingGallery}
-              onPress={() => void handlePickFromGallery()}
-              style={styles.galleryFloatingBtn}
-            >
-              {pickingGallery ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <MaterialCommunityIcons name="image-outline" size={18} color="#FFFFFF" />
-              )}
-              <Text style={styles.galleryBtnText}>
-                {pickingGallery ? 'Scanning Photo...' : 'Upload QR from Gallery'}
-              </Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <Pressable
+                disabled={pickingGallery}
+                onPress={() => void handlePickFromGallery()}
+                style={styles.galleryFloatingBtn}
+              >
+                {pickingGallery ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <MaterialCommunityIcons name="image-outline" size={18} color="#FFFFFF" />
+                )}
+                <Text style={styles.galleryBtnText}>
+                  {pickingGallery ? 'Scanning...' : 'Gallery'}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setManualError(null);
+                  setManualMode(true);
+                }}
+                style={styles.galleryFloatingBtn}
+              >
+                <MaterialCommunityIcons name="at" size={18} color="#FFFFFF" />
+                <Text style={styles.galleryBtnText}>Enter UPI ID</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       )}
