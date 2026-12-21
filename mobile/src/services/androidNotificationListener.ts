@@ -1,4 +1,4 @@
-import { NativeEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import {
   AndroidListenerPermissionStatus,
   NotificationDiagnosticEntry,
@@ -9,8 +9,6 @@ interface NativeUpiListenerModule {
   isPermissionGranted: () => Promise<boolean>;
   isListenerBound?: () => Promise<boolean>;
   requestListenerRebind?: () => Promise<boolean>;
-  isSmsPermissionGranted?: () => Promise<boolean>;
-  hasSeenSensitiveRedaction?: () => Promise<boolean>;
   openNotificationSettings: () => Promise<void>;
   openAppInfoSettings?: () => Promise<boolean>;
   setWatchedPackages: (packages: string[]) => Promise<void>;
@@ -113,43 +111,6 @@ export async function requestAndroidListenerRebind(): Promise<boolean> {
   if (!nativeModule?.requestListenerRebind) return false;
   try {
     return await nativeModule.requestListenerRebind();
-  } catch {
-    return false;
-  }
-}
-
-export async function getAndroidSmsPermissionGranted(): Promise<boolean> {
-  if (Platform.OS !== 'android') return false;
-  try {
-    if (nativeModule?.isSmsPermissionGranted) {
-      return await nativeModule.isSmsPermissionGranted();
-    }
-    return await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS);
-  } catch {
-    return false;
-  }
-}
-
-export async function requestAndroidSmsPermission(): Promise<boolean> {
-  if (Platform.OS !== 'android') return false;
-  try {
-    const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS, {
-      title: 'Direct Bank SMS Backup',
-      message:
-        'Allows BOL PAISA to read incoming bank credit SMS locally on-device when Android 15 hides bank alerts from Notification Access.',
-      buttonPositive: 'Allow',
-      buttonNegative: 'Cancel',
-    });
-    return res === PermissionsAndroid.RESULTS.GRANTED;
-  } catch {
-    return false;
-  }
-}
-
-export async function getHasSeenSensitiveRedaction(): Promise<boolean> {
-  if (!nativeModule?.hasSeenSensitiveRedaction) return false;
-  try {
-    return await nativeModule.hasSeenSensitiveRedaction();
   } catch {
     return false;
   }

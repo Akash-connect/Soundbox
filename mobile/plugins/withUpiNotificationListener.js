@@ -415,7 +415,7 @@ object UpiTextParser {
 
         if (redactedRegex.containsMatchIn(rawText)) {
             return NativeParseOutcome(
-                rejectionReason = "Blocked by Android 15 Sensitive Content filter — enable Bank SMS Backup",
+                rejectionReason = "Blocked by Android 15 Sensitive Content filter",
                 isSensitiveRedacted = true
             )
         }
@@ -1440,35 +1440,6 @@ class BootReceiver : BroadcastReceiver() {
         } catch (_: Exception) {
             // Ignore OS background foreground restrictions on certain ROMs at boot
         }
-    }
-}
-`;
-}
-
-function buildSmsCreditReceiverKt(packageName) {
-    return `package ${escapeKotlinPackage(packageName)}.soundbox
-
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.provider.Telephony
-
-class SmsCreditReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
-        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
-        if (messages.isEmpty()) return
-
-        val sender = messages.firstOrNull()?.displayOriginatingAddress?.trim().orEmpty()
-        val fullBody = messages.joinToString("") { it.messageBody ?: "" }.trim()
-        if (fullBody.isBlank()) return
-
-        UpiNotificationListenerService.processIncomingCreditSignal(
-            context = context.applicationContext,
-            pkg = "sms.bank",
-            title = sender,
-            body = fullBody
-        )
     }
 }
 `;
@@ -2792,26 +2763,6 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun isSmsPermissionGranted(promise: Promise) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            promise.resolve(true)
-            return
-        }
-        val granted = reactContext.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) ==
-            PackageManager.PERMISSION_GRANTED
-        promise.resolve(granted)
-    }
-
-    @ReactMethod
-    fun hasSeenSensitiveRedaction(promise: Promise) {
-        val prefs = reactContext.getSharedPreferences(
-            UpiNotificationListenerService.PREFS_NAME,
-            Context.MODE_PRIVATE
-        )
-        promise.resolve(prefs.getBoolean(UpiNotificationListenerService.KEY_SENSITIVE_REDACTED, false))
-    }
-
-    @ReactMethod
     fun openNotificationSettings(promise: Promise) {
         try {
             val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
@@ -3698,7 +3649,6 @@ module.exports = function withUpiNotificationListener(config) {
             'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
             'android.permission.WAKE_LOCK',
             'android.permission.RECEIVE_BOOT_COMPLETED',
-            'android.permission.RECEIVE_SMS',
             'android.permission.ACCESS_NOTIFICATION_POLICY',
         ];
         for (const perm of requiredPerms) {
@@ -3875,31 +3825,6 @@ module.exports = function withUpiNotificationListener(config) {
                 });
             }
 
-            const smsReceiverName = `${androidPackage}.soundbox.SmsCreditReceiver`;
-            if (!app.receiver.some((r) => r.$?.['android:name'] === smsReceiverName)) {
-                app.receiver.push({
-                    $: {
-                        'android:name': smsReceiverName,
-                        'android:enabled': 'true',
-                        'android:exported': 'true',
-                        'android:permission': 'android.permission.BROADCAST_SMS',
-                    },
-                    'intent-filter': [
-                        {
-                            $: {
-                                'android:priority': '999',
-                            },
-                            action: [
-                                {
-                                    $: {
-                                        'android:name': 'android.provider.Telephony.SMS_RECEIVED',
-                                    },
-                                },
-                            ],
-                        },
-                    ],
-                });
-            }
         }
         return mod;
     });
@@ -3951,11 +3876,6 @@ module.exports = function withUpiNotificationListener(config) {
             fs.writeFileSync(
                 path.join(targetDir, 'BootReceiver.kt'),
                 buildBootReceiverKt(androidPackage),
-                'utf8'
-            );
-            fs.writeFileSync(
-                path.join(targetDir, 'SmsCreditReceiver.kt'),
-                buildSmsCreditReceiverKt(androidPackage),
                 'utf8'
             );
             fs.writeFileSync(

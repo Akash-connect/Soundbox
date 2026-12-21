@@ -42,8 +42,6 @@ export default function SoundboxHomeScreen() {
     socketState,
     androidListenerStatus,
     isListenerBound,
-    smsPermissionGranted,
-    sensitiveRedactedSeen,
     ttsLanguageAvailable,
     isSpeaking,
     speakingQueueCount,
@@ -58,7 +56,6 @@ export default function SoundboxHomeScreen() {
     testSampleAnnouncement,
     openAndroidNotificationSettings,
     openAppInfoSettings,
-    requestSmsBackupAccess,
     rebindAndroidListener,
     openTtsVoiceInstall,
   } = useSoundbox();
@@ -101,10 +98,8 @@ export default function SoundboxHomeScreen() {
     settings.isSoundboxActive &&
     (isCashier
       ? socketState === 'connected' || isSignedIn
-      : (!needsAndroidPermission || smsPermissionGranted) &&
-        (androidListenerStatus === 'authorized' ||
-          smsPermissionGranted ||
-          socketState === 'connected'));
+      : !needsAndroidPermission &&
+        (androidListenerStatus === 'authorized' || socketState === 'connected'));
 
   const appBreakdownEntries = useMemo(() => {
     const entries = Object.entries(summary.byApp).sort((a, b) => b[1] - a[1]);
@@ -401,51 +396,6 @@ export default function SoundboxHomeScreen() {
             >
               <Text style={styles.chimeCheckText}>Reconnect</Text>
             </Pressable>
-          </View>
-        ) : null}
-
-        {/* Direct Bank SMS Backup Card (shown only when Android redacts bank notifications) */}
-        {!isCashier && Platform.OS === 'android' && !smsPermissionGranted && sensitiveRedactedSeen ? (
-          <View
-            style={[
-              styles.permGuardCard,
-              cardShadowStyle,
-              {
-                backgroundColor: theme.dangerLight,
-              },
-            ]}
-          >
-            <View style={styles.permGuardTop}>
-              <MaterialCommunityIcons
-                name="message-text-lock-outline"
-                size={20}
-                color={theme.danger}
-              />
-              <Text
-                style={[
-                  styles.permGuardTitle,
-                  { color: theme.danger },
-                ]}
-              >
-                Bank SMS Hidden by Android
-              </Text>
-            </View>
-            <Text style={[styles.permGuardSub, { color: theme.textSecondary }]}>
-              Your phone hid a bank payment alert. Allow Bank SMS Backup so payment voice alerts still ring reliably.
-            </Text>
-            <View style={styles.permGuardBtns}>
-              <Pressable
-                onPress={() => void requestSmsBackupAccess()}
-                style={[
-                  styles.permGuardPrimaryBtn,
-                  { backgroundColor: theme.primary },
-                ]}
-              >
-                <Text style={styles.permGuardPrimaryText}>
-                  Allow Bank SMS Backup
-                </Text>
-              </Pressable>
-            </View>
           </View>
         ) : null}
 

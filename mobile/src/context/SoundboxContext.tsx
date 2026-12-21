@@ -70,8 +70,6 @@ import {
   drainPendingNativeTransactions,
   ensureMaxMediaVolume,
   getAndroidListenerStatus,
-  getAndroidSmsPermissionGranted,
-  getHasSeenSensitiveRedaction,
   getMediaVolumePercent,
   getNativeWsState,
   getRecentNotificationsDiagnostic,
@@ -83,7 +81,6 @@ import {
   openTtsVoiceInstallSettings,
   requestAndroidListenerRebind,
   requestAndroidNotificationAccess,
-  requestAndroidSmsPermission,
   requestIgnoreBatteryOptimization,
   startAndroidForegroundService,
   stopAndroidForegroundService,
@@ -340,8 +337,6 @@ interface SoundboxContextValue {
   socketState: SocketConnectionState;
   androidListenerStatus: AndroidListenerPermissionStatus;
   isListenerBound: boolean;
-  smsPermissionGranted: boolean;
-  sensitiveRedactedSeen: boolean;
   recentNotificationsLog: NotificationDiagnosticEntry[];
   ttsLanguageAvailable: boolean;
   batteryOptimizedOff: boolean;
@@ -461,7 +456,6 @@ interface SoundboxContextValue {
   refreshDiagnosticLog: () => Promise<void>;
   openAndroidNotificationSettings: () => Promise<void>;
   openAppInfoSettings: () => Promise<void>;
-  requestSmsBackupAccess: () => Promise<boolean>;
   rebindAndroidListener: () => Promise<void>;
   requestBatteryWhitelist: () => Promise<void>;
   maximizeVolumeNow: () => Promise<void>;
@@ -490,8 +484,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const [androidListenerStatus, setAndroidListenerStatus] =
     useState<AndroidListenerPermissionStatus>('unsupported_expo_go');
   const [isListenerBound, setIsListenerBound] = useState(false);
-  const [smsPermissionGranted, setSmsPermissionGranted] = useState(false);
-  const [sensitiveRedactedSeen, setSensitiveRedactedSeen] = useState(false);
   const [recentNotificationsLog, setRecentNotificationsLog] = useState<
     NotificationDiagnosticEntry[]
   >([]);
@@ -2061,12 +2053,10 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const refreshAndroidDiagnostics = useCallback(async () => {
-    const [status, bound, smsOk, redacted, batteryOff, maxRes, langAvail, diagLog] =
+    const [status, bound, batteryOff, maxRes, langAvail, diagLog] =
       await Promise.all([
         getAndroidListenerStatus(),
         isAndroidListenerBound(),
-        getAndroidSmsPermissionGranted(),
-        getHasSeenSensitiveRedaction(),
         isBatteryOptimizationIgnored(),
         getMediaVolumePercent().then((pct) => ({
           percent: pct,
@@ -2078,8 +2068,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       ]);
     setAndroidListenerStatus(status);
     setIsListenerBound(bound);
-    setSmsPermissionGranted(smsOk);
-    setSensitiveRedactedSeen(redacted);
     setBatteryOptimizedOff(batteryOff);
     setMediaVolumePercent(maxRes.percent);
     setVolumeDndBlocked(maxRes.dndBlocked);
@@ -2906,20 +2894,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     await openAndroidAppInfoSettings();
   }, []);
 
-  const requestSmsBackupAccess = useCallback(async () => {
-    const ok = await requestAndroidSmsPermission();
-    setSmsPermissionGranted(ok);
-    if (!ok) {
-      showToast(
-        'If blocked on APK install: open App Info -> 3 dots -> Allow restricted settings, then retry.',
-        'info'
-      );
-    } else {
-      showToast('Direct Bank SMS backup enabled', 'success');
-    }
-    return ok;
-  }, [showToast]);
-
   const rebindAndroidListener = useCallback(async () => {
     await requestAndroidListenerRebind();
     setTimeout(() => void refreshAndroidDiagnostics(), 600);
@@ -3069,8 +3043,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     socketState,
     androidListenerStatus,
     isListenerBound,
-    smsPermissionGranted,
-    sensitiveRedactedSeen,
     recentNotificationsLog,
     ttsLanguageAvailable,
     batteryOptimizedOff,
@@ -3132,7 +3104,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     refreshDiagnosticLog,
     openAndroidNotificationSettings,
     openAppInfoSettings,
-    requestSmsBackupAccess,
     rebindAndroidListener,
     requestBatteryWhitelist,
     maximizeVolumeNow,

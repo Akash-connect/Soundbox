@@ -57,7 +57,6 @@ export default function SettingsScreen() {
     socketState,
     androidListenerStatus,
     isListenerBound,
-    smsPermissionGranted,
     ttsLanguageAvailable,
     batteryOptimizedOff,
     mediaVolumePercent,
@@ -72,7 +71,6 @@ export default function SettingsScreen() {
     testCashierRing,
     openAndroidNotificationSettings,
     openAppInfoSettings,
-    requestSmsBackupAccess,
     rebindAndroidListener,
     requestBatteryWhitelist,
     openTtsVoiceInstall,
@@ -268,7 +266,7 @@ export default function SettingsScreen() {
   const reliabilityHealthy =
     mediaVolumePercent >= 25 &&
     batteryOptimizedOff &&
-    (androidListenerStatus !== 'denied' || smsPermissionGranted) &&
+    androidListenerStatus !== 'denied' &&
     (androidListenerStatus !== 'authorized' || isListenerBound);
 
   return (
@@ -1253,25 +1251,6 @@ export default function SettingsScreen() {
                 >
                   <Text style={styles.fullPrimaryBtnText}>
                     Reconnect UPI Notification Service
-                  </Text>
-                </Pressable>
-              ) : null}
-
-              {!smsPermissionGranted ? (
-                <Pressable
-                  onPress={() => void requestSmsBackupAccess()}
-                  style={[
-                    styles.secondaryBtn,
-                    { marginTop: 10, backgroundColor: theme.primaryLight },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.secondaryBtnText,
-                      { color: theme.primaryAccent },
-                    ]}
-                  >
-                    Enable Bank SMS Backup
                   </Text>
                 </Pressable>
               ) : null}
