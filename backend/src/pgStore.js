@@ -280,6 +280,90 @@ export class PostgresSoundboxStore {
         ON subscription_invoices (merchant_id, external_payment_id)
         WHERE external_payment_id IS NOT NULL;
     `);
+
+    const legacyLocalRes = await this.pool.query(
+      `SELECT * FROM merchants WHERE merchant_id LIKE 'local_%' AND vpa LIKE '%@%'`
+    );
+    for (const legacyRow of legacyLocalRes.rows) {
+      const oldId = legacyRow.merchant_id;
+      const newId = deriveQrMerchantId(legacyRow.vpa);
+      if (!newId || newId === oldId) continue;
+
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const existsCanonical = await client.query(
+          'SELECT 1 FROM merchants WHERE merchant_id = $1 LIMIT 1',
+          [newId]
+        );
+        if (!existsCanonical.rows[0]) {
+          await client.query(
+            `INSERT INTO merchants (
+              merchant_id, business_name, vpa, merchant_code, language,
+              pairing_code, pairing_code_expires_at, owner_pin_hash,
+              owner_phone, owner_password_hash, raw_qr_uri,
+              linked_account_last4, qr_allowed_packages, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+            [
+              newId,
+              legacyRow.business_name,
+              legacyRow.vpa,
+              legacyRow.merchant_code,
+              legacyRow.language,
+              legacyRow.pairing_code,
+              legacyRow.pairing_code_expires_at,
+              legacyRow.owner_pin_hash,
+              legacyRow.owner_phone,
+              legacyRow.owner_password_hash,
+              legacyRow.raw_qr_uri,
+              legacyRow.linked_account_last4,
+              legacyRow.qr_allowed_packages,
+              legacyRow.created_at,
+              legacyRow.updated_at,
+            ]
+          );
+        }
+        await client.query(
+          `UPDATE transactions
+              SET merchant_id = $1
+            WHERE merchant_id = $2
+              AND utr NOT IN (SELECT utr FROM transactions WHERE merchant_id = $1)`,
+          [newId, oldId]
+        );
+        await client.query('UPDATE devices SET merchant_id = $1 WHERE merchant_id = $2', [
+          newId,
+          oldId,
+        ]);
+        await client.query(
+          `UPDATE push_tokens
+              SET merchant_id = $1
+            WHERE merchant_id = $2
+              AND token NOT IN (SELECT token FROM push_tokens WHERE merchant_id = $1)`,
+          [newId, oldId]
+        );
+        await client.query(
+          `UPDATE merchant_subscriptions
+              SET merchant_id = $1
+            WHERE merchant_id = $2
+              AND NOT EXISTS (SELECT 1 FROM merchant_subscriptions WHERE merchant_id = $1)`,
+          [newId, oldId]
+        );
+        await client.query(
+          `UPDATE subscription_invoices
+              SET merchant_id = $1
+            WHERE merchant_id = $2
+              AND id NOT IN (SELECT id FROM subscription_invoices WHERE merchant_id = $1)`,
+          [newId, oldId]
+        );
+        await client.query('DELETE FROM merchants WHERE merchant_id = $1', [oldId]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
   }
 
   async isPairingCodeTaken(code, excludeMerchantId = null) {
@@ -323,6 +407,11 @@ export class PostgresSoundboxStore {
     );
     if (existing.rows[0]) {
       return mapMerchantRow(existing.rows[0]);
+    }
+    if (id.startsWith('local_') || id === 'demo-merchant') {
+      const err = new Error('Local placeholder merchantId cannot be persisted');
+      err.statusCode = 400;
+      throw err;
     }
 
     const pairingCode = await this.allocateFixedPairingCode(id, id);
