@@ -18,8 +18,10 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
       businessName: 'Neon Test Store',
       vpa: 'neontest@ybl',
       ownerPhone: '+919876543210',
+      branchNote: 'Main Branch',
     });
     assert.equal(merchant.businessName, 'Neon Test Store');
+    assert.equal(merchant.branchNote, 'Main Branch');
 
     const utr = `PG_UTR_${Date.now()}`;
     const first = await store.addTransaction({
@@ -32,6 +34,7 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
     });
     assert.equal(first.isDuplicate, false);
     assert.equal(first.transaction.amount, 199.5);
+    assert.equal(first.transaction.branchNote, 'Main Branch');
 
     const dup = await store.addTransaction({
       merchantId: testMerchantId,
@@ -39,6 +42,11 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
       utr,
     });
     assert.equal(dup.isDuplicate, true);
+
+    const updatedBranch = await store.updateMerchant(testMerchantId, {
+      branchNote: 'Counter 2',
+    });
+    assert.equal(updatedBranch.branchNote, 'Counter 2');
 
     const second = await store.addTransaction({
       merchantId: testMerchantId,
@@ -48,6 +56,18 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
       utr: `${utr}_2`,
     });
     assert.equal(second.isDuplicate, false);
+    assert.equal(second.transaction.branchNote, 'Counter 2');
+
+    const filteredBranch = await store.getTransactions(testMerchantId, {
+      branchNote: 'Counter 2',
+    });
+    assert.equal(filteredBranch.transactions.length, 1);
+    assert.equal(filteredBranch.transactions[0].utr, `${utr}_2`);
+
+    const clearedBranch = await store.updateMerchant(testMerchantId, {
+      branchNote: '',
+    });
+    assert.equal(clearedBranch.branchNote, undefined);
 
     const page1 = await store.getTransactions(testMerchantId, { limit: 1 });
     assert.equal(page1.transactions.length, 1);
@@ -61,6 +81,9 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
     assert.notEqual(page1.transactions[0].id, page2.transactions[0].id);
 
     const csv = await store.exportTransactionsCsv(testMerchantId);
+    assert.ok(csv.includes('branch_note'));
+    assert.ok(csv.includes('Main Branch'));
+    assert.ok(csv.includes('Counter 2'));
     assert.ok(csv.includes('Sita'));
     assert.ok(csv.includes('Arjun'));
 

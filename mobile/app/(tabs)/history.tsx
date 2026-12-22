@@ -761,6 +761,7 @@ export default function HistoryScreen() {
       return (
         resolveSenderDisplayName(tx).toLowerCase().includes(q) ||
         (tx.payerVpa || '').toLowerCase().includes(q) ||
+        (tx.branchNote || '').toLowerCase().includes(q) ||
         String(tx.amount).includes(q) ||
         tx.appName.toLowerCase().includes(q)
       );
@@ -942,7 +943,7 @@ export default function HistoryScreen() {
             <TextInput
               value={search}
               onChangeText={setSearch}
-              placeholder="Search sender, app, or amount..."
+              placeholder="Search sender, app, branch, or amount..."
               placeholderTextColor={theme.textMuted}
               style={[styles.searchInput, { color: theme.text }]}
             />

@@ -2922,6 +2922,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val existingRaw = prefs.getString(KEY_PENDING_TX, "[]") ?: "[]"
             val arr = try { JSONArray(existingRaw) } catch (_: Exception) { JSONArray() }
+            val branchNote = UpiNotificationModule.getBranchNote(context)
             val obj = JSONObject().apply {
                 put("amount", tx.amount)
                 put("payerName", tx.payerName)
@@ -2929,6 +2930,9 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 put("appName", tx.appName)
                 put("utr", tx.utr)
                 put("rawText", tx.rawText)
+                if (branchNote.isNotEmpty()) {
+                    put("branchNote", branchNote)
+                }
                 put("createdAt", System.currentTimeMillis())
             }
             arr.put(obj)
@@ -2952,6 +2956,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 var uploaded = false
                 var lastStatus = 0
                 var lastError = ""
+                val branchNote = UpiNotificationModule.getBranchNote(context)
                 try {
                     val body = JSONObject().apply {
                         put("merchantId", cleanMerchant)
@@ -2961,6 +2966,9 @@ class UpiNotificationListenerService : NotificationListenerService() {
                         put("appName", tx.appName)
                         put("utr", tx.utr)
                         put("rawText", tx.rawText)
+                        if (branchNote.isNotEmpty()) {
+                            put("branchNote", branchNote)
+                        }
                     }.toString()
 
                     for (attempt in 0..2) {
@@ -3680,6 +3688,14 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setBranchNote(branchNote: String?, promise: Promise) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val clean = (branchNote ?: "").replace(Regex("\\\\s+"), " ").trim().take(60)
+        prefs.edit().putString(KEY_BRANCH_NOTE, clean).apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
     fun getRecentNotificationsDiagnostic(promise: Promise) {
         val prefs = reactContext.getSharedPreferences(
             UpiNotificationListenerService.PREFS_NAME,
@@ -3737,6 +3753,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_DEVICE_ROLE = "device_role"
         const val KEY_DEVICE_NAME = "device_name"
         const val KEY_DEVICE_ID = "device_id"
+        const val KEY_BRANCH_NOTE = "branch_note"
         const val KEY_SPEECH_RATE = "speech_rate"
         const val KEY_VOICE_NAME = "voice_name"
         const val KEY_SPEECH_PITCH = "speech_pitch"
@@ -3789,6 +3806,11 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         fun isSoundboxActive(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getBoolean(KEY_SOUNDBOX_ACTIVE, true)
+        }
+
+        fun getBranchNote(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return (prefs.getString(KEY_BRANCH_NOTE, "") ?: "").trim()
         }
 
         fun isAutoMaxVolumeEnabled(context: Context): Boolean {

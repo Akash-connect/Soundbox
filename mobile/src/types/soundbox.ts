@@ -105,6 +105,7 @@ export interface PaymentTransaction {
   externalId?: string | null;
   status: 'SUCCESS';
   rawText?: string;
+  branchNote?: string;
   createdAt: string;
 }
 
@@ -119,6 +120,7 @@ export interface MerchantProfile {
   ownerPhone?: string | null;
   hasOwnerPin?: boolean;
   rawQrUri?: string;
+  branchNote?: string;
 }
 
 export interface NotificationDiagnosticEntry {
@@ -199,5 +201,6 @@ export interface SavedShopQr {
   businessName: string;
   merchantCode?: string;
   rawQrUri?: string;
+  branchNote?: string;
   createdAt: string;
 }

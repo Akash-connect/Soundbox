@@ -861,18 +861,22 @@ export function buildUpiQrUri(params: {
     const existingPairs = parseRawQueryPairs(baseRaw.slice(queryIdx + 1));
     const hasPa = existingPairs.some(([k, v]) => k.toLowerCase() === 'pa' && v.toLowerCase() === params.vpa.trim().toLowerCase());
     if (hasPa) {
-      if (!(params.amount && params.amount > 0) && !params.note?.trim()) {
+      const isSignedQr = existingPairs.some(([k]) =>
+        ['sign', 'orgid'].includes(k.toLowerCase())
+      );
+      const effectiveNote = !isSignedQr ? params.note?.trim() : '';
+      if (!(params.amount && params.amount > 0) && !effectiveNote) {
         return baseRaw;
       }
       const filtered = existingPairs.filter(([k]) => {
         const lower = k.toLowerCase();
-        return lower !== 'am' && (params.note?.trim() ? lower !== 'tn' : true);
+        return lower !== 'am' && (effectiveNote ? lower !== 'tn' : true);
       });
       if (params.amount && params.amount > 0) {
         filtered.push(['am', params.amount.toFixed(2)]);
       }
-      if (params.note?.trim()) {
-        filtered.push(['tn', params.note.trim()]);
+      if (effectiveNote) {
+        filtered.push(['tn', effectiveNote]);
       }
       return `upi://pay?${encodeUpiParams(filtered)}`;
     }

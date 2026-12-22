@@ -92,6 +92,7 @@ import {
   syncAudioPrefsToNative,
   syncAutoMaxVolumeToNative,
   syncBackendConfigToNative,
+  syncBranchNoteToNative,
   syncSoundboxActiveToNative,
   syncUniversalListenToNative,
   syncVoiceLanguageToNative,
@@ -307,7 +308,7 @@ function buildLocalCsv(list: PaymentTransaction[]): string {
     if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
-  const header = 'id,created_at,amount,currency,app_name,payer_name,payer_vpa,utr,source,status';
+  const header = 'id,created_at,amount,currency,app_name,payer_name,payer_vpa,utr,source,status,branch_note';
   const rows = list.map((t) =>
     [
       t.id,
@@ -320,6 +321,7 @@ function buildLocalCsv(list: PaymentTransaction[]): string {
       t.utr,
       t.source,
       t.status,
+      t.branchNote || '',
     ]
       .map(esc)
       .join(',')
@@ -397,6 +399,7 @@ interface SoundboxContextValue {
     businessName: string;
     merchantCode?: string;
     rawQrUri?: string;
+    branchNote?: string;
     ownerPin?: string;
   }) => Promise<void>;
   switchActiveQr: (qrId: string) => Promise<void>;
@@ -406,6 +409,7 @@ interface SoundboxContextValue {
     vpa: string;
     merchantCode?: string;
     rawQrUri?: string;
+    branchNote?: string;
     ownerPin?: string;
     language?: VoiceLanguageCode;
   }) => Promise<void>;
@@ -447,7 +451,7 @@ interface SoundboxContextValue {
   loadMoreTransactions: () => Promise<void>;
   syncReportHistory: () => Promise<void>;
   fetchTransactionsForRange: (fromIso: string, toIso?: string) => Promise<void>;
-  exportCsvReport: (opts?: { appName?: string; from?: string; to?: string; search?: string }) => Promise<string>;
+  exportCsvReport: (opts?: { appName?: string; branchNote?: string; from?: string; to?: string; search?: string }) => Promise<string>;
   simulatePayment: (amount: number, appName?: string, payerName?: string) => Promise<void>;
   replayTransactionVoice: (tx: PaymentTransaction) => void;
   stopVoiceAlerts: () => void;
@@ -534,6 +538,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const flushInFlightRef = useRef<Promise<void> | null>(null);
   const lastSyncErrorRef = useRef<string | null>(null);
   const installationIdRef = useRef<string>('');
+  const merchantMutationSeqRef = useRef(0);
   const orgSubscriptionsRef = useRef<Record<string, SubscriptionState>>({});
   const resolveInFlightRef = useRef<
     Map<
@@ -856,6 +861,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             (p) => (item.utr && p.utr === item.utr) || isNearDuplicatePayment(p, item)
           );
           if (!alreadyQueued) {
+            const resolvedBranchNote = (
+              item.branchNote ||
+              merchantRef.current.branchNote ||
+              ''
+            ).trim();
             const nativeTx: PaymentTransaction = {
               id: `native_${item.utr}_${item.createdAt}`,
               merchantId: merchantRef.current.merchantId,
@@ -868,6 +878,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               utr: item.utr,
               status: 'SUCCESS',
               rawText: item.rawText,
+              ...(resolvedBranchNote ? { branchNote: resolvedBranchNote } : {}),
               createdAt: new Date(item.createdAt || Date.now()).toISOString(),
             };
             pendingIngestRef.current = [...pendingIngestRef.current, nativeTx];
@@ -896,6 +907,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               merchantCode: merchantRef.current.merchantCode,
               language: merchantRef.current.language,
               rawQrUri: merchantRef.current.rawQrUri,
+              ...(merchantRef.current.branchNote
+                ? { branchNote: merchantRef.current.branchNote }
+                : {}),
               deviceName: settingsRef.current.deviceName,
               deviceId: forceFresh ? undefined : authRef.current.deviceId || undefined,
             },
@@ -966,16 +980,24 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           continue;
         }
 
-        const buildPayload = (merchantIdForTx: string) => ({
-          merchantId: merchantIdForTx,
-          amount: cleanAmt,
-          payerName: tx.payerName || 'Customer',
-          payerVpa: tx.payerVpa || '',
-          appName: tx.appName || 'UPI',
-          utr: tx.utr || `UTR${Date.now().toString().slice(-10)}`,
-          rawText: tx.rawText || '',
-          createdAt: tx.createdAt || new Date().toISOString(),
-        });
+        const buildPayload = (merchantIdForTx: string) => {
+          const resolvedBranch = (
+            tx.branchNote ||
+            merchantRef.current.branchNote ||
+            ''
+          ).trim();
+          return {
+            merchantId: merchantIdForTx,
+            amount: cleanAmt,
+            payerName: tx.payerName || 'Customer',
+            payerVpa: tx.payerVpa || '',
+            appName: tx.appName || 'UPI',
+            utr: tx.utr || `UTR${Date.now().toString().slice(-10)}`,
+            rawText: tx.rawText || '',
+            ...(resolvedBranch ? { branchNote: resolvedBranch } : {}),
+            createdAt: tx.createdAt || new Date().toISOString(),
+          };
+        };
 
         try {
           await ingestAndroidTransaction(
@@ -1761,6 +1783,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const refreshFromServer = useCallback(async () => {
     const currentSettings = settingsRef.current;
     const currentMerchant = merchantRef.current;
+    const seqAtFetchStart = merchantMutationSeqRef.current;
     if (
       !currentMerchant.merchantId ||
       currentMerchant.merchantId === 'demo-merchant' ||
@@ -1797,7 +1820,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       );
       setSyncError(null);
       setNextCursor(data.nextCursor);
-      if (data.merchant) {
+      if (data.merchant && merchantMutationSeqRef.current === seqAtFetchStart) {
         const localVpaNorm = (merchantRef.current.vpa || '').trim().toLowerCase();
         const serverVpaNorm = (data.merchant.vpa || '').trim().toLowerCase();
         // Never allow stale server data to overwrite a newer user-added QR VPA
@@ -1808,7 +1831,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               ? { rawQrUri: merchantRef.current.rawQrUri }
               : {}),
           };
+          merchantRef.current = mergedMerchant;
           setMerchant(mergedMerchant);
+          void syncBranchNoteToNative(mergedMerchant.branchNote);
           AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => { });
         }
       }
@@ -2039,7 +2064,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   }, [fetchTransactionsForRange]);
 
   const exportCsvReport = useCallback(
-    async (opts: { appName?: string; from?: string; to?: string; search?: string } = {}) => {
+    async (opts: { appName?: string; branchNote?: string; from?: string; to?: string; search?: string } = {}) => {
       try {
         return await exportTransactionsCsvFromServer(
           settingsRef.current.backendUrl,
@@ -2427,6 +2452,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           deviceName: settings.deviceName,
           deviceId: authSession.deviceId,
         }),
+        syncBranchNoteToNative(merchant.branchNote),
       ]);
 
       if (serviceSetupCancelled || !isNativeAndroidListenerAvailable()) return;
@@ -2476,6 +2502,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const unsub = subscribeToAndroidUpiNotifications(
       settings.watchedPackages || [],
       (parsed, alreadyAnnounced, _packageName, nativeUploading) => {
+        const activeBranchNote = (merchantRef.current.branchNote || '').trim();
         const tx: PaymentTransaction = {
           id: `ntf_${parsed.utr || Date.now()}`,
           merchantId: merchantRef.current.merchantId,
@@ -2488,6 +2515,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           utr: parsed.utr,
           status: 'SUCCESS',
           rawText: parsed.rawText,
+          ...(activeBranchNote ? { branchNote: activeBranchNote } : {}),
           createdAt: new Date().toISOString(),
         };
         void handleIncomingTransaction(tx, true, alreadyAnnounced);
@@ -2524,6 +2552,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     settings.deviceRole,
     merchant.merchantId,
     merchant.businessName,
+    merchant.branchNote,
     settings.deviceName,
     authSession.token,
     authSession.deviceId,
@@ -2571,6 +2600,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             merchantCode: merchant.merchantCode,
             language: merchant.language,
             rawQrUri: merchant.rawQrUri,
+            ...(merchant.branchNote ? { branchNote: merchant.branchNote } : {}),
             deviceName: settingsRef.current.deviceName,
             deviceId: authRef.current.deviceId || undefined,
           },
@@ -2583,6 +2613,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         const merged: MerchantProfile = {
           ...res.merchant,
           ...(merchantRef.current.rawQrUri ? { rawQrUri: merchantRef.current.rawQrUri } : {}),
+          ...(merchantRef.current.branchNote
+            ? { branchNote: merchantRef.current.branchNote }
+            : {}),
         };
         merchantRef.current = merged;
         setMerchant(merged);
@@ -2629,6 +2662,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     merchant.merchantCode,
     merchant.language,
     merchant.rawQrUri,
+    merchant.branchNote,
     settings.backendUrl,
     authSession.token,
     resolveRetryTick,
@@ -2643,6 +2677,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     async (
       updates: Partial<MerchantProfile> & { regeneratePairingCode?: boolean; ownerPin?: string }
     ) => {
+      merchantMutationSeqRef.current += 1;
       const prevMerchantSnapshot = merchantRef.current;
       const prevMerchantId = prevMerchantSnapshot.merchantId;
       const prevSubSnapshot = settingsRef.current.subscription;
@@ -2653,11 +2688,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         updates.vpa &&
         updates.vpa.trim().toLowerCase() !== prevMerchantSnapshot.vpa.trim().toLowerCase()
       );
+      const isBranchNoteUpdate = updates.branchNote !== undefined && !vpaChanged;
       const localMerchantId =
         vpaChanged || !prevMerchantSnapshot.merchantId || prevMerchantSnapshot.merchantId === 'demo-merchant'
           ? `local_${cleanNewVpa.toLowerCase()}`
           : prevMerchantSnapshot.merchantId;
 
+      const cleanBranchNoteUpdate =
+        updates.branchNote !== undefined
+          ? updates.branchNote.replace(/\s+/g, ' ').trim().slice(0, 60)
+          : undefined;
       const localNext: MerchantProfile = {
         ...prevMerchantSnapshot,
         ...updates,
@@ -2669,10 +2709,43 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             : vpaChanged
               ? undefined
               : prevMerchantSnapshot.rawQrUri,
+        branchNote:
+          cleanBranchNoteUpdate !== undefined
+            ? cleanBranchNoteUpdate
+            : vpaChanged
+              ? undefined
+              : prevMerchantSnapshot.branchNote,
       };
       merchantRef.current = localNext;
       setMerchant(localNext);
       AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => { });
+      void syncBranchNoteToNative(localNext.branchNote);
+
+      const revertLocalMerchant = async () => {
+        merchantMutationSeqRef.current += 1;
+        merchantRef.current = prevMerchantSnapshot;
+        setMerchant(prevMerchantSnapshot);
+        void syncBranchNoteToNative(prevMerchantSnapshot.branchNote);
+        await persistAuth(prevAuthSnapshot);
+        if (prevSubSnapshot) {
+          await persistOrgSubscription(prevSubSnapshot, prevMerchantSnapshot.merchantId);
+        }
+        await AsyncStorage.setItem(
+          STORAGE_MERCHANT_KEY,
+          JSON.stringify(prevMerchantSnapshot)
+        ).catch(() => { });
+      };
+
+      const verifyPersistedBranchNote = (serverMerchant: MerchantProfile) => {
+        if (!isBranchNoteUpdate) return;
+        const expected = cleanBranchNoteUpdate || '';
+        const actual = (serverMerchant.branchNote || '').trim();
+        if (expected ? actual !== expected : Boolean(actual)) {
+          throw new Error(
+            'Backend server has not saved the branch note to database. Deploy the latest backend update and retry.'
+          );
+        }
+      };
 
       if (vpaChanged) {
         hasLoadedInitialServerRef.current = false;
@@ -2708,6 +2781,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               ownerPin: updates.ownerPin,
               pairingCode: updates.pairingCode,
               rawQrUri: updates.rawQrUri ?? localNext.rawQrUri,
+              ...(cleanBranchNoteUpdate !== undefined
+                ? { branchNote: cleanBranchNoteUpdate }
+                : {}),
               deviceName: settingsRef.current.deviceName,
               deviceId: prevAuthSnapshot.deviceId || undefined,
               updateMetadata: Boolean(
@@ -2715,20 +2791,29 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
                 updates.language ||
                 updates.ownerPin ||
                 updates.pairingCode ||
+                updates.branchNote !== undefined ||
                 updates.rawQrUri !== undefined
               ),
             },
             vpaChanged ? null : prevAuthSnapshot.token
           );
+          verifyPersistedBranchNote(resolved.merchant);
           await persistAuth({ token: resolved.token, deviceId: resolved.device.deviceId });
           await updateSettings({ deviceRole: 'owner' });
 
+          const resolvedBranch =
+            resolved.merchant.branchNote !== undefined
+              ? resolved.merchant.branchNote
+              : cleanBranchNoteUpdate;
           const mergedMerchant: MerchantProfile = {
             ...resolved.merchant,
             ...(localNext.rawQrUri ? { rawQrUri: localNext.rawQrUri } : {}),
+            ...(resolvedBranch !== undefined ? { branchNote: resolvedBranch } : {}),
           };
+          merchantMutationSeqRef.current += 1;
           merchantRef.current = mergedMerchant;
           setMerchant(mergedMerchant);
+          void syncBranchNoteToNative(mergedMerchant.branchNote);
           setSyncError(null);
           await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant));
           const resolvedSub = resolved.subscription
@@ -2751,32 +2836,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           return;
         } catch (err: any) {
           if (err instanceof QrPinRequiredError) {
-            merchantRef.current = prevMerchantSnapshot;
-            setMerchant(prevMerchantSnapshot);
-            await persistAuth(prevAuthSnapshot);
-            if (prevSubSnapshot) {
-              await persistOrgSubscription(prevSubSnapshot, prevMerchantSnapshot.merchantId);
-            }
-            AsyncStorage.setItem(
-              STORAGE_MERCHANT_KEY,
-              JSON.stringify(prevMerchantSnapshot)
-            ).catch(() => { });
+            await revertLocalMerchant();
             throw err;
           }
           if (
+            isBranchNoteUpdate ||
             err?.status === 401 ||
             (updates.pairingCode && (err?.status === 400 || err?.status === 409))
           ) {
-            merchantRef.current = prevMerchantSnapshot;
-            setMerchant(prevMerchantSnapshot);
-            await persistAuth(prevAuthSnapshot);
-            if (prevSubSnapshot) {
-              await persistOrgSubscription(prevSubSnapshot, prevMerchantSnapshot.merchantId);
-            }
-            AsyncStorage.setItem(
-              STORAGE_MERCHANT_KEY,
-              JSON.stringify(prevMerchantSnapshot)
-            ).catch(() => { });
+            await revertLocalMerchant();
             throw err;
           }
           setSyncError(
@@ -2799,24 +2867,35 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             regeneratePairingCode: updates.regeneratePairingCode,
             pairingCode: updates.pairingCode,
             rawQrUri: updates.rawQrUri,
+            ...(updates.branchNote !== undefined
+              ? { branchNote: cleanBranchNoteUpdate || '' }
+              : {}),
             ownerPin: updates.ownerPin,
           },
           authRef.current.token
         );
+        verifyPersistedBranchNote(serverMerchant);
         const mergedMerchant: MerchantProfile = {
           ...serverMerchant,
           ...(localNext.rawQrUri ? { rawQrUri: localNext.rawQrUri } : {}),
+          ...(cleanBranchNoteUpdate !== undefined
+            ? { branchNote: cleanBranchNoteUpdate }
+            : {}),
         };
+        merchantMutationSeqRef.current += 1;
+        merchantRef.current = mergedMerchant;
         setMerchant(mergedMerchant);
+        void syncBranchNoteToNative(mergedMerchant.branchNote);
         setSyncError(null);
         AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant)).catch(() => { });
       } catch (err: any) {
-        if (updates.pairingCode || updates.regeneratePairingCode || updates.ownerPin) {
-          setMerchant(prevMerchantSnapshot);
-          AsyncStorage.setItem(
-            STORAGE_MERCHANT_KEY,
-            JSON.stringify(prevMerchantSnapshot)
-          ).catch(() => { });
+        if (
+          isBranchNoteUpdate ||
+          updates.pairingCode ||
+          updates.regeneratePairingCode ||
+          updates.ownerPin
+        ) {
+          await revertLocalMerchant();
           throw err;
         }
         setSyncError(`${err?.message || 'Offline'} — QR settings saved locally.`);
@@ -2839,6 +2918,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       vpa: string;
       merchantCode?: string;
       rawQrUri?: string;
+      branchNote?: string;
       ownerPin?: string;
       language?: VoiceLanguageCode;
     }) => {
@@ -2849,6 +2929,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         vpa: cleanVpa,
         merchantCode: input.merchantCode?.trim() || '',
         rawQrUri: input.rawQrUri,
+        ...(input.branchNote !== undefined ? { branchNote: input.branchNote } : {}),
         ownerPin: input.ownerPin,
         language: input.language || settingsRef.current.language,
       });
@@ -3327,10 +3408,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       let next: SavedShopQr[];
       if (idx >= 0) {
         const existing = prev[idx];
+        const nextNote = merchant.branchNote || '';
         if (
           existing.businessName === (merchant.businessName || 'Shop QR') &&
           existing.rawQrUri === merchant.rawQrUri &&
-          existing.merchantCode === merchant.merchantCode
+          existing.merchantCode === merchant.merchantCode &&
+          (existing.branchNote || '') === nextNote
         ) {
           return prev;
         }
@@ -3340,6 +3423,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           businessName: merchant.businessName || existing.businessName,
           rawQrUri: merchant.rawQrUri ?? existing.rawQrUri,
           merchantCode: merchant.merchantCode ?? existing.merchantCode,
+          branchNote: nextNote,
         };
       } else {
         next = [
@@ -3349,6 +3433,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             businessName: merchant.businessName || 'Shop QR',
             merchantCode: merchant.merchantCode || '',
             rawQrUri: merchant.rawQrUri,
+            branchNote: merchant.branchNote || '',
             createdAt: new Date().toISOString(),
           },
           ...prev,
@@ -3357,7 +3442,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
       return next;
     });
-  }, [hydrated, merchant.vpa, merchant.businessName, merchant.rawQrUri, merchant.merchantCode]);
+  }, [hydrated, merchant.vpa, merchant.businessName, merchant.rawQrUri, merchant.merchantCode, merchant.branchNote]);
 
   const addSavedQr = useCallback(
     async (input: {
@@ -3365,6 +3450,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       businessName: string;
       merchantCode?: string;
       rawQrUri?: string;
+      branchNote?: string;
       ownerPin?: string;
     }) => {
       await saveMerchantProfile({
@@ -3372,6 +3458,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         businessName: input.businessName,
         merchantCode: input.merchantCode || '',
         rawQrUri: input.rawQrUri,
+        ...(input.branchNote !== undefined ? { branchNote: input.branchNote } : {}),
         ownerPin: input.ownerPin,
       });
     },
@@ -3387,6 +3474,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         businessName: target.businessName,
         merchantCode: target.merchantCode || '',
         rawQrUri: target.rawQrUri,
+        ...(target.branchNote ? { branchNote: target.branchNote } : {}),
       });
     },
     [savedQrs, saveMerchantProfile]

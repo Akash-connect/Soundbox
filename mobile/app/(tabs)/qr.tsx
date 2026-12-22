@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Modal,
@@ -19,13 +20,14 @@ import * as Sharing from 'expo-sharing';
 import * as Brightness from 'expo-brightness';
 import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useSoundbox } from '@/src/context/SoundboxContext';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   FontFamily,
   cardShadowStyle,
   formatINR,
   tabularNumsStyle,
 } from '@/src/constants/theme';
+import { useSoundbox } from '@/src/context/SoundboxContext';
 import {
   buildUpiQrUri,
   resolveSenderDisplayName,
@@ -49,11 +51,16 @@ export default function QrStandeeScreen() {
     showToast,
   } = useSoundbox();
   const isCashier = settings.deviceRole === 'cashier';
+  const insets = useSafeAreaInsets();
   const standeeRef = useRef<React.ComponentRef<typeof ViewShot> | null>(null);
   const prevBrightnessRef = useRef<number | null>(null);
 
   const [fixedAmount, setFixedAmount] = useState('');
   const [showAmountModal, setShowAmountModal] = useState(false);
+  const [showBranchModal, setShowBranchModal] = useState(false);
+  const [draftBranchNote, setDraftBranchNote] = useState('');
+  const [savingBranchNote, setSavingBranchNote] = useState(false);
+  const [isBranchInputFocused, setIsBranchInputFocused] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [showFullscreen, setShowFullscreen] = useState(false);
 
@@ -115,12 +122,40 @@ export default function QrStandeeScreen() {
       businessName: merchant.businessName,
       merchantCode: merchant.merchantCode,
       rawQrUri: merchant.rawQrUri,
+      note: merchant.branchNote || undefined,
       amount:
         Number.isFinite(parsedAmount) && parsedAmount > 0
           ? parsedAmount
           : undefined,
     });
   }, [merchant, parsedAmount]);
+
+  const handleOpenBranchModal = () => {
+    if (isCashier) return;
+    void Haptics.selectionAsync().catch(() => { });
+    setDraftBranchNote(merchant.branchNote || '');
+    setIsBranchInputFocused(false);
+    setShowBranchModal(true);
+  };
+
+  const handleSaveBranchNote = async (explicitValue?: string) => {
+    if (savingBranchNote || isCashier) return;
+    const raw = explicitValue !== undefined ? explicitValue : draftBranchNote;
+    const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+    setSavingBranchNote(true);
+    try {
+      await saveMerchantProfile({ branchNote: cleaned });
+      setShowBranchModal(false);
+      showToast(
+        cleaned ? `Branch note saved: ${cleaned}` : 'Branch note cleared',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Could not save branch note', 'error');
+    } finally {
+      setSavingBranchNote(false);
+    }
+  };
 
   const openDeskKioskMode = async () => {
     setShowFullscreen(true);
@@ -352,7 +387,7 @@ export default function QrStandeeScreen() {
                           ]}
                           numberOfLines={1}
                         >
-                          {item.vpa}
+                          {item.branchNote ? `${item.branchNote} · ${item.vpa}` : item.vpa}
                         </Text>
                       </Pressable>
                       {!isCashier && !isActive ? (
@@ -413,6 +448,22 @@ export default function QrStandeeScreen() {
                 <Text style={[styles.standeeKicker, { marginTop: 4, opacity: 0.85 }]}>
                   {merchant.vpa}
                 </Text>
+                {merchant.branchNote ? (
+                  <Pressable
+                    onPress={handleOpenBranchModal}
+                    disabled={isCashier}
+                    style={styles.branchStandeeBadge}
+                  >
+                    <MaterialCommunityIcons
+                      name="storefront-outline"
+                      size={12}
+                      color="#FFFFFF"
+                    />
+                    <Text style={styles.branchStandeeBadgeText} numberOfLines={1}>
+                      {merchant.branchNote}
+                    </Text>
+                  </Pressable>
+                ) : null}
                 {parsedAmount > 0 ? (
                   <View style={styles.amountBadge}>
                     <Text style={[styles.amountBadgeText, tabularNumsStyle]}>
@@ -491,6 +542,117 @@ export default function QrStandeeScreen() {
               </Text>
             </Pressable>
           </View>
+
+          {/* Branch / Counter Note Card (Owner) */}
+          {!isCashier ? (
+            <Pressable
+              onPress={handleOpenBranchModal}
+              accessibilityRole="button"
+              accessibilityLabel="Branch or Counter Note"
+              style={({ pressed }) => [
+                styles.branchCard,
+                {
+                  backgroundColor: pressed ? theme.surfaceAlt : theme.surface,
+                  borderColor: theme.hairline,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.branchIconBox,
+                  {
+                    backgroundColor: merchant.branchNote
+                      ? theme.primaryLight
+                      : theme.surfaceAlt,
+                    borderColor: merchant.branchNote
+                      ? theme.primaryMuted
+                      : theme.hairline,
+                  },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="tag-outline"
+                  size={18}
+                  color={
+                    merchant.branchNote
+                      ? theme.primaryAccent
+                      : theme.textSecondary
+                  }
+                />
+              </View>
+
+              <View style={styles.branchCopyCol}>
+                {merchant.branchNote ? (
+                  <>
+                    <Text
+                      style={[styles.branchEyebrow, { color: theme.textMuted }]}
+                    >
+                      Branch / Counter Note
+                    </Text>
+                    <Text
+                      style={[styles.branchValue, { color: theme.text }]}
+                      numberOfLines={1}
+                    >
+                      {merchant.branchNote}
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Text
+                      style={[styles.branchTitle, { color: theme.text }]}
+                    >
+                      Branch / Counter Note
+                    </Text>
+                    <Text
+                      style={[styles.branchSub, { color: theme.textMuted }]}
+                      numberOfLines={1}
+                    >
+                      Assign a label to track counter payments
+                    </Text>
+                  </>
+                )}
+              </View>
+
+              {merchant.branchNote ? (
+                <View style={styles.branchEditAccessory}>
+                  <Text
+                    style={[
+                      styles.branchEditText,
+                      { color: theme.primaryAccent },
+                    ]}
+                  >
+                    Edit
+                  </Text>
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={16}
+                    color={theme.textMuted}
+                  />
+                </View>
+              ) : (
+                <View
+                  style={[
+                    styles.branchAddPill,
+                    { backgroundColor: theme.primaryLight },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="plus"
+                    size={13}
+                    color={theme.primaryAccent}
+                  />
+                  <Text
+                    style={[
+                      styles.branchAddPillText,
+                      { color: theme.primaryAccent },
+                    ]}
+                  >
+                    Add
+                  </Text>
+                </View>
+              )}
+            </Pressable>
+          ) : null}
 
           {/* Quick Fixed-Amount Request Card */}
           <View
@@ -601,6 +763,16 @@ export default function QrStandeeScreen() {
           </View>
 
           <Text style={styles.fullscreenSub}>Scan &amp; pay with any UPI app</Text>
+          {merchant.branchNote ? (
+            <View style={styles.kioskBranchPill}>
+              <MaterialCommunityIcons
+                name="tag-outline"
+                size={13}
+                color="#5F259F"
+              />
+              <Text style={styles.kioskBranchText}>{merchant.branchNote}</Text>
+            </View>
+          ) : null}
           {parsedAmount > 0 ? (
             <View style={styles.kioskAmountPill}>
               <Text style={styles.kioskAmountText}>
@@ -714,6 +886,313 @@ export default function QrStandeeScreen() {
             </ScrollView>
           </Pressable>
         </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Branch / Counter Note Bottom Sheet */}
+      <Modal
+        visible={showBranchModal}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => {
+          if (!savingBranchNote) setShowBranchModal(false);
+        }}
+      >
+        <View style={styles.branchSheetBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              if (!savingBranchNote) setShowBranchModal(false);
+            }}
+          />
+          <KeyboardAvoidingView
+            behavior="padding"
+            style={styles.branchSheetKav}
+          >
+            <View
+              style={[
+                styles.branchSheet,
+                {
+                  backgroundColor: theme.surface,
+                  paddingBottom: Math.max(insets.bottom + 14, 24),
+                },
+              ]}
+            >
+              <View style={styles.branchHandleRow}>
+                <View
+                  style={[
+                    styles.branchHandle,
+                    { backgroundColor: theme.border },
+                  ]}
+                />
+              </View>
+
+              <View style={styles.branchSheetHeader}>
+                <View style={{ flex: 1, marginRight: 12 }}>
+                  <Text
+                    style={[styles.branchSheetTitle, { color: theme.text }]}
+                  >
+                    Branch / Counter Note
+                  </Text>
+                  <View style={styles.branchVpaRow}>
+                    <MaterialCommunityIcons
+                      name="qrcode"
+                      size={12.5}
+                      color={theme.textMuted}
+                    />
+                    <Text
+                      style={[styles.branchVpaText, { color: theme.textMuted }]}
+                      numberOfLines={1}
+                    >
+                      {merchant.vpa}
+                    </Text>
+                  </View>
+                </View>
+
+                <Pressable
+                  onPress={() => {
+                    if (!savingBranchNote) setShowBranchModal(false);
+                  }}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close branch note sheet"
+                  style={({ pressed }) => [
+                    styles.branchCloseBtn,
+                    {
+                      backgroundColor: theme.surfaceAlt,
+                      opacity: pressed ? 0.7 : 1,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="close"
+                    size={18}
+                    color={theme.textSecondary}
+                  />
+                </Pressable>
+              </View>
+
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+                showsVerticalScrollIndicator={false}
+                bounces={false}
+                contentContainerStyle={styles.branchSheetBody}
+              >
+                <View style={styles.branchFieldHeader}>
+                  <Text
+                    style={[
+                      styles.branchSectionLabel,
+                      { color: theme.textMuted },
+                    ]}
+                  >
+                    LABEL NAME
+                  </Text>
+                  <Text
+                    style={[
+                      styles.branchCharCount,
+                      tabularNumsStyle,
+                      { color: theme.textMuted },
+                    ]}
+                  >
+                    {draftBranchNote.trim().length}/60
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.branchInputShell,
+                    {
+                      backgroundColor: theme.background,
+                      borderColor: isBranchInputFocused
+                        ? theme.primaryAccent
+                        : theme.border,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="tag-outline"
+                    size={17}
+                    color={
+                      isBranchInputFocused
+                        ? theme.primaryAccent
+                        : theme.textMuted
+                    }
+                  />
+                  <TextInput
+                    value={draftBranchNote}
+                    onChangeText={setDraftBranchNote}
+                    onFocus={() => setIsBranchInputFocused(true)}
+                    onBlur={() => setIsBranchInputFocused(false)}
+                    placeholder="e.g. Main Branch, Counter 2"
+                    placeholderTextColor={theme.textMuted}
+                    maxLength={60}
+                    returnKeyType="done"
+                    onSubmitEditing={() => void handleSaveBranchNote()}
+                    style={[styles.branchInputText, { color: theme.text }]}
+                  />
+                  {draftBranchNote.length > 0 ? (
+                    <Pressable
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => { });
+                        setDraftBranchNote('');
+                      }}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear branch note input"
+                    >
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={17}
+                        color={theme.textMuted}
+                      />
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <Text
+                  style={[
+                    styles.branchSectionLabel,
+                    {
+                      color: theme.textMuted,
+                      marginTop: 18,
+                      marginBottom: 8,
+                    },
+                  ]}
+                >
+                  QUICK PRESETS
+                </Text>
+
+                <View style={styles.branchPresetsGrid}>
+                  {['Main Branch', 'Counter 1', 'Counter 2', 'Cash Desk'].map(
+                    (preset) => {
+                      const selected = draftBranchNote.trim() === preset;
+                      return (
+                        <Pressable
+                          key={preset}
+                          onPress={() => {
+                            void Haptics.selectionAsync().catch(() => { });
+                            setDraftBranchNote(preset);
+                          }}
+                          style={({ pressed }) => [
+                            styles.branchPresetTile,
+                            {
+                              backgroundColor: selected
+                                ? theme.primaryLight
+                                : theme.surface,
+                              borderColor: selected
+                                ? theme.primaryAccent
+                                : theme.border,
+                              opacity: pressed ? 0.85 : 1,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.branchPresetText,
+                              {
+                                color: selected
+                                  ? theme.primaryAccent
+                                  : theme.textSecondary,
+                                fontFamily: selected
+                                  ? FontFamily.semiBold
+                                  : FontFamily.medium,
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {preset}
+                          </Text>
+                          {selected ? (
+                            <MaterialCommunityIcons
+                              name="check"
+                              size={15}
+                              color={theme.primaryAccent}
+                            />
+                          ) : null}
+                        </Pressable>
+                      );
+                    }
+                  )}
+                </View>
+
+                <View
+                  style={[
+                    styles.branchInfoStrip,
+                    { backgroundColor: theme.surfaceAlt },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="information-outline"
+                    size={14}
+                    color={theme.textMuted}
+                    style={{ marginTop: 1 }}
+                  />
+                  <Text
+                    style={[
+                      styles.branchInfoText,
+                      { color: theme.textSecondary },
+                    ]}
+                  >
+                    Shown on Receipts, History search, and CSV exports. Encoded in unsigned QRs automatically.
+                  </Text>
+                </View>
+
+                <View style={styles.branchFooterRow}>
+                  <Pressable
+                    onPress={() => void handleSaveBranchNote('')}
+                    disabled={
+                      savingBranchNote ||
+                      (!merchant.branchNote && !draftBranchNote.trim())
+                    }
+                    style={({ pressed }) => [
+                      styles.branchClearBtn,
+                      {
+                        backgroundColor: theme.surfaceAlt,
+                        borderColor: theme.border,
+                        opacity:
+                          savingBranchNote ||
+                          (!merchant.branchNote && !draftBranchNote.trim())
+                            ? 0.45
+                            : pressed
+                              ? 0.8
+                              : 1,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.branchClearText,
+                        { color: theme.textSecondary },
+                      ]}
+                    >
+                      Clear
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => void handleSaveBranchNote()}
+                    disabled={savingBranchNote}
+                    style={({ pressed }) => [
+                      styles.branchSaveBtn,
+                      {
+                        backgroundColor: theme.primary,
+                        opacity: savingBranchNote ? 0.75 : pressed ? 0.9 : 1,
+                      },
+                    ]}
+                  >
+                    {savingBranchNote ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : null}
+                    <Text style={styles.branchSaveText}>
+                      {savingBranchNote ? 'Saving...' : 'Save Note'}
+                    </Text>
+                  </Pressable>
+                </View>
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </View>
       </Modal>
 
       {/* Owner PIN Prompt Modal (shown only if a newly scanned QR requires PIN) */}
@@ -990,7 +1469,7 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.semiBold,
   },
   amountCard: {
-    marginTop: 14,
+    marginTop: 12,
     borderRadius: 16,
     padding: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1347,5 +1826,262 @@ const styles = StyleSheet.create({
   providerChipText: {
     fontSize: 12,
     fontFamily: FontFamily.semiBold,
+  },
+  branchStandeeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderColor: 'rgba(255,255,255,0.24)',
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    marginTop: 8,
+    maxWidth: '85%',
+  },
+  branchStandeeBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontFamily: FontFamily.semiBold,
+  },
+  branchCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    marginTop: 12,
+  },
+  branchIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  branchCopyCol: {
+    flex: 1,
+    marginRight: 10,
+  },
+  branchEyebrow: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontFamily: FontFamily.medium,
+  },
+  branchValue: {
+    fontSize: 14.5,
+    lineHeight: 20,
+    fontFamily: FontFamily.bold,
+    marginTop: 1,
+  },
+  branchTitle: {
+    fontSize: 14,
+    lineHeight: 19,
+    fontFamily: FontFamily.semiBold,
+  },
+  branchSub: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontFamily: FontFamily.regular,
+    marginTop: 2,
+  },
+  branchEditAccessory: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  branchEditText: {
+    fontSize: 12.5,
+    fontFamily: FontFamily.semiBold,
+  },
+  branchAddPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  branchAddPillText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  kioskBranchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#F4EEFC',
+    borderColor: '#E9D8FD',
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    marginBottom: 10,
+  },
+  kioskBranchText: {
+    color: '#5F259F',
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  branchSheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 16, 26, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  branchSheetKav: {
+    width: '100%',
+  },
+  branchSheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '92%',
+  },
+  branchHandleRow: {
+    alignItems: 'center',
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  branchHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+  },
+  branchSheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 6,
+    paddingBottom: 14,
+  },
+  branchSheetTitle: {
+    fontSize: 18,
+    lineHeight: 23,
+    fontFamily: FontFamily.bold,
+    letterSpacing: -0.3,
+  },
+  branchVpaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 3,
+  },
+  branchVpaText: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontFamily: FontFamily.medium,
+  },
+  branchCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  branchSheetBody: {
+    paddingHorizontal: 20,
+    paddingTop: 2,
+  },
+  branchFieldHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  branchSectionLabel: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontFamily: FontFamily.semiBold,
+    letterSpacing: 0.7,
+  },
+  branchCharCount: {
+    fontSize: 11.5,
+    lineHeight: 14,
+    fontFamily: FontFamily.medium,
+  },
+  branchInputShell: {
+    height: 50,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  branchInputText: {
+    flex: 1,
+    fontSize: 14.5,
+    fontFamily: FontFamily.medium,
+    paddingVertical: 0,
+  },
+  branchPresetsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  branchPresetTile: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    height: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  branchPresetText: {
+    fontSize: 13,
+    lineHeight: 17,
+  },
+  branchInfoStrip: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: 16,
+  },
+  branchInfoText: {
+    flex: 1,
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontFamily: FontFamily.regular,
+  },
+  branchFooterRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 18,
+  },
+  branchClearBtn: {
+    flex: 0.9,
+    height: 50,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  branchClearText: {
+    fontSize: 14.5,
+    fontFamily: FontFamily.semiBold,
+  },
+  branchSaveBtn: {
+    flex: 1.6,
+    height: 50,
+    borderRadius: 14,
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  branchSaveText: {
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+    color: '#FFFFFF',
   },
 });

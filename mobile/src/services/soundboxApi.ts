@@ -210,6 +210,7 @@ export async function fetchTransactionsPage(
     limit?: number;
     cursor?: string | null;
     appName?: string;
+    branchNote?: string;
     from?: string;
     to?: string;
     search?: string;
@@ -223,6 +224,7 @@ export async function fetchTransactionsPage(
   });
   if (params.cursor) qs.set('cursor', params.cursor);
   if (params.appName && params.appName !== 'ALL') qs.set('appName', params.appName);
+  if (params.branchNote && params.branchNote !== 'ALL') qs.set('branchNote', params.branchNote);
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
   if (params.search) qs.set('search', params.search);
@@ -243,12 +245,13 @@ export async function fetchTransactionsPage(
 export async function exportTransactionsCsvFromServer(
   baseUrl: string,
   merchantId: string,
-  params: { appName?: string; from?: string; to?: string; search?: string },
+  params: { appName?: string; branchNote?: string; from?: string; to?: string; search?: string },
   token?: string | null
 ): Promise<string> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const qs = new URLSearchParams({ merchantId });
   if (params.appName && params.appName !== 'ALL') qs.set('appName', params.appName);
+  if (params.branchNote && params.branchNote !== 'ALL') qs.set('branchNote', params.branchNote);
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
   if (params.search) qs.set('search', params.search);
@@ -272,6 +275,7 @@ export async function ingestAndroidTransaction(
     appName: string;
     utr: string;
     rawText?: string;
+    branchNote?: string;
     createdAt?: string;
   },
   token?: string | null
@@ -316,6 +320,7 @@ export async function resolveQrChannelOnServer(
     ownerPin?: string;
     pairingCode?: string;
     rawQrUri?: string;
+    branchNote?: string;
     deviceName?: string;
     deviceId?: string;
     installationId?: string;

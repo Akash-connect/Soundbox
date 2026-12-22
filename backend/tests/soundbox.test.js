@@ -1520,3 +1520,98 @@ test('Strict org isolation keeps subscriptions separated across accounts, QR VPA
     await srv.close();
   }
 });
+
+test('QR branchNote persistence, transaction inheritance, filtering, and CSV export', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    // Resolve QR with initial branchNote
+    const qrRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'branchmart@ybl',
+        businessName: 'Branch Mart',
+        branchNote: 'Main Branch',
+      }),
+    });
+    assert.equal(qrRes.status, 200);
+    const qrSession = await qrRes.json();
+    assert.equal(qrSession.merchant.branchNote, 'Main Branch');
+
+    // Ingest transaction without explicit branchNote -> inherits merchant branchNote
+    const tx1Res = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${qrSession.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: qrSession.merchant.merchantId,
+        amount: 250,
+        payerName: 'Ramesh',
+        appName: 'PhonePe',
+        utr: 'UTRBRANCH0001',
+      }),
+    });
+    assert.equal(tx1Res.status, 201);
+    const tx1 = await tx1Res.json();
+    assert.equal(tx1.transaction.branchNote, 'Main Branch');
+
+    // Update merchant branchNote via /api/merchants/register and ingest explicit branchNote
+    const updRes = await fetch(`${srv.baseUrl}/api/merchants/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${qrSession.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: qrSession.merchant.merchantId,
+        branchNote: 'Counter 2',
+      }),
+    });
+    assert.equal(updRes.status, 200);
+    const updBody = await updRes.json();
+    assert.equal(updBody.merchant.branchNote, 'Counter 2');
+
+    const tx2Res = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${qrSession.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: qrSession.merchant.merchantId,
+        amount: 500,
+        payerName: 'Sita',
+        appName: 'Google Pay',
+        utr: 'UTRBRANCH0002',
+        branchNote: 'Andheri West',
+      }),
+    });
+    assert.equal(tx2Res.status, 201);
+    const tx2 = await tx2Res.json();
+    assert.equal(tx2.transaction.branchNote, 'Andheri West');
+
+    // Search & branchNote query filters return matching transactions
+    const searchRes = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(qrSession.merchant.merchantId)}&search=Andheri`,
+      { headers: { Authorization: `Bearer ${qrSession.token}` } }
+    );
+    assert.equal(searchRes.status, 200);
+    const searchData = await searchRes.json();
+    assert.equal(searchData.transactions.length, 1);
+    assert.equal(searchData.transactions[0].utr, 'UTRBRANCH0002');
+
+    const csvRes = await fetch(
+      `${srv.baseUrl}/api/transactions/export?merchantId=${encodeURIComponent(qrSession.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${qrSession.token}` } }
+    );
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.ok(csvText.split('\n')[0].endsWith(',branch_note'));
+    assert.ok(csvText.includes('Main Branch'));
+    assert.ok(csvText.includes('Andheri West'));
+  } finally {
+    await srv.close();
+  }
+});

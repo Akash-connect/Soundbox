@@ -6,6 +6,7 @@ import {
   findNearDuplicateTransaction,
   normalizeAccountLast4,
   normalizeAllowedPackages,
+  normalizeBranchNote,
   normalizeMobileNumber,
   normalizePairingCodeInput,
   normalizeVpa,
@@ -58,6 +59,7 @@ function mapMerchantRow(row) {
     ...(row.raw_qr_uri ? { rawQrUri: row.raw_qr_uri } : {}),
     ...(row.linked_account_last4 ? { linkedAccountLast4: row.linked_account_last4 } : {}),
     ...(parsedPackages && parsedPackages.length > 0 ? { qrAllowedPackages: parsedPackages } : {}),
+    ...(row.branch_note ? { branchNote: row.branch_note } : {}),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -77,6 +79,7 @@ function mapTransactionRow(row) {
     externalId: row.external_id || null,
     status: row.status,
     rawText: row.raw_text || '',
+    ...(row.branch_note ? { branchNote: row.branch_note } : {}),
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -142,6 +145,7 @@ export class PostgresSoundboxStore {
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS raw_qr_uri TEXT;
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS linked_account_last4 TEXT;
       ALTER TABLE merchants ADD COLUMN IF NOT EXISTS qr_allowed_packages TEXT;
+      ALTER TABLE merchants ADD COLUMN IF NOT EXISTS branch_note TEXT NOT NULL DEFAULT '';
       ALTER TABLE merchants ALTER COLUMN pairing_code_expires_at DROP NOT NULL;
       ALTER TABLE merchants ALTER COLUMN merchant_code SET DEFAULT '';
 
@@ -161,8 +165,11 @@ export class PostgresSoundboxStore {
         external_id TEXT,
         status TEXT NOT NULL DEFAULT 'SUCCESS',
         raw_text TEXT NOT NULL DEFAULT '',
+        branch_note TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE transactions ADD COLUMN IF NOT EXISTS branch_note TEXT NOT NULL DEFAULT '';
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_merchant_utr
         ON transactions (merchant_id, utr);
@@ -302,8 +309,8 @@ export class PostgresSoundboxStore {
               merchant_id, business_name, vpa, merchant_code, language,
               pairing_code, pairing_code_expires_at, owner_pin_hash,
               owner_phone, owner_password_hash, raw_qr_uri,
-              linked_account_last4, qr_allowed_packages, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+              linked_account_last4, qr_allowed_packages, branch_note, created_at, updated_at
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
             [
               newId,
               legacyRow.business_name,
@@ -318,6 +325,7 @@ export class PostgresSoundboxStore {
               legacyRow.raw_qr_uri,
               legacyRow.linked_account_last4,
               legacyRow.qr_allowed_packages,
+              legacyRow.branch_note || '',
               legacyRow.created_at,
               legacyRow.updated_at,
             ]
@@ -571,6 +579,11 @@ export class PostgresSoundboxStore {
       fields.push(`qr_allowed_packages = $${idx++}`);
       values.push(cleanPkgs && cleanPkgs.length > 0 ? JSON.stringify(cleanPkgs) : null);
     }
+    if (updates.branchNote !== undefined) {
+      const cleanNote = normalizeBranchNote(updates.branchNote);
+      fields.push(`branch_note = $${idx++}`);
+      values.push(cleanNote || '');
+    }
     if (typeof updates.ownerPinHash === 'string' && updates.ownerPinHash) {
       fields.push(`owner_pin_hash = $${idx++}`);
       values.push(updates.ownerPinHash);
@@ -653,6 +666,7 @@ export class PostgresSoundboxStore {
     rawQrUri,
     linkedAccountLast4,
     qrAllowedPackages,
+    branchNote,
     pairingCode,
   }) {
     const clean = normalizeVpa(vpa);
@@ -680,13 +694,14 @@ export class PostgresSoundboxStore {
     const cleanLast4 = normalizeAccountLast4(linkedAccountLast4) || null;
     const cleanPkgs = normalizeAllowedPackages(qrAllowedPackages);
     const pkgsJson = cleanPkgs && cleanPkgs.length > 0 ? JSON.stringify(cleanPkgs) : null;
+    const cleanBranchNote = normalizeBranchNote(branchNote) || '';
 
     const inserted = await this.pool.query(
       `INSERT INTO merchants (
         merchant_id, business_name, vpa, merchant_code, language,
         pairing_code, pairing_code_expires_at, owner_pin_hash,
-        raw_qr_uri, linked_account_last4, qr_allowed_packages
-      ) VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10)
+        raw_qr_uri, linked_account_last4, qr_allowed_packages, branch_note
+      ) VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10, $11)
       ON CONFLICT (merchant_id) DO UPDATE SET updated_at = merchants.updated_at
       RETURNING *`,
       [
@@ -700,6 +715,7 @@ export class PostgresSoundboxStore {
         cleanRawQr,
         cleanLast4,
         pkgsJson,
+        cleanBranchNote,
       ]
     );
     return { merchant: mapMerchantRow(inserted.rows[0]), created: true };
@@ -763,12 +779,20 @@ export class PostgresSoundboxStore {
 
       const id = `tx_${crypto.randomUUID()}`;
       const createdAt = input.createdAt ? new Date(input.createdAt) : new Date();
+      let resolvedBranchNote = normalizeBranchNote(input.branchNote) || '';
+      if (!resolvedBranchNote) {
+        const mRow = await this.pool.query(
+          'SELECT branch_note FROM merchants WHERE merchant_id = $1 LIMIT 1',
+          [merchantId]
+        );
+        resolvedBranchNote = normalizeBranchNote(mRow.rows[0]?.branch_note) || '';
+      }
 
       const inserted = await this.pool.query(
         `INSERT INTO transactions (
           id, merchant_id, amount, currency, payer_name, payer_vpa, app_name,
-          source, utr, external_id, status, raw_text, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SUCCESS',$11,$12)
+          source, utr, external_id, status, raw_text, branch_note, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SUCCESS',$11,$12,$13)
         ON CONFLICT DO NOTHING
         RETURNING *`,
         [
@@ -783,6 +807,7 @@ export class PostgresSoundboxStore {
           utr,
           externalId,
           input.rawText || '',
+          resolvedBranchNote,
           createdAt,
         ]
       );
@@ -801,7 +826,7 @@ export class PostgresSoundboxStore {
 
   async getTransactions(
     merchantId,
-    { limit = 50, cursor = null, appName, from, to, search } = {}
+    { limit = 50, cursor = null, appName, branchNote, from, to, search } = {}
   ) {
     if (!String(merchantId || '').trim()) {
       throw new Error('merchantId is required');
@@ -815,6 +840,10 @@ export class PostgresSoundboxStore {
       conditions.push(`LOWER(app_name) = LOWER($${idx++})`);
       params.push(appName);
     }
+    if (branchNote && branchNote !== 'ALL') {
+      conditions.push(`LOWER(branch_note) = LOWER($${idx++})`);
+      params.push(String(branchNote).trim());
+    }
     if (from) {
       conditions.push(`created_at >= $${idx++}`);
       params.push(new Date(from));
@@ -826,7 +855,7 @@ export class PostgresSoundboxStore {
     if (search && String(search).trim()) {
       const q = `%${String(search).trim()}%`;
       conditions.push(
-        `(payer_name ILIKE $${idx} OR utr ILIKE $${idx} OR app_name ILIKE $${idx} OR CAST(amount AS TEXT) ILIKE $${idx})`
+        `(payer_name ILIKE $${idx} OR utr ILIKE $${idx} OR app_name ILIKE $${idx} OR branch_note ILIKE $${idx} OR CAST(amount AS TEXT) ILIKE $${idx})`
       );
       params.push(q);
       idx += 1;
@@ -862,7 +891,7 @@ export class PostgresSoundboxStore {
       limit: 200,
     });
     const header =
-      'id,created_at,amount,currency,app_name,payer_name,payer_vpa,utr,source,status';
+      'id,created_at,amount,currency,app_name,payer_name,payer_vpa,utr,source,status,branch_note';
     const lines = transactions.map((t) =>
       [
         t.id,
@@ -875,6 +904,7 @@ export class PostgresSoundboxStore {
         t.utr,
         t.source,
         t.status,
+        t.branchNote || '',
       ]
         .map(escapeCsvCell)
         .join(',')

@@ -97,6 +97,13 @@ export function ReceiptModal({
                 value={transaction.payerVpa}
               />
             ) : null}
+            {transaction.branchNote ? (
+              <DetailRow
+                theme={theme}
+                label="Branch / QR Note"
+                value={transaction.branchNote}
+              />
+            ) : null}
             <DetailRow
               theme={theme}
               label="Time"

@@ -7,6 +7,7 @@ import {
   findNearDuplicateTransaction,
   normalizeAccountLast4,
   normalizeAllowedPackages,
+  normalizeBranchNote,
   normalizeMobileNumber,
   normalizePairingCodeInput,
   normalizeVpa,
@@ -281,6 +282,14 @@ export class SoundboxStore {
         delete existing.qrAllowedPackages;
       }
     }
+    if (updates.branchNote !== undefined) {
+      const cleanNote = normalizeBranchNote(updates.branchNote);
+      if (cleanNote) {
+        existing.branchNote = cleanNote;
+      } else {
+        delete existing.branchNote;
+      }
+    }
     if (typeof updates.ownerPinHash === 'string' && updates.ownerPinHash) {
       existing.ownerPinHash = updates.ownerPinHash;
     }
@@ -334,6 +343,7 @@ export class SoundboxStore {
     rawQrUri,
     linkedAccountLast4,
     qrAllowedPackages,
+    branchNote,
     pairingCode,
   }) {
     const clean = normalizeVpa(vpa);
@@ -360,6 +370,7 @@ export class SoundboxStore {
     const cleanRawQr = rawQrUri !== undefined ? String(rawQrUri || '').trim() : '';
     const cleanLast4 = normalizeAccountLast4(linkedAccountLast4);
     const cleanPkgs = normalizeAllowedPackages(qrAllowedPackages);
+    const cleanBranchNote = normalizeBranchNote(branchNote);
 
     this.data.merchants[merchantId] = {
       merchantId,
@@ -374,6 +385,7 @@ export class SoundboxStore {
       ...(cleanRawQr ? { rawQrUri: cleanRawQr } : {}),
       ...(cleanLast4 ? { linkedAccountLast4: cleanLast4 } : {}),
       ...(cleanPkgs && cleanPkgs.length > 0 ? { qrAllowedPackages: cleanPkgs } : {}),
+      ...(cleanBranchNote ? { branchNote: cleanBranchNote } : {}),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -415,6 +427,12 @@ export class SoundboxStore {
       return { transaction: duplicate, isDuplicate: true };
     }
 
+    const merchantRecord = this.data.merchants[merchantId];
+    const resolvedBranchNote =
+      normalizeBranchNote(input.branchNote) ||
+      normalizeBranchNote(merchantRecord?.branchNote) ||
+      '';
+
     const tx = {
       id: `tx_${crypto.randomUUID()}`,
       merchantId,
@@ -428,6 +446,7 @@ export class SoundboxStore {
       externalId: externalId || null,
       status: 'SUCCESS',
       rawText: input.rawText || '',
+      ...(resolvedBranchNote ? { branchNote: resolvedBranchNote } : {}),
       createdAt: input.createdAt || new Date().toISOString(),
     };
 
@@ -444,7 +463,7 @@ export class SoundboxStore {
 
   async getTransactions(
     merchantId = DEFAULT_MERCHANT_ID,
-    { limit = 50, cursor = null, appName, from, to, search } = {}
+    { limit = 50, cursor = null, appName, branchNote, from, to, search } = {}
   ) {
     const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
     let list = this.data.transactions.filter((t) => t.merchantId === merchantId);
@@ -452,6 +471,12 @@ export class SoundboxStore {
     if (appName && appName !== 'ALL') {
       const target = appName.toLowerCase();
       list = list.filter((t) => (t.appName || '').toLowerCase() === target);
+    }
+    if (branchNote && branchNote !== 'ALL') {
+      const targetBranch = String(branchNote).trim().toLowerCase();
+      list = list.filter(
+        (t) => (t.branchNote || '').trim().toLowerCase() === targetBranch
+      );
     }
     if (from) {
       const fromIso = new Date(from).toISOString();
@@ -468,6 +493,7 @@ export class SoundboxStore {
           t.payerName.toLowerCase().includes(q) ||
           t.utr.toLowerCase().includes(q) ||
           t.appName.toLowerCase().includes(q) ||
+          (t.branchNote || '').toLowerCase().includes(q) ||
           String(t.amount).includes(q)
       );
     }
@@ -492,7 +518,7 @@ export class SoundboxStore {
       limit: 200,
     });
     const header =
-      'id,created_at,amount,currency,app_name,payer_name,payer_vpa,utr,source,status';
+      'id,created_at,amount,currency,app_name,payer_name,payer_vpa,utr,source,status,branch_note';
     const lines = transactions.map((t) =>
       [
         t.id,
@@ -505,6 +531,7 @@ export class SoundboxStore {
         t.utr,
         t.source,
         t.status,
+        t.branchNote || '',
       ]
         .map(escapeCsvCell)
         .join(',')

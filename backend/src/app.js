@@ -648,6 +648,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       rawQrUri,
       linkedAccountLast4,
       qrAllowedPackages,
+      branchNote,
     } = req.body || {};
 
     const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
@@ -667,6 +668,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         rawQrUri,
         linkedAccountLast4,
         qrAllowedPackages,
+        branchNote,
         ownerPinHash: ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : undefined,
       });
       res.json({ merchant });
@@ -687,6 +689,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         rawQrUri,
         linkedAccountLast4,
         qrAllowedPackages,
+        branchNote,
         deviceName = 'Mobile Device',
         deviceId,
         installationId,
@@ -738,7 +741,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           }
         }
 
-        if (alreadyOwnerOnThisMerchant && (updateMetadata || ownerPin || pairingCode !== undefined)) {
+        const verifiedPinOwner = Boolean(
+          authRec?.owner_pin_hash && ownerPin && verifyPin(ownerPin, authRec.owner_pin_hash)
+        );
+        const canUpdateExistingMetadata =
+          alreadyOwnerOnThisMerchant ||
+          (Boolean(updateMetadata) &&
+            !authRec?.owner_password_hash &&
+            (!authRec?.owner_pin_hash || verifiedPinOwner));
+
+        if (canUpdateExistingMetadata && (updateMetadata || ownerPin || pairingCode !== undefined || branchNote !== undefined)) {
           merchant = await store.updateMerchant(existing.merchantId, {
             businessName: businessName || undefined,
             merchantCode: merchantCode || undefined,
@@ -747,6 +759,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
             rawQrUri,
             linkedAccountLast4,
             qrAllowedPackages,
+            branchNote,
             ownerPinHash:
               ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : undefined,
           });
@@ -763,6 +776,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           rawQrUri,
           linkedAccountLast4,
           qrAllowedPackages,
+          branchNote,
           ownerPinHash:
             ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : null,
         });
@@ -927,12 +941,13 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const limit = Number(req.query.limit || 50);
     const cursor = req.query.cursor ? String(req.query.cursor) : null;
     const appName = req.query.appName ? String(req.query.appName) : 'ALL';
+    const branchNote = req.query.branchNote ? String(req.query.branchNote) : 'ALL';
     const from = req.query.from ? String(req.query.from) : undefined;
     const to = req.query.to ? String(req.query.to) : undefined;
     const search = req.query.search ? String(req.query.search) : undefined;
 
     const [txResult, summary, registeredDevices] = await Promise.all([
-      store.getTransactions(merchantId, { limit, cursor, appName, from, to, search }),
+      store.getTransactions(merchantId, { limit, cursor, appName, branchNote, from, to, search }),
       store.getDailySummary(merchantId),
       store.listDevices(merchantId),
     ]);
@@ -952,12 +967,14 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     if (!requireMerchantAccess(req, res, merchantId)) return;
 
     const appName = req.query.appName ? String(req.query.appName) : 'ALL';
+    const branchNote = req.query.branchNote ? String(req.query.branchNote) : 'ALL';
     const from = req.query.from ? String(req.query.from) : undefined;
     const to = req.query.to ? String(req.query.to) : undefined;
     const search = req.query.search ? String(req.query.search) : undefined;
 
     const csv = await store.exportTransactionsCsv(merchantId, {
       appName,
+      branchNote,
       from,
       to,
       search,
@@ -1019,6 +1036,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       appName = 'UPI',
       utr,
       rawText = '',
+      branchNote,
       createdAt,
     } = req.body || {};
 
@@ -1036,6 +1054,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         source: 'android-listener',
         utr,
         rawText,
+        branchNote,
         createdAt,
       });
       res.status(result.isDuplicate ? 200 : 201).json(result);

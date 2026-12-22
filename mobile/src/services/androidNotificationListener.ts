@@ -51,6 +51,7 @@ interface NativeUpiListenerModule {
     deviceName?: string,
     deviceId?: string
   ) => Promise<void>;
+  setBranchNote?: (branchNote: string) => Promise<void>;
   getNativeWsState?: () => Promise<string>;
   tryClaimRemotePayment?: (
     utr: string,
@@ -321,6 +322,17 @@ export async function syncBackendConfigToNative(params: {
   }
 }
 
+export async function syncBranchNoteToNative(branchNote?: string): Promise<void> {
+  if (!nativeModule?.setBranchNote) return;
+  try {
+    await nativeModule.setBranchNote(
+      String(branchNote || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    );
+  } catch {
+    // Ignore
+  }
+}
+
 export async function getNativeWsState(): Promise<string> {
   if (!nativeModule?.getNativeWsState) return 'disconnected';
   try {
@@ -427,6 +439,7 @@ export interface DrainedNativeTx {
   appName: string;
   utr: string;
   rawText: string;
+  branchNote?: string;
   source?: string;
   createdAt: number;
 }

@@ -109,6 +109,7 @@ export function TransactionRow({
             numberOfLines={1}
           >
             {transaction.appName} · {formatTime(transaction.createdAt)}
+            {transaction.branchNote ? ` · ${transaction.branchNote}` : ''}
           </Text>
 
           <Pressable

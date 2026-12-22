@@ -41,6 +41,11 @@ export function normalizeAccountLast4(last4) {
   return String(last4).replace(/\D/g, '').slice(-4);
 }
 
+export function normalizeBranchNote(note) {
+  if (note === undefined || note === null) return undefined;
+  return String(note).replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
 export function normalizeAllowedPackages(pkgs) {
   if (pkgs === undefined || pkgs === null) return undefined;
   if (typeof pkgs === 'string') {
