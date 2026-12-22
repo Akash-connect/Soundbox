@@ -483,37 +483,212 @@ function inferSmsBankName(lowerText: string): string {
   return 'Bank SMS';
 }
 
-export function inferAppName(packageName?: string, text?: string): string {
-  const pkg = String(packageName || '').trim();
-  const lowerText = String(text || '').toLowerCase();
+const SENDER_APP_VPA_HANDLES: Record<string, string> = {
+  okaxis: 'Google Pay',
+  okhdfcbank: 'Google Pay',
+  okicici: 'Google Pay',
+  oksbi: 'Google Pay',
+  paytm: 'Paytm',
+  ptsbi: 'Paytm',
+  ptyes: 'Paytm',
+  ptaxis: 'Paytm',
+  pthdfc: 'Paytm',
+  pticici: 'Paytm',
+  ybl: 'PhonePe',
+  ibl: 'PhonePe',
+  axl: 'PhonePe',
+  apl: 'Amazon Pay',
+  yapl: 'Amazon Pay',
+  rapl: 'Amazon Pay',
+  waaxis: 'WhatsApp Pay',
+  wahdfcbank: 'WhatsApp Pay',
+  waicici: 'WhatsApp Pay',
+  wasbi: 'WhatsApp Pay',
+  upi: 'BHIM',
+  naviaxis: 'Navi',
+  navi: 'Navi',
+  superyes: 'super.money',
+  supermoney: 'super.money',
+  fkaxis: 'Flipkart UPI',
+  ikwik: 'MobiKwik',
+  mbk: 'MobiKwik',
+  fam: 'FamPay',
+  slice: 'Slice',
+  sliceaxis: 'Slice',
+  jupiteraxis: 'Jupiter',
+};
 
+const BANK_VPA_HANDLES: Record<string, string> = {
+  kotak: 'Kotak UPI',
+  kaypay: 'Kotak UPI',
+  kmb: 'Kotak UPI',
+  hdfcbank: 'HDFC UPI',
+  icici: 'ICICI UPI',
+  sbi: 'SBI UPI',
+  axisbank: 'Axis UPI',
+  axis: 'Axis UPI',
+  yesbank: 'YES Pay',
+  yesbankltd: 'YES Pay',
+  yespay: 'YES Pay',
+  airtel: 'Airtel Pay',
+  airtelpaymentsbank: 'Airtel Pay',
+  jio: 'JioPay',
+  jiopay: 'JioPay',
+  freecharge: 'Freecharge',
+  postbank: 'India Post Payments Bank',
+  barodampay: 'BOB UPI',
+  bob: 'BOB UPI',
+  cnrb: 'Canara UPI',
+  indus: 'IndusInd UPI',
+  federal: 'Federal UPI',
+  fbl: 'Federal UPI',
+  idfcfirst: 'IDFC FIRST UPI',
+  idfcbank: 'IDFC FIRST UPI',
+};
+
+const GENERIC_SYSTEM_LABELS = new Set([
+  'android',
+  'system',
+  'system ui',
+  'messages',
+  'messaging',
+  'sms',
+  'mms',
+  'phone',
+  'dialer',
+  'bol paisa',
+  'soundbox',
+  'upi',
+  'notification',
+  'unknown',
+]);
+
+function cleanDynamicAppLabel(appLabel?: string): string | null {
+  const clean = String(appLabel || '').replace(/\s+/g, ' ').trim();
+  if (clean.length < 2 || clean.length > 32) return null;
+  if (/^[a-z0-9_]+(\.[a-z0-9_]+)+$/i.test(clean)) return null;
+  if (GENERIC_SYSTEM_LABELS.has(clean.toLowerCase())) return null;
+  return clean;
+}
+
+export function extractSenderVpa(rawText: string): string {
+  const text = String(rawText || '');
+  if (!text) return '';
+
+  const vpaGlobalRe = /\b([a-zA-Z0-9._-]+@[a-zA-Z0-9]{2,})/g;
+  const senderPrefixRe =
+    /\b(?:from|by|sender|payer|paid\s*by|sent\s*by|received\s*from|credited\s*from|trf\s*from|transfer\s*from)\s*[:=\-]?\s*(?:vpa\s+|upi\s+)?$/i;
+  const slashSenderPrefixRe = /upi\/(?:p2[am]|cr)?\/$/i;
+  const receiverPrefixRe =
+    /\b(?:to|to\s+your|to\s+vpa|linked\s+to|credited\s+to|paid\s+to|sent\s+to|receiver|merchant|your\s+vpa|your\s+upi)\s*[:=\-]?\s*(?:vpa\s+|upi\s+|a\/?c\s+)?$/i;
+
+  let fallbackCandidate = '';
+  for (const match of text.matchAll(vpaGlobalRe)) {
+    const candidate = match[1] || '';
+    const idx = match.index ?? 0;
+    const endIdx = idx + match[0].length;
+    const after = text.slice(endIdx);
+    // Ignore email domains like help@hdfc.com or support@sbi.co.in
+    if (/^\.[a-zA-Z]{2,}/.test(after) || /^[._-]?[a-zA-Z0-9]/.test(after)) {
+      continue;
+    }
+
+    const before = text.slice(Math.max(0, idx - 32), idx);
+    if (receiverPrefixRe.test(before)) {
+      continue;
+    }
+    if (senderPrefixRe.test(before) || slashSenderPrefixRe.test(before)) {
+      return candidate;
+    }
+    if (!fallbackCandidate) {
+      fallbackCandidate = candidate;
+    }
+  }
+
+  return fallbackCandidate;
+}
+
+function inferSenderAppFromVpa(vpa: string): {
+  consumerApp: string | null;
+  bankApp: string | null;
+} {
+  const clean = String(vpa || '').trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return { consumerApp: null, bankApp: null };
+  const handle = clean.slice(atIdx + 1);
+  return {
+    consumerApp: SENDER_APP_VPA_HANDLES[handle] || null,
+    bankApp: BANK_VPA_HANDLES[handle] || null,
+  };
+}
+
+function inferConsumerAppFromText(lowerText: string): string | null {
+  if (/\bphonepe\b/.test(lowerText)) return 'PhonePe';
+  if (/\b(?:gpay|google\s*pay)\b/.test(lowerText)) return 'Google Pay';
+  if (/\bpaytm\b/.test(lowerText)) return 'Paytm';
+  if (/\bbharatpe\b/.test(lowerText)) return 'BharatPe';
+  if (/\bbhim\b/.test(lowerText)) return 'BHIM';
+  if (/\bamazon(?:\s*pay)?\b/.test(lowerText)) return 'Amazon Pay';
+  // Match whole-word CRED app only (never match "credited" or "credit")
+  if (/\bcred(?:\s*(?:upi|pay))?\b/.test(lowerText) || lowerText.includes('dreamplug')) return 'CRED';
+  if (/\bwhatsapp(?:\s*pay)?\b/.test(lowerText)) return 'WhatsApp Pay';
+  if (/\bnavi(?:\s+upi)?\b/.test(lowerText)) return 'Navi';
+  if (/super\.money|\bsupermoney\b/.test(lowerText)) return 'super.money';
+  if (/\bmobikwik\b/.test(lowerText)) return 'MobiKwik';
+  if (/\bairtel(?:\s*(?:pay|payments\s*bank|thanks))?\b/.test(lowerText)) return 'Airtel Pay';
+  if (/\b(?:jiopay|jio\s*pay)\b/.test(lowerText)) return 'JioPay';
+  if (/\bfampay\b/.test(lowerText)) return 'FamPay';
+  if (/\bfreecharge\b/.test(lowerText)) return 'Freecharge';
+  return null;
+}
+
+export function inferAppName(
+  packageName?: string,
+  text?: string,
+  appLabel?: string,
+  senderVpa?: string
+): string {
+  const pkg = String(packageName || '').trim();
+  const rawTextStr = String(text || '');
+  const lowerText = rawTextStr.toLowerCase();
+  const resolvedVpa =
+    senderVpa !== undefined ? senderVpa : extractSenderVpa(rawTextStr);
+  const { consumerApp: vpaConsumerApp, bankApp: vpaBankApp } =
+    inferSenderAppFromVpa(resolvedVpa);
+
+  // 1. Explicit consumer UPI sender VPA handle (e.g. rahul@okaxis -> Google Pay)
+  if (vpaConsumerApp) {
+    return vpaConsumerApp;
+  }
+
+  // 2. Bank SMS alerts: inspect mentioned UPI app, bank VPA handle, or bank header
   if (pkg && SMS_NOTIFICATION_PACKAGES.has(pkg)) {
+    const smsUpiMention = inferConsumerAppFromText(lowerText);
+    if (smsUpiMention) return smsUpiMention;
+    if (vpaBankApp) return vpaBankApp;
     return inferSmsBankName(lowerText);
   }
+
+  // 3. Known payment/bank Android package
   if (pkg && PACKAGE_TO_APP[pkg]) {
     return PACKAGE_TO_APP[pkg];
   }
 
+  // 4. Keywords in package/text or bank VPA handle
   const combined = `${pkg} ${lowerText}`.toLowerCase();
-  if (/\bphonepe\b/.test(combined)) return 'PhonePe';
-  if (/\b(?:gpay|google\s*pay)\b/.test(combined)) return 'Google Pay';
-  if (/\bpaytm\b/.test(combined)) return 'Paytm';
-  if (/\bbharatpe\b/.test(combined)) return 'BharatPe';
-  if (/\bbhim\b/.test(combined)) return 'BHIM';
-  if (/\bamazon(?:\s*pay)?\b/.test(combined)) return 'Amazon Pay';
-  // Match whole-word CRED app only (never match "credited" or "credit")
-  if (/\bcred(?:\s*(?:upi|pay))?\b/.test(combined) || combined.includes('dreamplug')) return 'CRED';
-  if (/\bwhatsapp(?:\s*pay)?\b/.test(combined)) return 'WhatsApp Pay';
-  if (/\bnavi(?:\s+upi)?\b/.test(combined)) return 'Navi';
-  if (/super\.money|\bsupermoney\b/.test(combined)) return 'super.money';
-  if (/\bmobikwik\b/.test(combined)) return 'MobiKwik';
-  if (/\bairtel(?:\s*(?:pay|payments\s*bank|thanks))?\b/.test(combined)) return 'Airtel Pay';
-  if (/\b(?:jiopay|jio\s*pay)\b/.test(combined)) return 'JioPay';
+  const textConsumerApp = inferConsumerAppFromText(combined);
+  if (textConsumerApp) return textConsumerApp;
+  if (vpaBankApp) return vpaBankApp;
   if (/\bkotak(?:811|b|\s+mahindra|\s+bank)?\b|\bkbank\b/.test(combined)) return 'Kotak UPI';
   if (/\bhdfc(?:\s+bank|\s+upi)?\b/.test(combined)) return 'HDFC UPI';
   if (/\bicici(?:\s+bank|\s+upi)?\b/.test(combined)) return 'ICICI UPI';
   if (/\b(?:sbi|yono)\b/.test(combined)) return 'SBI UPI';
   if (/\baxis(?:\s+bank|\s+upi)?\b/.test(combined)) return 'Axis UPI';
+
+  // 5. Dynamic OS installed application label for unlisted UPI/bank apps
+  const dynamicLabel = cleanDynamicAppLabel(appLabel);
+  if (dynamicLabel) return dynamicLabel;
+
   if (/\ba\/?c\b|\bacct?\b|\baccount\b/.test(combined)) return inferSmsBankName(lowerText);
   return 'UPI';
 }
@@ -522,12 +697,14 @@ export function parseUpiNotification(input: {
   packageName?: string;
   title?: string;
   body?: string;
+  appLabel?: string;
 }): ParsedUpiNotification {
   const title = (input.title || '').trim();
   const body = (input.body || '').trim();
   const rawParts = [title, body].filter(Boolean);
   const rawText = rawParts.length === 2 && rawParts[0] === rawParts[1] ? rawParts[0] : rawParts.join(' - ');
-  const appName = inferAppName(input.packageName, rawText);
+  const prelimVpa = extractSenderVpa(rawText);
+  const appName = inferAppName(input.packageName, rawText, input.appLabel, prelimVpa);
 
   if (!rawText) {
     return {
@@ -645,8 +822,7 @@ export function parseUpiNotification(input: {
     };
   }
 
-  const vpaMatch = rawText.match(/\b([a-zA-Z0-9._-]+@[a-zA-Z]{2,})\b/);
-  const payerVpa = vpaMatch ? vpaMatch[1] : '';
+  const payerVpa = prelimVpa;
   const payerName = extractPayerName(title, body, rawText, payerVpa);
 
   const utrMatch = rawText.match(
@@ -1097,9 +1273,26 @@ function isListenerSource(source?: string): boolean {
   return s === 'android-listener' || s === 'fcm-push' || s === 'cloud-sync';
 }
 
-function isBankOrSmsChannel(appName?: string): boolean {
+export function isBankOrSmsChannel(appName?: string): boolean {
   const clean = String(appName || '').trim().toLowerCase();
   return clean === 'bank sms' || clean === 'sbi' || clean.endsWith(' bank');
+}
+
+function getPaymentPreferenceScore(item: DedupCandidate): number {
+  let score = 0;
+  if (!isBankOrSmsChannel(item.appName)) score += 10;
+  const payer = String(item.payerName || '').trim().toLowerCase();
+  if (payer && payer !== 'customer') score += 3;
+  if (!isSyntheticTransactionUtr(item.utr)) score += 2;
+  if (String(item.source || '').trim().toLowerCase() === 'android-listener') score += 1;
+  return score;
+}
+
+export function shouldPreferPaymentCandidate(
+  candidate: DedupCandidate,
+  existing: DedupCandidate
+): boolean {
+  return getPaymentPreferenceScore(candidate) > getPaymentPreferenceScore(existing);
 }
 
 export function isNearDuplicatePayment(
@@ -1164,7 +1357,14 @@ export function dedupeTransactionsList<T extends DedupCandidate>(items: T[]): T[
     ) {
       continue;
     }
-    if (result.some((existing) => isNearDuplicatePayment(existing, item))) {
+    const dupIdx = result.findIndex((existing) =>
+      isNearDuplicatePayment(existing, item)
+    );
+    if (dupIdx !== -1) {
+      // Prefer richer UPI platform notification over generic Bank SMS
+      if (shouldPreferPaymentCandidate(item, result[dupIdx])) {
+        result[dupIdx] = item;
+      }
       continue;
     }
     result.push(item);

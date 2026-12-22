@@ -31,7 +31,7 @@ import {
 } from '@/src/services/razorpayCheckout';
 import {
   UpiAppIcon,
-  getUpiAppPackage,
+  resolveInstalledAutoPayIconUri,
   useInstalledUpiAppIcons,
 } from '@/src/components/UpiAppIcon';
 
@@ -611,7 +611,10 @@ export function SubscriptionSheetModal({
               <View style={styles.autopayRow}>
                 {AUTOPAY_APP_ORDER.map((appId) => {
                   const selected = reconciledState.autopayAppId === appId;
-                  const pkg = getUpiAppPackage(appId);
+                  const iconUri = resolveInstalledAutoPayIconUri(
+                    systemAppIcons,
+                    appId
+                  );
                   return (
                     <Pressable
                       key={appId}
@@ -649,7 +652,7 @@ export function SubscriptionSheetModal({
                         <UpiAppIcon
                           id={appId}
                           size={26}
-                          systemIconUri={pkg ? systemAppIcons[pkg] : undefined}
+                          systemIconUri={iconUri}
                         />
                       </View>
                       <Text

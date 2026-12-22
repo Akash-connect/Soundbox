@@ -466,6 +466,7 @@ export function subscribeToAndroidUpiNotifications(
     'onUpiNotificationPosted',
     (event: {
       packageName?: string;
+      appLabel?: string;
       title?: string;
       body?: string;
       alreadyAnnounced?: boolean;
@@ -490,6 +491,7 @@ export function subscribeToAndroidUpiNotifications(
         packageName: event.packageName,
         title: event.title,
         body: event.body,
+        appLabel: event.appLabel,
       });
       if (parsed.isPaymentCredit) {
         if (event.utr && event.utr.trim()) {

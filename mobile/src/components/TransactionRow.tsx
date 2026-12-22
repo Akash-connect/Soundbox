@@ -10,6 +10,12 @@ import {
   tabularNumsStyle,
 } from '../constants/theme';
 import { resolveSenderDisplayName } from '../utils/upiParser';
+import {
+  UpiAppIcon,
+  resolvePaymentAppIconId,
+  resolveTransactionAppIconUri,
+  useInstalledUpiAppIcons,
+} from './UpiAppIcon';
 
 interface TransactionRowProps {
   transaction: PaymentTransaction;
@@ -38,8 +44,14 @@ export function TransactionRow({
   showDivider = false,
 }: TransactionRowProps) {
   const { theme } = useSoundbox();
+  const systemAppIcons = useInstalledUpiAppIcons();
   const brand = getAppBrand(transaction.appName);
   const senderName = resolveSenderDisplayName(transaction);
+  const iconUri = resolveTransactionAppIconUri(
+    systemAppIcons,
+    transaction.appName
+  );
+  const iconId = resolvePaymentAppIconId(transaction.appName);
 
   return (
     <Pressable
@@ -55,10 +67,28 @@ export function TransactionRow({
         pressed && { backgroundColor: theme.surfaceAlt },
       ]}
     >
-      <View style={[styles.avatar, { backgroundColor: brand.bg }]}>
-        <Text style={[styles.avatarText, { color: brand.color }]}>
-          {brand.short}
-        </Text>
+      <View style={styles.avatarWrap}>
+        {iconUri || iconId ? (
+          <UpiAppIcon
+            id={iconId || 'upi'}
+            size={36}
+            systemIconUri={iconUri}
+          />
+        ) : (
+          <View
+            style={[
+              styles.avatarFallback,
+              {
+                backgroundColor: brand.bg,
+                borderColor: theme.hairline,
+              },
+            ]}
+          >
+            <Text style={[styles.avatarText, { color: brand.color }]}>
+              {brand.short}
+            </Text>
+          </View>
+        )}
       </View>
 
       <View style={styles.info}>
@@ -66,14 +96,19 @@ export function TransactionRow({
           <Text style={[styles.payer, { color: theme.text }]} numberOfLines={1}>
             {senderName}
           </Text>
-          <Text style={[styles.amount, tabularNumsStyle, { color: theme.success }]}>
+          <Text
+            style={[styles.amount, tabularNumsStyle, { color: theme.success }]}
+          >
             +{formatINR(transaction.amount)}
           </Text>
         </View>
 
         <View style={styles.bottomLine}>
-          <Text style={[styles.meta, { color: theme.textMuted }]} numberOfLines={1}>
-            {transaction.appName} • {formatTime(transaction.createdAt)}
+          <Text
+            style={[styles.meta, { color: theme.textMuted }]}
+            numberOfLines={1}
+          >
+            {transaction.appName} · {formatTime(transaction.createdAt)}
           </Text>
 
           <Pressable
@@ -86,14 +121,15 @@ export function TransactionRow({
             accessibilityLabel={`Replay voice alert for ${formatINR(transaction.amount)}`}
             style={({ pressed }) => [
               styles.replayBtn,
-              { backgroundColor: theme.primaryLight },
-              pressed && { opacity: 0.6 },
+              {
+                backgroundColor: pressed ? theme.primaryLight : 'transparent',
+              },
             ]}
           >
             <MaterialCommunityIcons
               name="volume-high"
-              size={14}
-              color={theme.primaryAccent}
+              size={15}
+              color={theme.textMuted}
             />
           </Pressable>
         </View>
@@ -109,17 +145,24 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     paddingHorizontal: 16,
   },
-  avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+  avatarWrap: {
+    width: 38,
+    height: 38,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
   },
+  avatarFallback: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   avatarText: {
-    fontFamily: FontFamily.extraBold,
-    fontSize: 11,
+    fontFamily: FontFamily.bold,
+    fontSize: 10.5,
   },
   info: {
     flex: 1,
@@ -131,13 +174,15 @@ const styles = StyleSheet.create({
     marginBottom: 3,
   },
   payer: {
-    fontSize: 14,
+    fontSize: 14.5,
+    lineHeight: 20,
     fontFamily: FontFamily.semiBold,
     flex: 1,
     marginRight: 10,
   },
   amount: {
-    fontSize: 15,
+    fontSize: 15.5,
+    lineHeight: 20,
     fontFamily: FontFamily.bold,
   },
   bottomLine: {
@@ -147,6 +192,7 @@ const styles = StyleSheet.create({
   },
   meta: {
     fontSize: 12,
+    lineHeight: 16,
     fontFamily: FontFamily.regular,
     flex: 1,
     marginRight: 8,
@@ -154,7 +200,7 @@ const styles = StyleSheet.create({
   replayBtn: {
     width: 28,
     height: 28,
-    borderRadius: 99,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },

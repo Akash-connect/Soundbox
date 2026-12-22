@@ -177,7 +177,86 @@ object UpiTextParser {
         """(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited)\\s*[:\\s]*(?:₹|rs\\.?|inr\\.?)?\\s*([\\d,]+(?:\\.\\d{1,2})?)""",
         RegexOption.IGNORE_CASE
     )
-    private val vpaRegex = Regex("""\\b([a-zA-Z0-9._-]+@[a-zA-Z]{2,})\\b""")
+    private val vpaRegex = Regex("""\\b([a-zA-Z0-9._-]+@[a-zA-Z0-9]{2,})\\b""")
+    private val vpaCandidateRegex = Regex("""\\b([a-zA-Z0-9._-]+@[a-zA-Z0-9]{2,})""")
+    private val vpaTldTailRegex = Regex("""^\\.[a-zA-Z]{2,}|^[._-]?[a-zA-Z0-9]""")
+    private val vpaSenderPrefixRegex = Regex(
+        """\\b(?:from|by|sender|payer|paid\\s*by|sent\\s*by|received\\s*from|credited\\s*from|trf\\s*from|transfer\\s*from)\\s*[:=\\-]?\\s*(?:vpa\\s+|upi\\s+)?$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val vpaSlashSenderPrefixRegex = Regex("""upi/(?:p2[am]|cr)?/$""", RegexOption.IGNORE_CASE)
+    private val vpaReceiverPrefixRegex = Regex(
+        """\\b(?:to|to\\s+your|to\\s+vpa|linked\\s+to|credited\\s+to|paid\\s+to|sent\\s+to|receiver|merchant|your\\s+vpa|your\\s+upi)\\s*[:=\\-]?\\s*(?:vpa\\s+|upi\\s+|a/?c\\s+)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SENDER_APP_VPA_HANDLES = mapOf(
+        "okaxis" to "Google Pay",
+        "okhdfcbank" to "Google Pay",
+        "okicici" to "Google Pay",
+        "oksbi" to "Google Pay",
+        "paytm" to "Paytm",
+        "ptsbi" to "Paytm",
+        "ptyes" to "Paytm",
+        "ptaxis" to "Paytm",
+        "pthdfc" to "Paytm",
+        "pticici" to "Paytm",
+        "ybl" to "PhonePe",
+        "ibl" to "PhonePe",
+        "axl" to "PhonePe",
+        "apl" to "Amazon Pay",
+        "yapl" to "Amazon Pay",
+        "rapl" to "Amazon Pay",
+        "waaxis" to "WhatsApp Pay",
+        "wahdfcbank" to "WhatsApp Pay",
+        "waicici" to "WhatsApp Pay",
+        "wasbi" to "WhatsApp Pay",
+        "upi" to "BHIM",
+        "naviaxis" to "Navi",
+        "navi" to "Navi",
+        "superyes" to "super.money",
+        "supermoney" to "super.money",
+        "fkaxis" to "Flipkart UPI",
+        "ikwik" to "MobiKwik",
+        "mbk" to "MobiKwik",
+        "fam" to "FamPay",
+        "slice" to "Slice",
+        "sliceaxis" to "Slice",
+        "jupiteraxis" to "Jupiter"
+    )
+
+    private val BANK_VPA_HANDLES = mapOf(
+        "kotak" to "Kotak UPI",
+        "kaypay" to "Kotak UPI",
+        "kmb" to "Kotak UPI",
+        "hdfcbank" to "HDFC UPI",
+        "icici" to "ICICI UPI",
+        "sbi" to "SBI UPI",
+        "axisbank" to "Axis UPI",
+        "axis" to "Axis UPI",
+        "yesbank" to "YES Pay",
+        "yesbankltd" to "YES Pay",
+        "yespay" to "YES Pay",
+        "airtel" to "Airtel Pay",
+        "airtelpaymentsbank" to "Airtel Pay",
+        "jio" to "JioPay",
+        "jiopay" to "JioPay",
+        "freecharge" to "Freecharge",
+        "postbank" to "India Post Payments Bank",
+        "barodampay" to "BOB UPI",
+        "bob" to "BOB UPI",
+        "cnrb" to "Canara UPI",
+        "indus" to "IndusInd UPI",
+        "federal" to "Federal UPI",
+        "fbl" to "Federal UPI",
+        "idfcfirst" to "IDFC FIRST UPI",
+        "idfcbank" to "IDFC FIRST UPI"
+    )
+
+    private val GENERIC_SYSTEM_LABELS = setOf(
+        "android", "system", "system ui", "messages", "messaging", "sms", "mms",
+        "phone", "dialer", "bol paisa", "soundbox", "upi", "notification", "unknown"
+    )
     private val utrRegex = Regex(
         """\\b(?:utr|ref(?:\\s*no)?|refno|txn(?:\\s*id)?|upi\\s*ref|upi/cr)[:.\\s#/-]*([A-Za-z0-9]{8,24})\\b""",
         RegexOption.IGNORE_CASE
@@ -365,65 +444,138 @@ object UpiTextParser {
         }
     }
 
-    fun inferAppName(packageName: String, text: String): String {
-        val cleanPkg = packageName.trim()
-        val lowerText = text.lowercase(Locale.ROOT)
-        if (cleanPkg.isNotEmpty() && SMS_PACKAGES.contains(cleanPkg.lowercase(Locale.ROOT))) {
-            return inferSmsBankName(lowerText)
-        }
-        return when (cleanPkg) {
-            "com.phonepe.app.business", "com.phonepe.app" -> "PhonePe"
-            "com.google.android.apps.nbu.paisa.user",
-            "com.google.android.apps.nbu.paisa.merchant" -> "Google Pay"
-            "net.one97.paytm", "com.paytm.business" -> "Paytm"
-            "in.org.npci.upiapp" -> "BHIM"
-            "in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping" -> "Amazon Pay"
-            "com.dreamplug.androidapp" -> "CRED"
-            "com.bharatpe.app", "com.bharatpe.merchant", "com.postpe.app" -> "BharatPe"
-            "com.whatsapp" -> "WhatsApp Pay"
-            "com.naviapp" -> "Navi"
-            "money.super.payments" -> "super.money"
-            "com.fampay.in" -> "FamPay"
-            "com.mobikwik_new" -> "MobiKwik"
-            "com.myairtelapp" -> "Airtel Pay"
-            "com.jio.myjio" -> "JioPay"
-            "com.freecharge.android" -> "Freecharge"
-            "com.csam.icici.bank.imobile" -> "ICICI UPI"
-            "com.snapwork.hdfc", "com.hdfcbank.payzapp" -> "HDFC UPI"
-            "com.sbi.lotusintouch", "com.sbi.upi" -> "SBI UPI"
-            "com.axis.mobile" -> "Axis UPI"
-            "com.kotak.bank.mobile",
-            "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge",
-            "com.msf.kbank.mobile" -> "Kotak UPI"
-            else -> {
-                val combined = (cleanPkg + " " + lowerText).lowercase(Locale.ROOT)
-                when {
-                    Regex("""\\bphonepe\\b""").containsMatchIn(combined) -> "PhonePe"
-                    Regex("""\\b(?:gpay|google\\s*pay)\\b""").containsMatchIn(combined) -> "Google Pay"
-                    Regex("""\\bpaytm\\b""").containsMatchIn(combined) -> "Paytm"
-                    Regex("""\\bbharatpe\\b""").containsMatchIn(combined) -> "BharatPe"
-                    Regex("""\\bbhim\\b""").containsMatchIn(combined) -> "BHIM"
-                    Regex("""\\bamazon(?:\\s*pay)?\\b""").containsMatchIn(combined) -> "Amazon Pay"
-                    Regex("""\\bcred(?:\\s*(?:upi|pay))?\\b""").containsMatchIn(combined) || combined.contains("dreamplug") -> "CRED"
-                    Regex("""\\bwhatsapp(?:\\s*pay)?\\b""").containsMatchIn(combined) -> "WhatsApp Pay"
-                    Regex("""\\bnavi(?:\\s+upi)?\\b""").containsMatchIn(combined) -> "Navi"
-                    Regex("""super\\.money|\\bsupermoney\\b""").containsMatchIn(combined) -> "super.money"
-                    Regex("""\\bmobikwik\\b""").containsMatchIn(combined) -> "MobiKwik"
-                    Regex("""\\bairtel(?:\\s*(?:pay|payments\\s*bank|thanks))?\\b""").containsMatchIn(combined) -> "Airtel Pay"
-                    Regex("""\\b(?:jiopay|jio\\s*pay)\\b""").containsMatchIn(combined) -> "JioPay"
-                    Regex("""\\bkotak(?:811|b|\\s+mahindra|\\s+bank)?\\b|\\bkbank\\b""").containsMatchIn(combined) -> "Kotak UPI"
-                    Regex("""\\bhdfc(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined) -> "HDFC UPI"
-                    Regex("""\\bicici(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined) -> "ICICI UPI"
-                    Regex("""\\b(?:sbi|yono)\\b""").containsMatchIn(combined) -> "SBI UPI"
-                    Regex("""\\baxis(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined) -> "Axis UPI"
-                    Regex("""\\ba/?c\\b|\\bacct?\\b|\\baccount\\b""").containsMatchIn(combined) -> inferSmsBankName(lowerText)
-                    else -> "UPI"
-                }
+    private fun cleanDynamicAppLabel(appLabel: String): String? {
+        val clean = appLabel.replace(Regex("""\\s+"""), " ").trim()
+        if (clean.length < 2 || clean.length > 32) return null
+        if (Regex("""^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$""").matches(clean)) return null
+        if (GENERIC_SYSTEM_LABELS.contains(clean.lowercase(Locale.ROOT))) return null
+        return clean
+    }
+
+    fun extractSenderVpa(rawText: String): String {
+        if (rawText.isBlank()) return ""
+        var fallbackCandidate = ""
+        for (match in vpaCandidateRegex.findAll(rawText)) {
+            val candidate = match.groupValues.getOrNull(1).orEmpty()
+            if (candidate.isEmpty()) continue
+            val startIdx = match.range.first
+            val endIdx = match.range.last + 1
+            val after = if (endIdx < rawText.length) rawText.substring(endIdx) else ""
+            if (after.isNotEmpty() && vpaTldTailRegex.containsMatchIn(after)) {
+                continue
             }
+            val beforeStart = (startIdx - 32).coerceAtLeast(0)
+            val before = rawText.substring(beforeStart, startIdx)
+            if (vpaReceiverPrefixRegex.containsMatchIn(before)) {
+                continue
+            }
+            if (vpaSenderPrefixRegex.containsMatchIn(before) || vpaSlashSenderPrefixRegex.containsMatchIn(before)) {
+                return candidate
+            }
+            if (fallbackCandidate.isEmpty()) {
+                fallbackCandidate = candidate
+            }
+        }
+        return fallbackCandidate
+    }
+
+    private fun inferConsumerAppFromText(lowerText: String): String? {
+        return when {
+            Regex("""\\bphonepe\\b""").containsMatchIn(lowerText) -> "PhonePe"
+            Regex("""\\b(?:gpay|google\\s*pay)\\b""").containsMatchIn(lowerText) -> "Google Pay"
+            Regex("""\\bpaytm\\b""").containsMatchIn(lowerText) -> "Paytm"
+            Regex("""\\bbharatpe\\b""").containsMatchIn(lowerText) -> "BharatPe"
+            Regex("""\\bbhim\\b""").containsMatchIn(lowerText) -> "BHIM"
+            Regex("""\\bamazon(?:\\s*pay)?\\b""").containsMatchIn(lowerText) -> "Amazon Pay"
+            Regex("""\\bcred(?:\\s*(?:upi|pay))?\\b""").containsMatchIn(lowerText) || lowerText.contains("dreamplug") -> "CRED"
+            Regex("""\\bwhatsapp(?:\\s*pay)?\\b""").containsMatchIn(lowerText) -> "WhatsApp Pay"
+            Regex("""\\bnavi(?:\\s+upi)?\\b""").containsMatchIn(lowerText) -> "Navi"
+            Regex("""super\\.money|\\bsupermoney\\b""").containsMatchIn(lowerText) -> "super.money"
+            Regex("""\\bmobikwik\\b""").containsMatchIn(lowerText) -> "MobiKwik"
+            Regex("""\\bairtel(?:\\s*(?:pay|payments\\s*bank|thanks))?\\b""").containsMatchIn(lowerText) -> "Airtel Pay"
+            Regex("""\\b(?:jiopay|jio\\s*pay)\\b""").containsMatchIn(lowerText) -> "JioPay"
+            Regex("""\\bfampay\\b""").containsMatchIn(lowerText) -> "FamPay"
+            Regex("""\\bfreecharge\\b""").containsMatchIn(lowerText) -> "Freecharge"
+            else -> null
         }
     }
 
-    fun inspectCredit(packageName: String, title: String, body: String): NativeParseOutcome {
+    fun inferAppName(
+        packageName: String,
+        text: String,
+        appLabel: String = "",
+        senderVpa: String? = null
+    ): String {
+        val cleanPkg = packageName.trim()
+        val lowerText = text.lowercase(Locale.ROOT)
+        val resolvedVpa = senderVpa ?: extractSenderVpa(text)
+        val vpaHandle = resolvedVpa.substringAfter('@', "").trim().lowercase(Locale.ROOT)
+
+        // 1. Consumer-app-exclusive sender VPA handle (e.g. rahul@okaxis -> Google Pay)
+        if (vpaHandle.isNotEmpty()) {
+            SENDER_APP_VPA_HANDLES[vpaHandle]?.let { return it }
+        }
+        val vpaBankApp = if (vpaHandle.isNotEmpty()) BANK_VPA_HANDLES[vpaHandle] else null
+
+        // 2. Bank SMS alerts: check mentioned UPI app, bank handle, or bank header
+        if (cleanPkg.isNotEmpty() && SMS_PACKAGES.contains(cleanPkg.lowercase(Locale.ROOT))) {
+            inferConsumerAppFromText(lowerText)?.let { return it }
+            if (vpaBankApp != null) return vpaBankApp
+            return inferSmsBankName(lowerText)
+        }
+
+        // 3. Known payment/bank Android package
+        when (cleanPkg) {
+            "com.phonepe.app.business", "com.phonepe.app" -> return "PhonePe"
+            "com.google.android.apps.nbu.paisa.user",
+            "com.google.android.apps.nbu.paisa.merchant" -> return "Google Pay"
+            "net.one97.paytm", "com.paytm.business" -> return "Paytm"
+            "in.org.npci.upiapp" -> return "BHIM"
+            "in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping" -> return "Amazon Pay"
+            "com.dreamplug.androidapp" -> return "CRED"
+            "com.bharatpe.app", "com.bharatpe.merchant", "com.postpe.app" -> return "BharatPe"
+            "com.whatsapp" -> return "WhatsApp Pay"
+            "com.naviapp" -> return "Navi"
+            "money.super.payments" -> return "super.money"
+            "com.fampay.in" -> return "FamPay"
+            "com.mobikwik_new" -> return "MobiKwik"
+            "com.myairtelapp" -> return "Airtel Pay"
+            "com.jio.myjio" -> return "JioPay"
+            "com.freecharge.android" -> return "Freecharge"
+            "com.csam.icici.bank.imobile" -> return "ICICI UPI"
+            "com.snapwork.hdfc", "com.hdfcbank.payzapp" -> return "HDFC UPI"
+            "com.sbi.lotusintouch", "com.sbi.upi" -> return "SBI UPI"
+            "com.axis.mobile" -> return "Axis UPI"
+            "com.kotak.bank.mobile",
+            "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge",
+            "com.msf.kbank.mobile" -> return "Kotak UPI"
+        }
+
+        // 4. Keywords in package/text or bank VPA handle
+        val combined = (cleanPkg + " " + lowerText).lowercase(Locale.ROOT)
+        inferConsumerAppFromText(combined)?.let { return it }
+        if (vpaBankApp != null) return vpaBankApp
+        if (Regex("""\\bkotak(?:811|b|\\s+mahindra|\\s+bank)?\\b|\\bkbank\\b""").containsMatchIn(combined)) return "Kotak UPI"
+        if (Regex("""\\bhdfc(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined)) return "HDFC UPI"
+        if (Regex("""\\bicici(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined)) return "ICICI UPI"
+        if (Regex("""\\b(?:sbi|yono)\\b""").containsMatchIn(combined)) return "SBI UPI"
+        if (Regex("""\\baxis(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined)) return "Axis UPI"
+
+        // 5. Dynamic OS installed application label for any unlisted UPI/bank app
+        cleanDynamicAppLabel(appLabel)?.let { return it }
+
+        if (Regex("""\\ba/?c\\b|\\bacct?\\b|\\baccount\\b""").containsMatchIn(combined)) {
+            return inferSmsBankName(lowerText)
+        }
+        return "UPI"
+    }
+
+    fun inspectCredit(
+        packageName: String,
+        title: String,
+        body: String,
+        appLabel: String = ""
+    ): NativeParseOutcome {
         val rawText = listOf(title.trim(), body.trim())
             .filter { it.isNotEmpty() }
             .distinct()
@@ -478,7 +630,7 @@ object UpiTextParser {
         }
 
         val amount = (parsed * 100.0).roundToInt() / 100.0
-        val vpa = vpaRegex.find(rawText)?.groupValues?.getOrNull(1) ?: ""
+        val vpa = extractSenderVpa(rawText)
         val payerName = extractPayerName(title, body, rawText, vpa)
         val extractedUtr = utrRegex.find(rawText)?.groupValues?.getOrNull(1)
         val hasExplicitUtr = !extractedUtr.isNullOrBlank()
@@ -489,7 +641,7 @@ object UpiTextParser {
                 amount = amount,
                 payerName = payerName,
                 payerVpa = vpa,
-                appName = inferAppName(packageName, rawText),
+                appName = inferAppName(packageName, rawText, appLabel, vpa),
                 utr = utr,
                 hasExplicitUtr = hasExplicitUtr,
                 rawText = rawText
@@ -497,8 +649,8 @@ object UpiTextParser {
         )
     }
 
-    fun parseCredit(packageName: String, title: String, body: String): ParsedNativeUpiPayment? {
-        return inspectCredit(packageName, title, body).payment
+    fun parseCredit(packageName: String, title: String, body: String, appLabel: String = ""): ParsedNativeUpiPayment? {
+        return inspectCredit(packageName, title, body, appLabel).payment
     }
 
     private val SMS_PACKAGES = setOf(
@@ -2048,6 +2200,8 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 class UpiNotificationListenerService : NotificationListenerService() {
 
@@ -2166,9 +2320,22 @@ class UpiNotificationListenerService : NotificationListenerService() {
         @Volatile
         var listenerConnected: Boolean = false
 
+        private data class PendingSmsTask(
+            val id: String,
+            val cents: Long,
+            val utr: String,
+            val hasExplicitUtr: Boolean,
+            val appName: String,
+            var cancelled: Boolean = false,
+            var future: ScheduledFuture<*>? = null
+        )
+
         private val networkExecutor = Executors.newSingleThreadExecutor()
+        private val smsScheduler = Executors.newSingleThreadScheduledExecutor()
+        private val pendingSmsTasks = mutableListOf<PendingSmsTask>()
         private val recentOsKeys = ConcurrentHashMap<String, Long>()
         private val dedupLock = Any()
+        private const val SMS_COALESCE_DELAY_MS = 2000L
 
         private val IGNORED_NOTIFICATION_CATEGORIES = setOf(
             Notification.CATEGORY_PROMO,
@@ -2250,6 +2417,25 @@ class UpiNotificationListenerService : NotificationListenerService() {
             }
         }
 
+        private fun resolveInstalledAppLabel(context: Context, pkg: String): String {
+            val cleanPkg = pkg.trim()
+            if (cleanPkg.isEmpty() || cleanPkg == "sms.bank" || cleanPkg == "android" || cleanPkg == "com.android.systemui") {
+                return ""
+            }
+            return try {
+                val pm = context.packageManager
+                val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getApplicationInfo(cleanPkg, PackageManager.ApplicationInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getApplicationInfo(cleanPkg, 0)
+                }
+                pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
         fun processIncomingCreditSignal(
             context: Context,
             pkg: String,
@@ -2271,7 +2457,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 return
             }
 
-            val outcome = UpiTextParser.inspectCredit(pkg, title, body)
+            val installedAppLabel = resolveInstalledAppLabel(context, pkg)
+            val outcome = UpiTextParser.inspectCredit(pkg, title, body, installedAppLabel)
             if (outcome.isSensitiveRedacted) {
                 context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit().putBoolean(KEY_SENSITIVE_REDACTED, true).apply()
@@ -2288,6 +2475,153 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 return
             }
 
+            val isSmsSource = UpiTextParser.isSmsPackage(pkg)
+            if (!isSmsSource) {
+                // Platform UPI notification takes priority: cancel any matching Bank SMS waiting in coalesce window.
+                val supersededSms = cancelPendingSmsMatches(
+                    cents = Math.round(parsed.amount * 100.0),
+                    utr = parsed.utr,
+                    hasExplicitUtr = parsed.hasExplicitUtr
+                )
+                for (skippedApp in supersededSms) {
+                    appendDiagnosticLog(
+                        context = context,
+                        pkg = "sms.superseded",
+                        preview = "₹\${parsed.amount} (\${skippedApp})",
+                        outcome = "Skipped Bank SMS — prioritized \${parsed.appName} platform notification"
+                    )
+                }
+                dispatchAcceptedPayment(
+                    context = context,
+                    pkg = pkg,
+                    title = title,
+                    body = body,
+                    installedAppLabel = installedAppLabel,
+                    parsed = parsed
+                )
+                return
+            }
+
+            // SMS arrived: if platform notification already claimed this payment, skip immediately.
+            if (isAlreadyClaimedLocked(context, parsed)) {
+                appendDiagnosticLog(
+                    context = context,
+                    pkg = pkg,
+                    preview = parsed.rawText.take(140),
+                    outcome = "Duplicate SMS skipped (\${parsed.utr})"
+                )
+                return
+            }
+
+            if (!UpiNotificationModule.shouldCoalesceSmsForPlatformApps(context)) {
+                dispatchAcceptedPayment(
+                    context = context,
+                    pkg = pkg,
+                    title = title,
+                    body = body,
+                    installedAppLabel = installedAppLabel,
+                    parsed = parsed
+                )
+                return
+            }
+
+            val appContext = context.applicationContext
+            val amountCents = Math.round(parsed.amount * 100.0)
+            var duplicatePending = false
+            synchronized(dedupLock) {
+                duplicatePending = pendingSmsTasks.any {
+                    matchesSignal(
+                        it.cents,
+                        it.utr,
+                        it.hasExplicitUtr,
+                        amountCents,
+                        parsed.utr,
+                        parsed.hasExplicitUtr
+                    )
+                }
+                if (!duplicatePending) {
+                    val task = PendingSmsTask(
+                        id = System.nanoTime().toString() + ":" + pendingSmsTasks.size,
+                        cents = amountCents,
+                        utr = parsed.utr,
+                        hasExplicitUtr = parsed.hasExplicitUtr,
+                        appName = parsed.appName
+                    )
+                    pendingSmsTasks.add(task)
+                    task.future = smsScheduler.schedule({
+                        val shouldRun = synchronized(dedupLock) {
+                            val removed = pendingSmsTasks.remove(task)
+                            removed && !task.cancelled
+                        }
+                        if (shouldRun) {
+                            dispatchAcceptedPayment(
+                                context = appContext,
+                                pkg = pkg,
+                                title = title,
+                                body = body,
+                                installedAppLabel = installedAppLabel,
+                                parsed = parsed
+                            )
+                        }
+                    }, SMS_COALESCE_DELAY_MS, TimeUnit.MILLISECONDS)
+                }
+            }
+            if (duplicatePending) {
+                appendDiagnosticLog(
+                    context = context,
+                    pkg = pkg,
+                    preview = parsed.rawText.take(140),
+                    outcome = "Duplicate pending SMS skipped (\${parsed.utr})"
+                )
+            }
+        }
+
+        private fun matchesSignal(
+            aCents: Long,
+            aUtr: String,
+            aHasExp: Boolean,
+            bCents: Long,
+            bUtr: String,
+            bHasExp: Boolean
+        ): Boolean {
+            if (aUtr.isNotEmpty() && bUtr.isNotEmpty() && aUtr == bUtr) return true
+            if (aCents != bCents) return false
+            if (aHasExp && bHasExp && aUtr.isNotEmpty() && bUtr.isNotEmpty() && aUtr != bUtr) {
+                return false
+            }
+            return true
+        }
+
+        private fun cancelPendingSmsMatches(
+            cents: Long,
+            utr: String,
+            hasExplicitUtr: Boolean
+        ): List<String> {
+            val cancelledApps = mutableListOf<String>()
+            synchronized(dedupLock) {
+                val iter = pendingSmsTasks.iterator()
+                while (iter.hasNext()) {
+                    val task = iter.next()
+                    if (matchesSignal(task.cents, task.utr, task.hasExplicitUtr, cents, utr, hasExplicitUtr)) {
+                        task.cancelled = true
+                        task.future?.cancel(false)
+                        cancelledApps.add(task.appName)
+                        iter.remove()
+                    }
+                }
+            }
+            return cancelledApps
+        }
+
+        private fun dispatchAcceptedPayment(
+            context: Context,
+            pkg: String,
+            title: String,
+            body: String,
+            installedAppLabel: String,
+            parsed: ParsedNativeUpiPayment
+        ) {
+            val backendCfg = UpiNotificationModule.getBackendConfig(context)
             if (!markPaymentIfNew(context, pkg, parsed)) {
                 appendDiagnosticLog(
                     context = context,
@@ -2350,7 +2684,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     alreadyAnnounced = soundboxActive,
                     utr = parsed.utr,
                     hasExplicitUtr = parsed.hasExplicitUtr,
-                    nativeUploading = willUploadNatively
+                    nativeUploading = willUploadNatively,
+                    appLabel = installedAppLabel
                 )
             } else {
                 persistPendingTransaction(context, parsed)
@@ -2376,6 +2711,82 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 lower.endsWith(" bank") ||
                 lower.contains("messaging") ||
                 lower.contains(".mms")
+        }
+
+        private fun hasMatchingActiveSignal(
+            activeList: List<JSONObject>,
+            now: Long,
+            windowMs: Long,
+            amountCents: Long,
+            rawHash: String,
+            hasExplicitUtr: Boolean,
+            cleanUtr: String,
+            isSms: Boolean,
+            payerNorm: String
+        ): Boolean {
+            for (entry in activeList) {
+                val ts = entry.optLong("ts", 0L)
+                if ((now - ts) > windowMs) continue
+                val prevCents = entry.optLong("cents", -1L)
+                if (prevCents != amountCents) continue
+
+                val prevRawHash = entry.optString("raw", "")
+                if (rawHash.isNotEmpty() && prevRawHash.isNotEmpty() && rawHash == prevRawHash) {
+                    return true
+                }
+
+                val prevExp = entry.optBoolean("exp", false)
+                val prevUtr = entry.optString("utr", "")
+                if (hasExplicitUtr && prevExp && cleanUtr.isNotEmpty() && prevUtr.isNotEmpty() && cleanUtr != prevUtr) {
+                    continue
+                }
+
+                val prevIsSms = entry.optBoolean("sms", false)
+                val prevPayer = entry.optString("payer", "")
+                val distinctNamedPayers = !isSms && !prevIsSms &&
+                    payerNorm.isNotEmpty() && prevPayer.isNotEmpty() &&
+                    payerNorm != "customer" && prevPayer != "customer" &&
+                    payerNorm != prevPayer
+                if (distinctNamedPayers) {
+                    continue
+                }
+                return true
+            }
+            return false
+        }
+
+        private fun isAlreadyClaimedLocked(context: Context, parsed: ParsedNativeUpiPayment): Boolean {
+            synchronized(dedupLock) {
+                val now = System.currentTimeMillis()
+                val cleanUtr = parsed.utr.trim()
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val seen = prefs.getStringSet(KEY_SEEN_UTRS, emptySet()) ?: emptySet()
+                if (cleanUtr.isNotEmpty() && seen.contains("utr:\$cleanUtr")) {
+                    return true
+                }
+                val amountCents = Math.round(parsed.amount * 100.0)
+                val rawNorm = parsed.rawText.trim().lowercase().replace(Regex("\\\\s+"), " ")
+                val rawHash = if (rawNorm.isNotEmpty()) rawNorm.hashCode().toString() else ""
+                val recentRaw = prefs.getString(KEY_RECENT_SIGNALS, "[]") ?: "[]"
+                val prevArr = try { JSONArray(recentRaw) } catch (_: Exception) { JSONArray() }
+                val activeList = mutableListOf<JSONObject>()
+                for (i in 0 until prevArr.length()) {
+                    val obj = prevArr.optJSONObject(i) ?: continue
+                    val ts = obj.optLong("ts", 0L)
+                    if ((now - ts) <= 90000L) activeList.add(obj)
+                }
+                return hasMatchingActiveSignal(
+                    activeList = activeList,
+                    now = now,
+                    windowMs = 45000L,
+                    amountCents = amountCents,
+                    rawHash = rawHash,
+                    hasExplicitUtr = parsed.hasExplicitUtr,
+                    cleanUtr = cleanUtr,
+                    isSms = true,
+                    payerNorm = parsed.payerName.trim().lowercase()
+                )
+            }
         }
 
         private fun claimSignalLocked(
@@ -2421,36 +2832,18 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     }
                 }
 
-                for (entry in activeList) {
-                    val ts = entry.optLong("ts", 0L)
-                    if ((now - ts) > windowMs) continue
-                    val prevCents = entry.optLong("cents", -1L)
-                    if (prevCents != amountCents) continue
-
-                    val prevRawHash = entry.optString("raw", "")
-                    if (rawHash.isNotEmpty() && prevRawHash.isNotEmpty() && rawHash == prevRawHash) {
-                        if (cleanTxId.isNotEmpty()) seen.add("txid:\$cleanTxId")
-                        if (cleanUtr.isNotEmpty()) seen.add("utr:\$cleanUtr")
-                        prefs.edit().putStringSet(KEY_SEEN_UTRS, seen).apply()
-                        return false
-                    }
-
-                    val prevExp = entry.optBoolean("exp", false)
-                    val prevUtr = entry.optString("utr", "")
-                    if (hasExplicitUtr && prevExp && cleanUtr.isNotEmpty() && prevUtr.isNotEmpty() && cleanUtr != prevUtr) {
-                        continue
-                    }
-
-                    val prevIsSms = entry.optBoolean("sms", false)
-                    val prevPayer = entry.optString("payer", "")
-                    val distinctNamedPayers = !isSms && !prevIsSms &&
-                        payerNorm.isNotEmpty() && prevPayer.isNotEmpty() &&
-                        payerNorm != "customer" && prevPayer != "customer" &&
-                        payerNorm != prevPayer
-                    if (distinctNamedPayers) {
-                        continue
-                    }
-
+                if (hasMatchingActiveSignal(
+                        activeList = activeList,
+                        now = now,
+                        windowMs = windowMs,
+                        amountCents = amountCents,
+                        rawHash = rawHash,
+                        hasExplicitUtr = hasExplicitUtr,
+                        cleanUtr = cleanUtr,
+                        isSms = isSms,
+                        payerNorm = payerNorm
+                    )
+                ) {
                     if (cleanTxId.isNotEmpty()) seen.add("txid:\$cleanTxId")
                     if (cleanUtr.isNotEmpty()) seen.add("utr:\$cleanUtr")
                     prefs.edit().putStringSet(KEY_SEEN_UTRS, seen).apply()
@@ -3190,6 +3583,13 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                     "com.freecharge.android",
                     "com.fampay.in",
                     "com.flipkart.android",
+                    "com.whizdm.moneyview.loans",
+                    "com.csam.icici.bank.imobile",
+                    "com.snapwork.hdfc",
+                    "com.hdfcbank.payzapp",
+                    "com.sbi.lotusintouch",
+                    "com.sbi.upi",
+                    "com.axis.mobile",
                     "com.kotak.bank.mobile",
                     "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge",
                     "com.msf.kbank.mobile"
@@ -3299,6 +3699,30 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         // Required for RN NativeEventEmitter
     }
 
+    @ReactMethod
+    fun getInstalledAppIcons(packageNames: ReadableArray, promise: Promise) {
+        Thread {
+            try {
+                val pm = reactContext.packageManager
+                val result = Arguments.createMap()
+                for (i in 0 until packageNames.size()) {
+                    val pkg = packageNames.getString(i) ?: continue
+                    try {
+                        val iconUri = drawableToBase64Png(pm.getApplicationIcon(pkg))
+                        if (iconUri.isNotEmpty()) {
+                            result.putString(pkg, iconUri)
+                        }
+                    } catch (_: Exception) {
+                        // App not installed or icon unavailable; JS falls back to vector icon
+                    }
+                }
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.reject("ICON_LOAD_ERROR", e.message, e)
+            }
+        }.start()
+    }
+
     companion object {
         const val PREFS_NAME = "soundbox_module_prefs"
         const val KEY_WATCHED_PACKAGES = "watched_packages"
@@ -3388,6 +3812,15 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             return watched.contains(cleanPkg)
         }
 
+        fun shouldCoalesceSmsForPlatformApps(context: Context): Boolean {
+            if (isUniversalListenAllApps(context)) return true
+            val watched = getWatchedPackages(context)
+            return watched.any { pkg ->
+                val clean = pkg.trim()
+                clean.isNotEmpty() && !UpiTextParser.isSmsPackage(clean)
+            }
+        }
+
         @Volatile
         private var activeContext: ReactApplicationContext? = null
 
@@ -3418,7 +3851,8 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             alreadyAnnounced: Boolean = false,
             utr: String = "",
             hasExplicitUtr: Boolean = false,
-            nativeUploading: Boolean = false
+            nativeUploading: Boolean = false,
+            appLabel: String = ""
         ) {
             val ctx = activeContext ?: return
             if (!ctx.hasActiveReactInstance()) return
@@ -3431,6 +3865,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                 putString("utr", utr)
                 putBoolean("hasExplicitUtr", hasExplicitUtr)
                 putBoolean("nativeUploading", nativeUploading)
+                putString("appLabel", appLabel)
             }
 
             ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
@@ -3752,6 +4187,13 @@ module.exports = function withUpiNotificationListener(config) {
             'com.freecharge.android',
             'com.fampay.in',
             'com.flipkart.android',
+            'com.whizdm.moneyview.loans',
+            'com.csam.icici.bank.imobile',
+            'com.snapwork.hdfc',
+            'com.hdfcbank.payzapp',
+            'com.sbi.lotusintouch',
+            'com.sbi.upi',
+            'com.axis.mobile',
             'com.kotak.bank.mobile',
             'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
             'com.msf.kbank.mobile',

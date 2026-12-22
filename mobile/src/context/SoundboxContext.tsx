@@ -58,6 +58,7 @@ import {
   isNearDuplicatePayment,
   parseUpiNotification,
   resolveSenderDisplayName,
+  shouldPreferPaymentCandidate,
 } from '../utils/upiParser';
 import { buildAnnouncementText } from '../utils/voiceTemplates';
 import { soundboxAudio } from '../services/soundboxAudio';
@@ -1069,12 +1070,44 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         const ms = new Date(item.createdAt).getTime();
         return Number.isFinite(ms) && ms >= cutoffMs;
       });
-      if (
-        recentTxSignaturesRef.current.some((prev) => isNearDuplicatePayment(prev, normalizedTx)) ||
-        transactionsRef.current.some((prev) => isNearDuplicatePayment(prev, normalizedTx))
-      ) {
+      const dupRecent = recentTxSignaturesRef.current.find((prev) =>
+        isNearDuplicatePayment(prev, normalizedTx)
+      );
+      const dupExisting =
+        dupRecent ||
+        transactionsRef.current.find((prev) =>
+          isNearDuplicatePayment(prev, normalizedTx)
+        );
+      if (dupExisting) {
         seenKeysRef.current.add(normalizedTx.id);
         if (normalizedTx.utr) seenKeysRef.current.add(normalizedTx.utr);
+        if (shouldPreferPaymentCandidate(normalizedTx, dupExisting)) {
+          recentTxSignaturesRef.current = dedupeTransactionsList([
+            normalizedTx,
+            ...recentTxSignaturesRef.current,
+          ]);
+          const isTestNtf =
+            normalizedTx.source === 'simulator' ||
+            normalizedTx.source === 'test-ring' ||
+            Boolean((normalizedTx as any).isTest);
+          if (!isTestNtf) {
+            transactionsRef.current = dedupeTransactionsList([
+              normalizedTx,
+              ...transactionsRef.current,
+            ]).slice(0, 300);
+            setTransactions((prev) => {
+              const next = dedupeTransactionsList([
+                normalizedTx,
+                ...prev,
+              ]).slice(0, 300);
+              AsyncStorage.setItem(
+                STORAGE_TRANSACTIONS_KEY,
+                JSON.stringify(next)
+              ).catch(() => {});
+              return next;
+            });
+          }
+        }
         return;
       }
 

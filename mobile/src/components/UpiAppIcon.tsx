@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Image, NativeModules, Platform } from 'react-native';
 import Svg, { Circle, G, Path, Text as SvgText } from 'react-native-svg';
+import { getInstalledPaymentApps } from '@/src/services/androidNotificationListener';
 
 export const UPI_APP_PACKAGES: Record<string, string> = {
   gpay: 'com.google.android.apps.nbu.paisa.user',
@@ -9,8 +10,154 @@ export const UPI_APP_PACKAGES: Record<string, string> = {
   bhim: 'in.org.npci.upiapp',
 };
 
+const AUTOPAY_PACKAGE_CANDIDATES: Record<string, string[]> = {
+  gpay: [
+    'com.google.android.apps.nbu.paisa.user',
+    'com.google.android.apps.nbu.paisa.merchant',
+  ],
+  phonepe: ['com.phonepe.app', 'com.phonepe.app.business'],
+  paytm: ['net.one97.paytm', 'com.paytm.business'],
+  bhim: ['in.org.npci.upiapp'],
+};
+
+const TRANSACTION_APP_PACKAGE_CANDIDATES: Record<string, string[]> = {
+  phonepe: ['com.phonepe.app.business', 'com.phonepe.app'],
+  'phonepe business': ['com.phonepe.app.business', 'com.phonepe.app'],
+  'google pay': [
+    'com.google.android.apps.nbu.paisa.user',
+    'com.google.android.apps.nbu.paisa.merchant',
+  ],
+  gpay: [
+    'com.google.android.apps.nbu.paisa.user',
+    'com.google.android.apps.nbu.paisa.merchant',
+  ],
+  'google pay for business': [
+    'com.google.android.apps.nbu.paisa.merchant',
+    'com.google.android.apps.nbu.paisa.user',
+  ],
+  paytm: ['com.paytm.business', 'net.one97.paytm'],
+  'paytm for business': ['com.paytm.business', 'net.one97.paytm'],
+  bhim: ['in.org.npci.upiapp'],
+  'bhim upi': ['in.org.npci.upiapp'],
+  bharatpe: ['com.bharatpe.merchant', 'com.bharatpe.app', 'com.postpe.app'],
+  'bharatpe merchant': ['com.bharatpe.merchant', 'com.bharatpe.app'],
+  'amazon pay': [
+    'in.amazon.mShop.android.shopping',
+    'com.amazon.mShop.android.shopping',
+  ],
+  cred: ['com.dreamplug.androidapp'],
+  'cred upi': ['com.dreamplug.androidapp'],
+  'whatsapp pay': ['com.whatsapp'],
+  navi: ['com.naviapp'],
+  'navi upi': ['com.naviapp'],
+  'super.money': ['money.super.payments'],
+  'flipkart upi': ['com.flipkart.android'],
+  moneyview: ['com.whizdm.moneyview.loans'],
+  fampay: ['com.fampay.in'],
+  mobikwik: ['com.mobikwik_new'],
+  'airtel pay': ['com.myairtelapp'],
+  'airtel thanks': ['com.myairtelapp'],
+  jiopay: ['com.jio.myjio'],
+  freecharge: ['com.freecharge.android'],
+  'icici upi': ['com.csam.icici.bank.imobile'],
+  'icici bank': ['com.csam.icici.bank.imobile'],
+  'hdfc upi': ['com.snapwork.hdfc', 'com.hdfcbank.payzapp'],
+  'hdfc bank': ['com.snapwork.hdfc', 'com.hdfcbank.payzapp'],
+  'sbi upi': ['com.sbi.lotusintouch', 'com.sbi.upi'],
+  sbi: ['com.sbi.lotusintouch', 'com.sbi.upi'],
+  'axis upi': ['com.axis.mobile'],
+  'axis bank': ['com.axis.mobile'],
+  'kotak upi': [
+    'com.kotak.bank.mobile',
+    'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
+    'com.msf.kbank.mobile',
+  ],
+  'kotak bank': [
+    'com.kotak.bank.mobile',
+    'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
+    'com.msf.kbank.mobile',
+  ],
+  kotak811: [
+    'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
+    'com.kotak.bank.mobile',
+  ],
+  'bank sms': [
+    'com.google.android.apps.messaging',
+    'com.samsung.android.messaging',
+    'com.android.mms',
+    'com.android.messaging',
+    'com.oplus.mms',
+    'com.coloros.mms',
+    'com.oneplus.mms',
+    'com.miui.mms',
+    'com.vivo.mms',
+  ],
+};
+
+const ALL_PROBE_PACKAGES = Array.from(
+  new Set([
+    ...Object.values(UPI_APP_PACKAGES),
+    ...Object.values(TRANSACTION_APP_PACKAGE_CANDIDATES).flat(),
+  ])
+);
+
 let cachedSystemAppIcons: Record<string, string> | null = null;
+let cachedSystemAppLabels: Record<string, string> = {};
 let pendingSystemAppIconsPromise: Promise<Record<string, string>> | null = null;
+
+async function fetchInstalledIcons(): Promise<Record<string, string>> {
+  if (Platform.OS !== 'android') {
+    cachedSystemAppIcons = {};
+    return {};
+  }
+
+  const byPackage: Record<string, string> = {};
+  const byLabel: Record<string, string> = {};
+
+  // 1. Use getInstalledPaymentApps first (present in both EAS prebuild plugin & local native module)
+  try {
+    const installed = await getInstalledPaymentApps();
+    for (const app of installed) {
+      if (app.packageName && app.iconDataUri) {
+        byPackage[app.packageName] = app.iconDataUri;
+      }
+      if (app.label && app.iconDataUri) {
+        const labelKey = app.label.trim().toLowerCase();
+        if (labelKey && !byLabel[labelKey]) {
+          byLabel[labelKey] = app.iconDataUri;
+        }
+      }
+    }
+  } catch {
+    // Continue to package probe fallback
+  }
+
+  // 2. Probe any remaining bank/payment packages not already fetched
+  const missingPackages = ALL_PROBE_PACKAGES.filter((pkg) => !byPackage[pkg]);
+  const mod = NativeModules.UpiNotificationModule;
+  if (missingPackages.length > 0 && mod?.getInstalledAppIcons) {
+    try {
+      const extraIcons = await mod.getInstalledAppIcons(missingPackages);
+      if (extraIcons && typeof extraIcons === 'object') {
+        for (const [pkg, uri] of Object.entries(extraIcons)) {
+          if (typeof uri === 'string' && uri.length > 0) {
+            byPackage[pkg] = uri;
+          }
+        }
+      }
+    } catch {
+      // Ignore native probe errors; SVG/badge fallback handles remaining apps
+    }
+  }
+
+  cachedSystemAppLabels = byLabel;
+  if (Object.keys(byPackage).length > 0 || Object.keys(byLabel).length > 0) {
+    cachedSystemAppIcons = byPackage;
+  } else {
+    pendingSystemAppIconsPromise = null;
+  }
+  return byPackage;
+}
 
 function loadInstalledAppIconsOnce(): Promise<Record<string, string>> {
   if (cachedSystemAppIcons) {
@@ -19,22 +166,7 @@ function loadInstalledAppIconsOnce(): Promise<Record<string, string>> {
   if (pendingSystemAppIconsPromise) {
     return pendingSystemAppIconsPromise;
   }
-  if (Platform.OS !== 'android') {
-    cachedSystemAppIcons = {};
-    return Promise.resolve({});
-  }
-  const mod = NativeModules.UpiNotificationModule;
-  if (!mod?.getInstalledAppIcons) {
-    return Promise.resolve({});
-  }
-  const promise: Promise<Record<string, string>> = mod
-    .getInstalledAppIcons(Object.values(UPI_APP_PACKAGES))
-    .then((icons: Record<string, string>) => {
-      const normalized = icons && typeof icons === 'object' ? icons : {};
-      cachedSystemAppIcons = normalized;
-      return normalized;
-    })
-    .catch(() => ({}));
+  const promise = fetchInstalledIcons();
   pendingSystemAppIconsPromise = promise;
   return promise;
 }
@@ -66,6 +198,63 @@ export function useInstalledUpiAppIcons(): Record<string, string> {
 
 export function getUpiAppPackage(id: string): string | undefined {
   return UPI_APP_PACKAGES[id];
+}
+
+/** Resolve an installed Android app icon URI for AutoPay selector tiles (personal or business variant). */
+export function resolveInstalledAutoPayIconUri(
+  systemAppIcons: Record<string, string>,
+  id: string
+): string | undefined {
+  const candidates = AUTOPAY_PACKAGE_CANDIDATES[id];
+  if (candidates) {
+    for (const pkg of candidates) {
+      if (systemAppIcons[pkg]) return systemAppIcons[pkg];
+    }
+  }
+  const directPkg = UPI_APP_PACKAGES[id];
+  return directPkg ? systemAppIcons[directPkg] : undefined;
+}
+
+/** Resolve an installed Android app icon URI for a transaction's payment app name. */
+export function resolveTransactionAppIconUri(
+  systemAppIcons: Record<string, string>,
+  appName: string
+): string | undefined {
+  const key = (appName || '').trim().toLowerCase();
+  if (!key) return undefined;
+
+  const candidates = TRANSACTION_APP_PACKAGE_CANDIDATES[key];
+  if (candidates) {
+    for (const pkg of candidates) {
+      if (systemAppIcons[pkg]) return systemAppIcons[pkg];
+    }
+  }
+
+  if (cachedSystemAppLabels[key]) {
+    return cachedSystemAppLabels[key];
+  }
+
+  if (key.length >= 4) {
+    for (const [label, uri] of Object.entries(cachedSystemAppLabels)) {
+      if (label.includes(key) || key.includes(label)) {
+        return uri;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/** Map a transaction app display name to a UpiAppIcon id, or null for bank/generic fallback badges. */
+export function resolvePaymentAppIconId(appName: string): string | null {
+  const normalized = (appName || '').trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized.includes('phonepe')) return 'phonepe';
+  if (normalized.includes('google pay') || normalized === 'gpay') return 'gpay';
+  if (normalized.includes('paytm')) return 'paytm';
+  if (normalized.includes('bhim')) return 'bhim';
+  if (normalized === 'upi') return 'upi';
+  return null;
 }
 
 export const UpiAppIcon: React.FC<{

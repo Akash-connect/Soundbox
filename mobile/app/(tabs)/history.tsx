@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
   Modal,
   Platform,
   Pressable,
@@ -23,10 +22,17 @@ import {
   FontFamily,
   cardShadowStyle,
   formatINR,
+  getAppBrand,
   tabularNumsStyle,
 } from '@/src/constants/theme';
 import { TransactionRow } from '@/src/components/TransactionRow';
 import { ReceiptModal } from '@/src/components/ReceiptModal';
+import {
+  UpiAppIcon,
+  resolvePaymentAppIconId,
+  resolveTransactionAppIconUri,
+  useInstalledUpiAppIcons,
+} from '@/src/components/UpiAppIcon';
 import { PaymentTransaction } from '@/src/types/soundbox';
 import { resolveSenderDisplayName } from '@/src/utils/upiParser';
 
@@ -39,11 +45,24 @@ const DEFAULT_APP_FILTERS = [
   'UPI',
 ];
 
-type DatePreset = 'TODAY' | 'YESTERDAY' | '7D' | 'MONTH' | 'ALL';
+const WEEKDAY_HEADERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+type DatePreset = 'ALL' | 'TODAY' | 'YESTERDAY' | '7D' | 'MONTH' | 'CUSTOM';
 
 interface MonthSelection {
   year: number;
   month: number;
+}
+
+interface LocalDateValue {
+  year: number;
+  month: number;
+  day: number;
+}
+
+interface CustomDateRange {
+  start: LocalDateValue;
+  end: LocalDateValue;
 }
 
 interface MonthOption extends MonthSelection {
@@ -56,13 +75,133 @@ interface MonthOption extends MonthSelection {
   total: number;
 }
 
+const PERIOD_PRESET_OPTIONS: Array<{
+  key: Exclude<DatePreset, 'MONTH'>;
+  label: string;
+  subtitle: string;
+  icon: keyof typeof MaterialCommunityIcons.glyphMap;
+}> = [
+  {
+    key: 'ALL',
+    label: 'All Time',
+    subtitle: 'Show complete payment history',
+    icon: 'history',
+  },
+  {
+    key: 'TODAY',
+    label: 'Today',
+    subtitle: 'Collections received today',
+    icon: 'calendar-today',
+  },
+  {
+    key: 'YESTERDAY',
+    label: 'Yesterday',
+    subtitle: 'Previous day collections',
+    icon: 'calendar-arrow-left',
+  },
+  {
+    key: '7D',
+    label: 'Last 7 Days',
+    subtitle: 'Rolling 7-day window',
+    icon: 'calendar-week',
+  },
+  {
+    key: 'CUSTOM',
+    label: 'Custom Date',
+    subtitle: 'Pick exact start & end dates',
+    icon: 'calendar-range',
+  },
+];
+
 function makeMonthKey(year: number, month: number): string {
   return `${year}-${String(month + 1).padStart(2, '0')}`;
 }
 
+function makeCustomRangeKey(range: CustomDateRange): string {
+  return `${range.start.year}-${range.start.month}-${range.start.day}_${range.end.year}-${range.end.month}-${range.end.day}`;
+}
+
+function toLocalDateValue(date: Date): LocalDateValue {
+  return {
+    year: date.getFullYear(),
+    month: date.getMonth(),
+    day: date.getDate(),
+  };
+}
+
+function toDateNumber(d: LocalDateValue): number {
+  return d.year * 10000 + (d.month + 1) * 100 + d.day;
+}
+
+function isSameLocalDate(a: LocalDateValue, b: LocalDateValue): boolean {
+  return a.year === b.year && a.month === b.month && a.day === b.day;
+}
+
+function formatShortLocalDate(d: LocalDateValue, includeYear = false): string {
+  return new Date(d.year, d.month, d.day).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    ...(includeYear ? { year: 'numeric' } : {}),
+  });
+}
+
+function formatCompactCustomRange(range: CustomDateRange): string {
+  if (isSameLocalDate(range.start, range.end)) {
+    return formatShortLocalDate(range.start);
+  }
+  if (
+    range.start.year === range.end.year &&
+    range.start.month === range.end.month
+  ) {
+    const mon = new Date(
+      range.start.year,
+      range.start.month,
+      1
+    ).toLocaleDateString('en-IN', { month: 'short' });
+    return `${range.start.day}–${range.end.day} ${mon}`;
+  }
+  return `${formatShortLocalDate(range.start)}–${formatShortLocalDate(range.end)}`;
+}
+
+function formatFullCustomRange(range: CustomDateRange): string {
+  if (isSameLocalDate(range.start, range.end)) {
+    return formatShortLocalDate(range.start, true);
+  }
+  if (range.start.year === range.end.year) {
+    return `${formatShortLocalDate(range.start)} – ${formatShortLocalDate(range.end, true)}`;
+  }
+  return `${formatShortLocalDate(range.start, true)} – ${formatShortLocalDate(range.end, true)}`;
+}
+
+function buildCalendarWeeks(
+  year: number,
+  month: number
+): Array<Array<LocalDateValue | null>> {
+  const firstWeekday = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const cells: Array<LocalDateValue | null> = [];
+
+  for (let i = 0; i < firstWeekday; i += 1) {
+    cells.push(null);
+  }
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    cells.push({ year, month, day });
+  }
+  while (cells.length % 7 !== 0) {
+    cells.push(null);
+  }
+
+  const weeks: Array<Array<LocalDateValue | null>> = [];
+  for (let i = 0; i < cells.length; i += 7) {
+    weeks.push(cells.slice(i, i + 7));
+  }
+  return weeks;
+}
+
 function getDateRange(
   preset: DatePreset,
-  selectedMonth: MonthSelection
+  selectedMonth: MonthSelection,
+  customRange: CustomDateRange
 ): { from?: string; to?: string; backendTo?: string } {
   const now = new Date();
   if (preset === 'TODAY') {
@@ -110,6 +249,40 @@ function getDateRange(
       backendTo: monthEndInclusive.toISOString(),
     };
   }
+  if (preset === 'CUSTOM') {
+    const start = new Date(
+      customRange.start.year,
+      customRange.start.month,
+      customRange.start.day,
+      0,
+      0,
+      0,
+      0
+    );
+    const nextDayStart = new Date(
+      customRange.end.year,
+      customRange.end.month,
+      customRange.end.day + 1,
+      0,
+      0,
+      0,
+      0
+    );
+    const endInclusive = new Date(
+      customRange.end.year,
+      customRange.end.month,
+      customRange.end.day,
+      23,
+      59,
+      59,
+      999
+    );
+    return {
+      from: start.toISOString(),
+      to: nextDayStart.toISOString(),
+      backendTo: endInclusive.toISOString(),
+    };
+  }
   return {};
 }
 
@@ -137,6 +310,7 @@ function getDayBucketLabel(iso: string): string {
 
 export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
+  const systemAppIcons = useInstalledUpiAppIcons();
   const {
     theme,
     merchant,
@@ -157,12 +331,34 @@ export default function HistoryScreen() {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
   });
+  const [customRange, setCustomRange] = useState<CustomDateRange>(() => {
+    const end = new Date();
+    const start = new Date();
+    start.setDate(start.getDate() - 6);
+    return { start: toLocalDateValue(start), end: toLocalDateValue(end) };
+  });
+
+  // 3 section dropdown sheets
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [showCustomCalendar, setShowCustomCalendar] = useState(false);
+  const [calendarCursor, setCalendarCursor] = useState<MonthSelection>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+  const [draftStart, setDraftStart] = useState<LocalDateValue | null>(null);
+  const [draftEnd, setDraftEnd] = useState<LocalDateValue | null>(null);
+
   const [monthPickerOpen, setMonthPickerOpen] = useState(false);
-  const [loadingMonth, setLoadingMonth] = useState(false);
-  const fetchedMonthsRef = useRef<Set<string>>(new Set());
+  const [appPickerOpen, setAppPickerOpen] = useState(false);
+
+  const [loadingRange, setLoadingRange] = useState(false);
+  const fetchedRangesRef = useRef<Set<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
+
+  const todayLocal = useMemo(() => toLocalDateValue(new Date()), []);
+  const todayNum = toDateNumber(todayLocal);
 
   const handleLoadMore = async () => {
     if (loadingMore || !nextCursor) return;
@@ -249,18 +445,21 @@ export default function HistoryScreen() {
         key: selectedMonthKey,
         year: selectedMonth.year,
         month: selectedMonth.month,
-        monthName: new Date(selectedMonth.year, selectedMonth.month, 1).toLocaleDateString(
-          'en-IN',
-          { month: 'long' }
-        ),
-        shortLabel: new Date(selectedMonth.year, selectedMonth.month, 1).toLocaleDateString(
-          'en-IN',
-          { month: 'short', year: 'numeric' }
-        ),
-        fullLabel: new Date(selectedMonth.year, selectedMonth.month, 1).toLocaleDateString(
-          'en-IN',
-          { month: 'long', year: 'numeric' }
-        ),
+        monthName: new Date(
+          selectedMonth.year,
+          selectedMonth.month,
+          1
+        ).toLocaleDateString('en-IN', { month: 'long' }),
+        shortLabel: new Date(
+          selectedMonth.year,
+          selectedMonth.month,
+          1
+        ).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }),
+        fullLabel: new Date(
+          selectedMonth.year,
+          selectedMonth.month,
+          1
+        ).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }),
         isCurrent: false,
         count: 0,
         total: 0,
@@ -268,30 +467,125 @@ export default function HistoryScreen() {
     [monthOptions, selectedMonthKey, selectedMonth.year, selectedMonth.month]
   );
 
-  const loadSelectedMonthFromServer = useCallback(
-    async (ym: MonthSelection, force = false) => {
-      const cacheKey = `${merchant.merchantId}:${makeMonthKey(ym.year, ym.month)}`;
-      if (!force && fetchedMonthsRef.current.has(cacheKey)) return;
+  const fetchRangeWithCache = useCallback(
+    async (
+      cacheId: string,
+      fromIso?: string,
+      toIso?: string,
+      force = false
+    ) => {
+      if (!fromIso) return;
+      const cacheKey = `${merchant.merchantId}:${cacheId}`;
+      if (!force && fetchedRangesRef.current.has(cacheKey)) return;
 
-      const range = getDateRange('MONTH', ym);
-      if (!range.from) return;
-
-      setLoadingMonth(true);
+      setLoadingRange(true);
       try {
-        await fetchTransactionsForRange(range.from, range.backendTo || range.to);
-        fetchedMonthsRef.current.add(cacheKey);
+        await fetchTransactionsForRange(fromIso, toIso);
+        fetchedRangesRef.current.add(cacheKey);
       } catch {
         // Offline or network error: keep showing cached local transactions cleanly
       } finally {
-        setLoadingMonth(false);
+        setLoadingRange(false);
       }
     },
     [merchant.merchantId, fetchTransactionsForRange]
   );
 
+  const loadSelectedMonthFromServer = useCallback(
+    async (ym: MonthSelection, force = false) => {
+      const range = getDateRange('MONTH', ym, customRange);
+      await fetchRangeWithCache(
+        `month:${makeMonthKey(ym.year, ym.month)}`,
+        range.from,
+        range.backendTo || range.to,
+        force
+      );
+    },
+    [customRange, fetchRangeWithCache]
+  );
+
+  const loadCustomRangeFromServer = useCallback(
+    async (rangeVal: CustomDateRange, force = false) => {
+      const range = getDateRange('CUSTOM', selectedMonth, rangeVal);
+      await fetchRangeWithCache(
+        `custom:${makeCustomRangeKey(rangeVal)}`,
+        range.from,
+        range.backendTo || range.to,
+        force
+      );
+    },
+    [selectedMonth, fetchRangeWithCache]
+  );
+
+  const openDatePickerModal = useCallback(() => {
+    void Haptics.selectionAsync().catch(() => {});
+    if (datePreset === 'CUSTOM') {
+      setShowCustomCalendar(true);
+      setDraftStart(customRange.start);
+      setDraftEnd(customRange.end);
+      setCalendarCursor({
+        year: customRange.end.year,
+        month: customRange.end.month,
+      });
+    } else {
+      setShowCustomCalendar(false);
+      setDraftStart(customRange.start);
+      setDraftEnd(customRange.end);
+      const now = new Date();
+      setCalendarCursor({ year: now.getFullYear(), month: now.getMonth() });
+    }
+    setDatePickerOpen(true);
+  }, [datePreset, customRange]);
+
+  const handleSelectDatePreset = useCallback(
+    (preset: Exclude<DatePreset, 'MONTH'>) => {
+      void Haptics.selectionAsync().catch(() => {});
+      if (preset === 'CUSTOM') {
+        setShowCustomCalendar(true);
+        if (!draftStart) {
+          setDraftStart(customRange.start);
+          setDraftEnd(customRange.end);
+        }
+        return;
+      }
+      setDatePreset(preset);
+      setDatePickerOpen(false);
+    },
+    [customRange, draftStart]
+  );
+
+  const handleTapCalendarDay = useCallback((dayVal: LocalDateValue) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setDraftStart((prevStart) => {
+      if (!prevStart || draftEnd !== null) {
+        setDraftEnd(null);
+        return dayVal;
+      }
+      if (toDateNumber(dayVal) < toDateNumber(prevStart)) {
+        setDraftEnd(prevStart);
+        return dayVal;
+      }
+      setDraftEnd(dayVal);
+      return prevStart;
+    });
+  }, [draftEnd]);
+
+  const handleApplyCustomRange = useCallback(() => {
+    if (!draftStart) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const resolvedRange: CustomDateRange = {
+      start: draftStart,
+      end: draftEnd || draftStart,
+    };
+    setCustomRange(resolvedRange);
+    setDatePreset('CUSTOM');
+    setDatePickerOpen(false);
+    void loadCustomRangeFromServer(resolvedRange);
+  }, [draftStart, draftEnd, loadCustomRangeFromServer]);
+
   const handleSelectMonth = useCallback(
     (option: MonthOption) => {
-      void Haptics.selectionAsync().catch(() => { });
+      void Haptics.selectionAsync().catch(() => {});
       const nextYm = { year: option.year, month: option.month };
       setSelectedMonth(nextYm);
       setDatePreset('MONTH');
@@ -302,19 +596,36 @@ export default function HistoryScreen() {
   );
 
   const dateRange = useMemo(
-    () => getDateRange(datePreset, selectedMonth),
-    [datePreset, selectedMonth]
+    () => getDateRange(datePreset, selectedMonth, customRange),
+    [datePreset, selectedMonth, customRange]
   );
 
-  const dynamicAppFilters = useMemo(() => {
-    const apps = new Set<string>(DEFAULT_APP_FILTERS);
-    for (const tx of transactions) {
-      if (tx.appName?.trim()) apps.add(tx.appName.trim());
+  const appFilterStats = useMemo(() => {
+    const counts = new Map<string, { count: number; total: number }>();
+    for (const name of DEFAULT_APP_FILTERS) {
+      counts.set(name, { count: 0, total: 0 });
     }
-    return Array.from(apps);
+    for (const tx of transactions) {
+      const name = tx.appName?.trim();
+      if (!name) continue;
+      const prev = counts.get(name) || { count: 0, total: 0 };
+      prev.count += 1;
+      prev.total += tx.amount;
+      counts.set(name, prev);
+    }
+    return Array.from(counts.entries())
+      .map(([name, stat]) => ({
+        name,
+        count: stat.count,
+        total: Math.round(stat.total * 100) / 100,
+      }))
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return a.name.localeCompare(b.name);
+      });
   }, [transactions]);
 
-  // Build 7-day trend chart & Today vs Yesterday delta
+  // 7-day trend chart & Today vs Yesterday delta
   const sevenDayStats = useMemo(() => {
     const days: { key: string; label: string; total: number }[] = [];
     const now = new Date();
@@ -322,14 +633,17 @@ export default function HistoryScreen() {
       const d = new Date(now);
       d.setDate(d.getDate() - offset);
       d.setHours(0, 0, 0, 0);
-      const key = d.toISOString().slice(0, 10);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const label = d.toLocaleDateString('en-IN', { weekday: 'narrow' });
       days.push({ key, label, total: 0 });
     }
 
     const byKey = new Map(days.map((d) => [d.key, d]));
     for (const tx of transactions) {
-      const key = tx.createdAt.slice(0, 10);
+      if (selectedApp !== 'ALL' && tx.appName !== selectedApp) continue;
+      const d = new Date(tx.createdAt);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const bucket = byKey.get(key);
       if (bucket) bucket.total += tx.amount;
     }
@@ -345,9 +659,9 @@ export default function HistoryScreen() {
           : 0;
 
     return { days, maxVal, todayVal, yesterdayVal, deltaPct };
-  }, [transactions]);
+  }, [transactions, selectedApp]);
 
-  // Build week-by-week summary & month-over-month delta for Month tab
+  // Week-by-week summary & month-over-month delta for Month tab
   const selectedMonthStats = useMemo(() => {
     const daysInMonth = new Date(
       selectedMonth.year,
@@ -474,11 +788,48 @@ export default function HistoryScreen() {
     [filtered]
   );
 
+  const calendarWeeks = useMemo(
+    () => buildCalendarWeeks(calendarCursor.year, calendarCursor.month),
+    [calendarCursor.year, calendarCursor.month]
+  );
+
+  const calendarMonthLabel = useMemo(
+    () =>
+      new Date(calendarCursor.year, calendarCursor.month, 1).toLocaleDateString(
+        'en-IN',
+        { month: 'long', year: 'numeric' }
+      ),
+    [calendarCursor.year, calendarCursor.month]
+  );
+
+  const canGoNextCalendarMonth =
+    calendarCursor.year < todayLocal.year ||
+    (calendarCursor.year === todayLocal.year &&
+      calendarCursor.month < todayLocal.month);
+
+  const stepCalendarMonth = useCallback((delta: number) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setCalendarCursor((prev) => {
+      const d = new Date(prev.year, prev.month + delta, 1);
+      return { year: d.getFullYear(), month: d.getMonth() };
+    });
+  }, []);
+
+  const hasActiveFilter = datePreset !== 'ALL' || selectedApp !== 'ALL';
+
+  const handleResetFilters = useCallback(() => {
+    void Haptics.selectionAsync().catch(() => {});
+    setDatePreset('ALL');
+    setSelectedApp('ALL');
+  }, []);
+
   const onRefresh = async () => {
     setRefreshing(true);
     await refreshFromServer();
     if (datePreset === 'MONTH') {
       await loadSelectedMonthFromServer(selectedMonth, true);
+    } else if (datePreset === 'CUSTOM') {
+      await loadCustomRangeFromServer(customRange, true);
     }
     setRefreshing(false);
   };
@@ -515,6 +866,52 @@ export default function HistoryScreen() {
     }
   };
 
+  // Labels & active states for the 3 clean filter sections
+  const periodPillLabel =
+    datePreset === 'TODAY'
+      ? 'Today'
+      : datePreset === 'YESTERDAY'
+        ? 'Yesterday'
+        : datePreset === '7D'
+          ? '7 Days'
+          : datePreset === 'CUSTOM'
+            ? formatCompactCustomRange(customRange)
+            : datePreset === 'MONTH'
+              ? 'Date'
+              : 'All Time';
+
+  const isPeriodHighlighted =
+    datePreset === 'TODAY' ||
+    datePreset === 'YESTERDAY' ||
+    datePreset === '7D' ||
+    datePreset === 'CUSTOM';
+
+  const isMonthActive = datePreset === 'MONTH';
+  const monthPillLabel = isMonthActive ? activeMonthOption.shortLabel : 'Month';
+
+  const isAppActive = selectedApp !== 'ALL';
+  const appPillLabel = isAppActive ? selectedApp : 'All Apps';
+  const selectedAppIconUri = isAppActive
+    ? resolveTransactionAppIconUri(systemAppIcons, selectedApp)
+    : undefined;
+  const selectedAppIconId = isAppActive
+    ? resolvePaymentAppIconId(selectedApp)
+    : null;
+
+  const customDaySpan = useMemo(() => {
+    const startMs = new Date(
+      customRange.start.year,
+      customRange.start.month,
+      customRange.start.day
+    ).getTime();
+    const endMs = new Date(
+      customRange.end.year,
+      customRange.end.month,
+      customRange.end.day
+    ).getTime();
+    return Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1);
+  }, [customRange]);
+
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       <View
@@ -526,9 +923,16 @@ export default function HistoryScreen() {
           },
         ]}
       >
+        {/* Search + Export */}
         <View style={styles.searchRow}>
           <View
-            style={[styles.searchBox, { backgroundColor: theme.background }]}
+            style={[
+              styles.searchBox,
+              {
+                backgroundColor: theme.background,
+                borderColor: theme.hairline,
+              },
+            ]}
           >
             <MaterialCommunityIcons
               name="magnify"
@@ -571,139 +975,182 @@ export default function HistoryScreen() {
           </Pressable>
         </View>
 
-        <FlatList
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          data={[
-            ...(['TODAY', 'YESTERDAY', '7D', 'MONTH', 'ALL'] as DatePreset[]).map((k) => ({
-              kind: 'date' as const,
-              key: k,
-              label:
-                k === 'TODAY'
-                  ? 'Today'
-                  : k === 'YESTERDAY'
-                    ? 'Yesterday'
-                    : k === '7D'
-                      ? '7 Days'
-                      : k === 'MONTH'
-                        ? datePreset === 'MONTH'
-                          ? activeMonthOption.shortLabel
-                          : 'Month'
-                        : 'All Time',
-            })),
-            ...dynamicAppFilters.map((a) => ({
-              kind: 'app' as const,
-              key: a,
-              label: a,
-            })),
-          ]}
-          keyExtractor={(item) => `${item.kind}:${item.key}`}
-          contentContainerStyle={styles.filterList}
-          renderItem={({ item }) => {
-            const active =
-              item.kind === 'date'
-                ? datePreset === item.key
-                : selectedApp === item.key;
-            const isMonthChip = item.kind === 'date' && item.key === 'MONTH';
-            return (
+        {/* 3 Filter Sections: Date (with Custom Date) · Month · App */}
+        <View style={styles.filterSectionsRow}>
+          {/* Section 1: Date / Custom Date */}
+          <Pressable
+            onPress={openDatePickerModal}
+            accessibilityRole="button"
+            accessibilityLabel="Filter by date range or custom date"
+            style={({ pressed }) => [
+              styles.sectionFilterBtn,
+              {
+                backgroundColor: isPeriodHighlighted
+                  ? theme.primaryLight
+                  : theme.surfaceAlt,
+                borderColor: isPeriodHighlighted
+                  ? theme.primaryAccent
+                  : theme.hairline,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name={
+                datePreset === 'CUSTOM'
+                  ? 'calendar-range'
+                  : 'calendar-clock-outline'
+              }
+              size={14}
+              color={
+                isPeriodHighlighted ? theme.primaryAccent : theme.textSecondary
+              }
+            />
+            <Text
+              style={[
+                styles.sectionFilterText,
+                {
+                  color: isPeriodHighlighted ? theme.primaryAccent : theme.text,
+                },
+              ]}
+              numberOfLines={1}
+            >
+              {periodPillLabel}
+            </Text>
+            <MaterialCommunityIcons
+              name={datePickerOpen ? 'chevron-up' : 'chevron-down'}
+              size={14}
+              color={
+                isPeriodHighlighted ? theme.primaryAccent : theme.textMuted
+              }
+            />
+          </Pressable>
+
+          {/* Section 2: Month */}
+          <Pressable
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              setMonthPickerOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Filter by month"
+            style={({ pressed }) => [
+              styles.sectionFilterBtn,
+              {
+                backgroundColor: isMonthActive
+                  ? theme.primaryLight
+                  : theme.surfaceAlt,
+                borderColor: isMonthActive
+                  ? theme.primaryAccent
+                  : theme.hairline,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="calendar-month-outline"
+              size={14}
+              color={isMonthActive ? theme.primaryAccent : theme.textSecondary}
+            />
+            <Text
+              style={[
+                styles.sectionFilterText,
+                { color: isMonthActive ? theme.primaryAccent : theme.text },
+              ]}
+              numberOfLines={1}
+            >
+              {monthPillLabel}
+            </Text>
+            <MaterialCommunityIcons
+              name={monthPickerOpen ? 'chevron-up' : 'chevron-down'}
+              size={14}
+              color={isMonthActive ? theme.primaryAccent : theme.textMuted}
+            />
+          </Pressable>
+
+          {/* Section 3: App */}
+          <Pressable
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              setAppPickerOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Filter by UPI payment app"
+            style={({ pressed }) => [
+              styles.sectionFilterBtn,
+              {
+                backgroundColor: isAppActive
+                  ? theme.primaryLight
+                  : theme.surfaceAlt,
+                borderColor: isAppActive ? theme.primaryAccent : theme.hairline,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            {isAppActive && (selectedAppIconUri || selectedAppIconId) ? (
+              <UpiAppIcon
+                id={selectedAppIconId || 'upi'}
+                size={15}
+                systemIconUri={selectedAppIconUri}
+              />
+            ) : (
+              <MaterialCommunityIcons
+                name="apps"
+                size={14}
+                color={isAppActive ? theme.primaryAccent : theme.textSecondary}
+              />
+            )}
+            <Text
+              style={[
+                styles.sectionFilterText,
+                { color: isAppActive ? theme.primaryAccent : theme.text },
+              ]}
+              numberOfLines={1}
+            >
+              {appPillLabel}
+            </Text>
+            <MaterialCommunityIcons
+              name={appPickerOpen ? 'chevron-up' : 'chevron-down'}
+              size={14}
+              color={isAppActive ? theme.primaryAccent : theme.textMuted}
+            />
+          </Pressable>
+        </View>
+
+        {/* Quiet Summary Strip */}
+        <View style={styles.summaryStrip}>
+          <View style={styles.summaryLeft}>
+            <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
+              {filtered.length} payment{filtered.length === 1 ? '' : 's'}
+              {isAppActive ? ` · ${selectedApp}` : ''}
+            </Text>
+            {hasActiveFilter ? (
               <Pressable
-                onPress={() => {
-                  if (item.kind === 'date') {
-                    if (item.key === 'MONTH') {
-                      void Haptics.selectionAsync().catch(() => { });
-                      if (datePreset !== 'MONTH') {
-                        setDatePreset('MONTH');
-                        void loadSelectedMonthFromServer(selectedMonth);
-                      }
-                      setMonthPickerOpen(true);
-                    } else {
-                      setDatePreset(item.key as DatePreset);
-                    }
-                  } else {
-                    setSelectedApp((prev) =>
-                      prev === item.key ? 'ALL' : item.key
-                    );
-                  }
-                }}
+                onPress={handleResetFilters}
+                hitSlop={6}
                 style={[
-                  styles.filterChip,
-                  isMonthChip && styles.filterChipWithIcon,
+                  styles.resetChip,
                   { backgroundColor: theme.surfaceAlt },
-                  active && { backgroundColor: theme.primary },
                 ]}
               >
                 <Text
                   style={[
-                    styles.filterChipText,
-                    { color: theme.textSecondary },
-                    active && { color: '#FFFFFF' },
+                    styles.resetChipText,
+                    { color: theme.primaryAccent },
                   ]}
                 >
-                  {item.label}
+                  Reset
                 </Text>
-                {isMonthChip ? (
-                  <MaterialCommunityIcons
-                    name={active && monthPickerOpen ? 'chevron-up' : 'chevron-down'}
-                    size={15}
-                    color={active ? '#FFFFFF' : theme.textSecondary}
-                  />
-                ) : null}
               </Pressable>
-            );
-          }}
-        />
-
-        <View style={styles.summaryStrip}>
-          {datePreset === 'MONTH' ? (
-            <View style={styles.monthSummaryLeft}>
-              <Pressable
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => { });
-                  setMonthPickerOpen(true);
-                }}
-                style={({ pressed }) => [
-                  styles.monthDropdownTriggerChip,
-                  {
-                    backgroundColor: theme.primaryLight,
-                    borderColor: theme.primaryMuted,
-                  },
-                  pressed && { opacity: 0.8 },
-                ]}
-                hitSlop={4}
-              >
-                <MaterialCommunityIcons
-                  name="calendar-month-outline"
-                  size={13}
-                  color={theme.primaryAccent}
-                />
-                <Text style={[styles.monthDropdownTriggerText, { color: theme.primaryAccent }]}>
-                  {activeMonthOption.fullLabel}
-                </Text>
-                <MaterialCommunityIcons
-                  name={monthPickerOpen ? 'chevron-up' : 'chevron-down'}
-                  size={14}
-                  color={theme.primaryAccent}
-                />
-              </Pressable>
-              <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
-                {filtered.length} payment{filtered.length === 1 ? '' : 's'}
-                {selectedApp !== 'ALL' ? ` · ${selectedApp}` : ''}
-              </Text>
-              {loadingMonth ? (
-                <ActivityIndicator
-                  size="small"
-                  color={theme.primaryAccent}
-                  style={{ marginLeft: 2 }}
-                />
-              ) : null}
-            </View>
-          ) : (
-            <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
-              {filtered.length} payment{filtered.length === 1 ? '' : 's'}
-              {selectedApp !== 'ALL' ? ` • ${selectedApp}` : ''}
-            </Text>
-          )}
+            ) : null}
+            {loadingRange ? (
+              <ActivityIndicator
+                size="small"
+                color={theme.primaryAccent}
+                style={{ marginLeft: 4 }}
+              />
+            ) : null}
+          </View>
           <Text
             style={[
               styles.summaryStripTotal,
@@ -726,12 +1173,52 @@ export default function HistoryScreen() {
         onRefresh={onRefresh}
         stickySectionHeadersEnabled={false}
         ListHeaderComponent={
-          datePreset === 'MONTH' ? (
+          datePreset === 'CUSTOM' ? (
             <View
               style={[
                 styles.trendCard,
-                cardShadowStyle,
-                { backgroundColor: theme.surface },
+                !theme.isDark && cardShadowStyle,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.hairline,
+                },
+              ]}
+            >
+              <View style={styles.trendTop}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={[styles.trendTitle, { color: theme.text }]}>
+                    {formatFullCustomRange(customRange)}
+                  </Text>
+                  <Text style={[styles.trendSub, { color: theme.textMuted }]}>
+                    {filtered.length} payment{filtered.length === 1 ? '' : 's'} ·{' '}
+                    {customDaySpan} day{customDaySpan === 1 ? '' : 's'} ·{' '}
+                    {formatINR(filteredTotal)}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={openDatePickerModal}
+                  style={[
+                    styles.deltaPill,
+                    { backgroundColor: theme.primaryLight },
+                  ]}
+                >
+                  <Text
+                    style={[styles.deltaText, { color: theme.primaryAccent }]}
+                  >
+                    Change Dates
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : datePreset === 'MONTH' ? (
+            <View
+              style={[
+                styles.trendCard,
+                !theme.isDark && cardShadowStyle,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.hairline,
+                },
               ]}
             >
               <View style={styles.trendTop}>
@@ -741,7 +1228,7 @@ export default function HistoryScreen() {
                   </Text>
                   <Text style={[styles.trendSub, { color: theme.textMuted }]}>
                     {selectedMonthStats.monthCount} payment
-                    {selectedMonthStats.monthCount === 1 ? '' : 's'} •{' '}
+                    {selectedMonthStats.monthCount === 1 ? '' : 's'} ·{' '}
                     {formatINR(selectedMonthStats.monthTotal)}
                   </Text>
                 </View>
@@ -777,7 +1264,7 @@ export default function HistoryScreen() {
                 ) : (
                   <Pressable
                     onPress={() => {
-                      void Haptics.selectionAsync().catch(() => { });
+                      void Haptics.selectionAsync().catch(() => {});
                       setMonthPickerOpen(true);
                     }}
                     style={[
@@ -833,8 +1320,11 @@ export default function HistoryScreen() {
             <View
               style={[
                 styles.trendCard,
-                cardShadowStyle,
-                { backgroundColor: theme.surface },
+                !theme.isDark && cardShadowStyle,
+                {
+                  backgroundColor: theme.surface,
+                  borderColor: theme.hairline,
+                },
               ]}
             >
               <View style={styles.trendTop}>
@@ -880,7 +1370,10 @@ export default function HistoryScreen() {
                   const isToday = idx === sevenDayStats.days.length - 1;
                   const heightPct =
                     d.total > 0
-                      ? Math.max(14, Math.round((d.total / sevenDayStats.maxVal) * 100))
+                      ? Math.max(
+                          14,
+                          Math.round((d.total / sevenDayStats.maxVal) * 100)
+                        )
                       : 8;
                   return (
                     <View key={d.key} style={styles.barCol}>
@@ -903,7 +1396,9 @@ export default function HistoryScreen() {
                         style={[
                           styles.barLabel,
                           {
-                            color: isToday ? theme.primaryAccent : theme.textMuted,
+                            color: isToday
+                              ? theme.primaryAccent
+                              : theme.textMuted,
                           },
                         ]}
                       >
@@ -939,7 +1434,7 @@ export default function HistoryScreen() {
             <View
               style={[
                 styles.rowCardShell,
-                cardShadowStyle,
+                !theme.isDark && cardShadowStyle,
                 { backgroundColor: theme.surface },
                 isFirst && styles.rowCardTop,
                 isLast && styles.rowCardBottom,
@@ -977,7 +1472,9 @@ export default function HistoryScreen() {
               <Text
                 style={[styles.loadMoreText, { color: theme.primaryAccent }]}
               >
-                {loadingMore ? 'Loading older transactions...' : 'Load Older Transactions'}
+                {loadingMore
+                  ? 'Loading older transactions...'
+                  : 'Load Older Transactions'}
               </Text>
             </Pressable>
           ) : undefined
@@ -985,23 +1482,27 @@ export default function HistoryScreen() {
         ListEmptyComponent={
           <View style={styles.emptyBox}>
             <MaterialCommunityIcons
-              name={loadingMonth ? 'cloud-sync-outline' : 'receipt-text-outline'}
+              name={loadingRange ? 'cloud-sync-outline' : 'receipt-text-outline'}
               size={38}
               color={theme.textMuted}
             />
             <Text style={[styles.emptyTitle, { color: theme.text }]}>
-              {loadingMonth
-                ? `Loading ${activeMonthOption.fullLabel}...`
+              {loadingRange
+                ? 'Loading payments...'
                 : datePreset === 'MONTH'
                   ? `No payments in ${activeMonthOption.fullLabel}`
-                  : 'No matching transactions'}
+                  : datePreset === 'CUSTOM'
+                    ? `No payments in ${formatFullCustomRange(customRange)}`
+                    : 'No matching transactions'}
             </Text>
             <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
               {datePreset === 'MONTH'
-                ? 'Choose another month from the dropdown or switch to All Time.'
-                : 'Payments received across any UPI app will appear here grouped by day.'}
+                ? 'Choose another month or switch back to All Time.'
+                : datePreset === 'CUSTOM'
+                  ? 'Try adjusting the selected date range or resetting filters.'
+                  : 'Payments received across any UPI app will appear here grouped by day.'}
             </Text>
-            {datePreset === 'MONTH' && !loadingMonth ? (
+            {datePreset === 'MONTH' && !loadingRange ? (
               <Pressable
                 onPress={() => setMonthPickerOpen(true)}
                 style={[
@@ -1015,12 +1516,480 @@ export default function HistoryScreen() {
                   Choose Another Month
                 </Text>
               </Pressable>
+            ) : datePreset === 'CUSTOM' && !loadingRange ? (
+              <Pressable
+                onPress={openDatePickerModal}
+                style={[
+                  styles.emptyActionBtn,
+                  { backgroundColor: theme.primaryLight },
+                ]}
+              >
+                <Text
+                  style={[styles.emptyActionText, { color: theme.primaryAccent }]}
+                >
+                  Adjust Date Range
+                </Text>
+              </Pressable>
+            ) : hasActiveFilter && !loadingRange ? (
+              <Pressable
+                onPress={handleResetFilters}
+                style={[
+                  styles.emptyActionBtn,
+                  { backgroundColor: theme.primaryLight },
+                ]}
+              >
+                <Text
+                  style={[styles.emptyActionText, { color: theme.primaryAccent }]}
+                >
+                  Reset Filters
+                </Text>
+              </Pressable>
             ) : null}
           </View>
         }
       />
 
-      {/* Clean Minimal Months Picker Dropdown Sheet */}
+      {/* Section 1 Modal: Date Presets + Interactive Custom Date Range Picker */}
+      <Modal
+        visible={datePickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setDatePickerOpen(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setDatePickerOpen(false)}
+        >
+          <Pressable
+            style={[
+              styles.modalSheet,
+              {
+                backgroundColor: theme.surface,
+                paddingBottom: Math.max(insets.bottom + 16, 22),
+              },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View
+              style={[styles.modalHandle, { backgroundColor: theme.border }]}
+            />
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text style={[styles.modalTitle, { color: theme.text }]}>
+                  {showCustomCalendar ? 'Custom Date Range' : 'Filter by Date'}
+                </Text>
+                <Text style={[styles.modalSub, { color: theme.textMuted }]}>
+                  {showCustomCalendar
+                    ? 'Tap start and end dates on the calendar'
+                    : 'Choose a time period or custom range'}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setDatePickerOpen(false)}
+                hitSlop={10}
+                accessibilityLabel="Close Date Picker"
+                style={({ pressed }) => [
+                  styles.modalCloseBtn,
+                  { backgroundColor: theme.background },
+                  pressed && { opacity: 0.75 },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="close"
+                  size={19}
+                  color={theme.textSecondary}
+                />
+              </Pressable>
+            </View>
+
+            {showCustomCalendar ? (
+              <ScrollView
+                style={styles.modalScroll}
+                contentContainerStyle={styles.modalScrollContent}
+                showsVerticalScrollIndicator={false}
+              >
+                {/* Quick Preset Switch Pills */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.quickSwitchRow}
+                >
+                  {PERIOD_PRESET_OPTIONS.map((opt) => {
+                    const isCur = opt.key === 'CUSTOM';
+                    return (
+                      <Pressable
+                        key={opt.key}
+                        onPress={() => handleSelectDatePreset(opt.key)}
+                        style={[
+                          styles.quickSwitchPill,
+                          {
+                            backgroundColor: isCur
+                              ? theme.primaryLight
+                              : theme.surfaceAlt,
+                            borderColor: isCur
+                              ? theme.primaryAccent
+                              : theme.hairline,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.quickSwitchText,
+                            {
+                              color: isCur
+                                ? theme.primaryAccent
+                                : theme.textSecondary,
+                            },
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+
+                {/* Draft From / To Readout */}
+                <View style={styles.customReadoutRow}>
+                  <View
+                    style={[
+                      styles.customDateBox,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor:
+                          draftStart && !draftEnd
+                            ? theme.primaryAccent
+                            : theme.hairline,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.customDateKicker,
+                        { color: theme.textMuted },
+                      ]}
+                    >
+                      FROM
+                    </Text>
+                    <Text
+                      style={[styles.customDateVal, { color: theme.text }]}
+                    >
+                      {draftStart
+                        ? formatShortLocalDate(draftStart, true)
+                        : 'Select date'}
+                    </Text>
+                  </View>
+                  <MaterialCommunityIcons
+                    name="arrow-right"
+                    size={16}
+                    color={theme.textMuted}
+                  />
+                  <View
+                    style={[
+                      styles.customDateBox,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor:
+                          draftStart && draftEnd
+                            ? theme.primaryAccent
+                            : theme.hairline,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.customDateKicker,
+                        { color: theme.textMuted },
+                      ]}
+                    >
+                      TO
+                    </Text>
+                    <Text
+                      style={[styles.customDateVal, { color: theme.text }]}
+                    >
+                      {draftEnd
+                        ? formatShortLocalDate(draftEnd, true)
+                        : draftStart
+                          ? 'Same day (optional end)'
+                          : 'Select date'}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* Interactive Calendar Month Grid */}
+                <View
+                  style={[
+                    styles.calendarCard,
+                    {
+                      backgroundColor: theme.background,
+                      borderColor: theme.hairline,
+                    },
+                  ]}
+                >
+                  <View style={styles.calendarNavRow}>
+                    <Pressable
+                      onPress={() => stepCalendarMonth(-1)}
+                      hitSlop={8}
+                      style={[
+                        styles.calendarNavBtn,
+                        { backgroundColor: theme.surface },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="chevron-left"
+                        size={20}
+                        color={theme.text}
+                      />
+                    </Pressable>
+                    <Text
+                      style={[styles.calendarMonthTitle, { color: theme.text }]}
+                    >
+                      {calendarMonthLabel}
+                    </Text>
+                    <Pressable
+                      onPress={() =>
+                        canGoNextCalendarMonth && stepCalendarMonth(1)
+                      }
+                      disabled={!canGoNextCalendarMonth}
+                      hitSlop={8}
+                      style={[
+                        styles.calendarNavBtn,
+                        {
+                          backgroundColor: theme.surface,
+                          opacity: canGoNextCalendarMonth ? 1 : 0.35,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="chevron-right"
+                        size={20}
+                        color={theme.text}
+                      />
+                    </Pressable>
+                  </View>
+
+                  <View style={styles.calendarWeekRow}>
+                    {WEEKDAY_HEADERS.map((lbl, i) => (
+                      <View key={i} style={styles.calendarWeekdayCell}>
+                        <Text
+                          style={[
+                            styles.calendarWeekdayText,
+                            { color: theme.textMuted },
+                          ]}
+                        >
+                          {lbl}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  {calendarWeeks.map((week, wIdx) => (
+                    <View key={wIdx} style={styles.calendarWeekRow}>
+                      {week.map((cell, cIdx) => {
+                        if (!cell) {
+                          return (
+                            <View key={`empty-${cIdx}`} style={styles.dayCell} />
+                          );
+                        }
+                        const cellNum = toDateNumber(cell);
+                        const isFuture = cellNum > todayNum;
+                        const isTodayCell = cellNum === todayNum;
+                        const startNum = draftStart ? toDateNumber(draftStart) : null;
+                        const endNum = draftEnd
+                          ? toDateNumber(draftEnd)
+                          : startNum;
+                        const isStart = startNum !== null && cellNum === startNum;
+                        const isEnd = endNum !== null && cellNum === endNum;
+                        const isSelectedEdge = isStart || isEnd;
+                        const isInRange =
+                          startNum !== null &&
+                          endNum !== null &&
+                          cellNum > startNum &&
+                          cellNum < endNum;
+
+                        return (
+                          <Pressable
+                            key={`${cell.year}-${cell.month}-${cell.day}`}
+                            disabled={isFuture}
+                            onPress={() => handleTapCalendarDay(cell)}
+                            style={[
+                              styles.dayCell,
+                              isInRange && {
+                                backgroundColor: theme.primaryLight,
+                              },
+                            ]}
+                          >
+                            <View
+                              style={[
+                                styles.dayCircle,
+                                isSelectedEdge && {
+                                  backgroundColor: theme.primary,
+                                },
+                                isTodayCell &&
+                                  !isSelectedEdge && {
+                                    borderWidth: 1,
+                                    borderColor: theme.primaryAccent,
+                                  },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.dayText,
+                                  tabularNumsStyle,
+                                  {
+                                    color: isSelectedEdge
+                                      ? '#FFFFFF'
+                                      : isFuture
+                                        ? theme.textMuted
+                                        : isInRange
+                                          ? theme.primaryAccent
+                                          : theme.text,
+                                    opacity: isFuture ? 0.35 : 1,
+                                    fontFamily: isSelectedEdge
+                                      ? FontFamily.bold
+                                      : FontFamily.medium,
+                                  },
+                                ]}
+                              >
+                                {cell.day}
+                              </Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ))}
+                </View>
+
+                <Pressable
+                  onPress={handleApplyCustomRange}
+                  disabled={!draftStart}
+                  style={({ pressed }) => [
+                    styles.applyBtn,
+                    {
+                      backgroundColor: theme.primary,
+                      opacity: !draftStart ? 0.5 : pressed ? 0.88 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={styles.applyBtnText}>
+                    Apply{' '}
+                    {draftStart
+                      ? `(${formatCompactCustomRange({
+                          start: draftStart,
+                          end: draftEnd || draftStart,
+                        })})`
+                      : 'Custom Range'}
+                  </Text>
+                </Pressable>
+              </ScrollView>
+            ) : (
+              <View
+                style={[
+                  styles.monthGroupCard,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.hairline,
+                  },
+                ]}
+              >
+                {PERIOD_PRESET_OPTIONS.map((opt, idx) => {
+                  const selected = datePreset === opt.key;
+                  const isLast = idx === PERIOD_PRESET_OPTIONS.length - 1;
+                  return (
+                    <View key={opt.key}>
+                      <Pressable
+                        onPress={() => handleSelectDatePreset(opt.key)}
+                        style={({ pressed }) => [
+                          styles.monthOptionRow,
+                          selected && { backgroundColor: theme.primaryLight },
+                          pressed && !selected && { opacity: 0.78 },
+                        ]}
+                      >
+                        <View style={styles.presetRowLeft}>
+                          <View
+                            style={[
+                              styles.presetIconBadge,
+                              {
+                                backgroundColor: selected
+                                  ? theme.primary
+                                  : theme.surface,
+                              },
+                            ]}
+                          >
+                            <MaterialCommunityIcons
+                              name={opt.icon}
+                              size={17}
+                              color={
+                                selected ? '#FFFFFF' : theme.primaryAccent
+                              }
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.monthOptionTitle,
+                                {
+                                  color: selected
+                                    ? theme.primaryAccent
+                                    : theme.text,
+                                },
+                              ]}
+                            >
+                              {opt.label}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.presetSubText,
+                                { color: theme.textMuted },
+                              ]}
+                            >
+                              {opt.key === 'CUSTOM' && datePreset === 'CUSTOM'
+                                ? formatFullCustomRange(customRange)
+                                : opt.subtitle}
+                            </Text>
+                          </View>
+                        </View>
+
+                        <View
+                          style={[
+                            styles.monthCheckSlot,
+                            selected && { backgroundColor: theme.primary },
+                          ]}
+                        >
+                          {selected ? (
+                            <MaterialCommunityIcons
+                              name="check"
+                              size={13}
+                              color="#FFFFFF"
+                            />
+                          ) : (
+                            <MaterialCommunityIcons
+                              name="chevron-right"
+                              size={16}
+                              color={theme.border}
+                            />
+                          )}
+                        </View>
+                      </Pressable>
+                      {!isLast ? (
+                        <View
+                          style={[
+                            styles.monthRowDivider,
+                            { backgroundColor: theme.hairline },
+                          ]}
+                        />
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Section 2 Modal: Year-Grouped Months Picker */}
       <Modal
         visible={monthPickerOpen}
         transparent
@@ -1041,7 +2010,9 @@ export default function HistoryScreen() {
             ]}
             onPress={(e) => e.stopPropagation()}
           >
-            <View style={[styles.modalHandle, { backgroundColor: theme.border }]} />
+            <View
+              style={[styles.modalHandle, { backgroundColor: theme.border }]}
+            />
             <View style={styles.modalHeader}>
               <View style={{ flex: 1, marginRight: 10 }}>
                 <Text style={[styles.modalTitle, { color: theme.text }]}>
@@ -1100,7 +2071,12 @@ export default function HistoryScreen() {
             >
               {monthGroupsByYear.map((group) => (
                 <View key={group.year} style={styles.yearGroupBlock}>
-                  <Text style={[styles.yearSectionLabel, { color: theme.textMuted }]}>
+                  <Text
+                    style={[
+                      styles.yearSectionLabel,
+                      { color: theme.textMuted },
+                    ]}
+                  >
                     {group.year}
                   </Text>
                   <View
@@ -1187,7 +2163,8 @@ export default function HistoryScreen() {
                                       { color: theme.textMuted },
                                     ]}
                                   >
-                                    {opt.count} payment{opt.count === 1 ? '' : 's'}
+                                    {opt.count} payment
+                                    {opt.count === 1 ? '' : 's'}
                                   </Text>
                                 </View>
                               ) : (
@@ -1244,6 +2221,282 @@ export default function HistoryScreen() {
         </Pressable>
       </Modal>
 
+      {/* Section 3 Modal: Payment App Filter */}
+      <Modal
+        visible={appPickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAppPickerOpen(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setAppPickerOpen(false)}
+        >
+          <Pressable
+            style={[
+              styles.modalSheet,
+              {
+                backgroundColor: theme.surface,
+                paddingBottom: Math.max(insets.bottom + 16, 22),
+              },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View
+              style={[styles.modalHandle, { backgroundColor: theme.border }]}
+            />
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text style={[styles.modalTitle, { color: theme.text }]}>
+                  Filter by App
+                </Text>
+                <Text style={[styles.modalSub, { color: theme.textMuted }]}>
+                  Show payments received via a specific UPI app
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setAppPickerOpen(false)}
+                hitSlop={10}
+                accessibilityLabel="Close App Picker"
+                style={({ pressed }) => [
+                  styles.modalCloseBtn,
+                  { backgroundColor: theme.background },
+                  pressed && { opacity: 0.75 },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="close"
+                  size={19}
+                  color={theme.textSecondary}
+                />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              style={styles.modalScroll}
+              contentContainerStyle={styles.modalScrollContent}
+              showsVerticalScrollIndicator={false}
+            >
+              <View
+                style={[
+                  styles.monthGroupCard,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.hairline,
+                  },
+                ]}
+              >
+                {/* All Apps option */}
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setSelectedApp('ALL');
+                    setAppPickerOpen(false);
+                  }}
+                  style={({ pressed }) => [
+                    styles.monthOptionRow,
+                    selectedApp === 'ALL' && {
+                      backgroundColor: theme.primaryLight,
+                    },
+                    pressed && selectedApp !== 'ALL' && { opacity: 0.78 },
+                  ]}
+                >
+                  <View style={styles.presetRowLeft}>
+                    <View
+                      style={[
+                        styles.presetIconBadge,
+                        {
+                          backgroundColor:
+                            selectedApp === 'ALL'
+                              ? theme.primary
+                              : theme.surface,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="apps"
+                        size={17}
+                        color={
+                          selectedApp === 'ALL'
+                            ? '#FFFFFF'
+                            : theme.primaryAccent
+                        }
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[
+                          styles.monthOptionTitle,
+                          {
+                            color:
+                              selectedApp === 'ALL'
+                                ? theme.primaryAccent
+                                : theme.text,
+                          },
+                        ]}
+                      >
+                        All Payment Apps
+                      </Text>
+                      <Text
+                        style={[
+                          styles.presetSubText,
+                          { color: theme.textMuted },
+                        ]}
+                      >
+                        Combined across every UPI & bank channel
+                      </Text>
+                    </View>
+                  </View>
+                  <View
+                    style={[
+                      styles.monthCheckSlot,
+                      selectedApp === 'ALL' && {
+                        backgroundColor: theme.primary,
+                      },
+                    ]}
+                  >
+                    {selectedApp === 'ALL' ? (
+                      <MaterialCommunityIcons
+                        name="check"
+                        size={13}
+                        color="#FFFFFF"
+                      />
+                    ) : (
+                      <MaterialCommunityIcons
+                        name="chevron-right"
+                        size={16}
+                        color={theme.border}
+                      />
+                    )}
+                  </View>
+                </Pressable>
+
+                {appFilterStats.map((appStat) => {
+                  const selected = selectedApp === appStat.name;
+                  const iconUri = resolveTransactionAppIconUri(
+                    systemAppIcons,
+                    appStat.name
+                  );
+                  const iconId = resolvePaymentAppIconId(appStat.name);
+                  const brand = getAppBrand(appStat.name);
+                  return (
+                    <View key={appStat.name}>
+                      <View
+                        style={[
+                          styles.monthRowDivider,
+                          { backgroundColor: theme.hairline },
+                        ]}
+                      />
+                      <Pressable
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => {});
+                          setSelectedApp(appStat.name);
+                          setAppPickerOpen(false);
+                        }}
+                        style={({ pressed }) => [
+                          styles.monthOptionRow,
+                          selected && { backgroundColor: theme.primaryLight },
+                          pressed && !selected && { opacity: 0.78 },
+                        ]}
+                      >
+                        <View style={styles.presetRowLeft}>
+                          {iconUri || iconId ? (
+                            <UpiAppIcon
+                              id={iconId || 'upi'}
+                              size={30}
+                              systemIconUri={iconUri}
+                            />
+                          ) : (
+                            <View
+                              style={[
+                                styles.appBadgeFallback,
+                                { backgroundColor: brand.bg },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.appBadgeFallbackText,
+                                  { color: brand.color },
+                                ]}
+                              >
+                                {brand.short}
+                              </Text>
+                            </View>
+                          )}
+                          <Text
+                            style={[
+                              styles.monthOptionTitle,
+                              {
+                                color: selected
+                                  ? theme.primaryAccent
+                                  : theme.text,
+                              },
+                            ]}
+                          >
+                            {appStat.name}
+                          </Text>
+                        </View>
+
+                        <View style={styles.monthOptionRight}>
+                          {appStat.count > 0 ? (
+                            <View style={styles.monthStatCol}>
+                              <Text
+                                style={[
+                                  styles.monthTotalText,
+                                  tabularNumsStyle,
+                                  {
+                                    color: selected
+                                      ? theme.primaryAccent
+                                      : theme.text,
+                                  },
+                                ]}
+                              >
+                                {formatINR(appStat.total)}
+                              </Text>
+                              <Text
+                                style={[
+                                  styles.monthCountText,
+                                  tabularNumsStyle,
+                                  { color: theme.textMuted },
+                                ]}
+                              >
+                                {appStat.count} payment
+                                {appStat.count === 1 ? '' : 's'}
+                              </Text>
+                            </View>
+                          ) : null}
+
+                          <View
+                            style={[
+                              styles.monthCheckSlot,
+                              selected && { backgroundColor: theme.primary },
+                            ]}
+                          >
+                            {selected ? (
+                              <MaterialCommunityIcons
+                                name="check"
+                                size={13}
+                                color="#FFFFFF"
+                              />
+                            ) : (
+                              <MaterialCommunityIcons
+                                name="chevron-right"
+                                size={16}
+                                color={theme.border}
+                              />
+                            )}
+                          </View>
+                        </View>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
       <ReceiptModal
         transaction={selectedTx}
         onClose={() => setSelectedTx(null)}
@@ -1258,8 +2511,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   topPanel: {
-    paddingTop: 6,
-    paddingBottom: 10,
+    paddingTop: 8,
+    paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   searchRow: {
@@ -1273,6 +2526,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 8,
@@ -1289,55 +2543,54 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  filterList: {
+  filterSectionsRow: {
+    flexDirection: 'row',
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingTop: 10,
+    paddingBottom: 10,
     gap: 8,
   },
-  filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  filterChipWithIcon: {
+  sectionFilterBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    paddingRight: 9,
+    justifyContent: 'center',
+    height: 36,
+    paddingHorizontal: 8,
+    borderRadius: 11,
+    borderWidth: 1,
+    gap: 5,
   },
-  filterChipText: {
+  sectionFilterText: {
+    flexShrink: 1,
     fontSize: 12,
     fontFamily: FontFamily.semiBold,
   },
-  monthSummaryLeft: {
+  summaryStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+  },
+  summaryLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     flex: 1,
     paddingRight: 8,
   },
-  monthDropdownTriggerChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  monthDropdownTriggerText: {
-    fontSize: 11.5,
-    fontFamily: FontFamily.bold,
-  },
-  summaryStrip: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 18,
-  },
   summaryStripText: {
     fontSize: 12,
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.medium,
+  },
+  resetChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  resetChipText: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
   },
   summaryStripTotal: {
     fontSize: 14,
@@ -1348,7 +2601,8 @@ const styles = StyleSheet.create({
     paddingBottom: 32,
   },
   trendCard: {
-    borderRadius: 20,
+    borderRadius: 16,
+    borderWidth: 1,
     padding: 16,
     marginTop: 14,
   },
@@ -1356,10 +2610,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: 14,
+    marginBottom: 4,
   },
   trendTitle: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontFamily: FontFamily.bold,
   },
   trendSub: {
@@ -1381,6 +2635,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
     justifyContent: 'space-between',
     height: 68,
+    marginTop: 12,
     gap: 8,
   },
   barCol: {
@@ -1423,12 +2678,12 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   rowCardTop: {
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
   },
   rowCardBottom: {
-    borderBottomLeftRadius: 18,
-    borderBottomRightRadius: 18,
+    borderBottomLeftRadius: 16,
+    borderBottomRightRadius: 16,
   },
   loadMoreBtn: {
     borderRadius: 12,
@@ -1473,14 +2728,14 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modalSheet: {
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     paddingTop: 10,
-    paddingHorizontal: 18,
-    maxHeight: '76%',
+    paddingHorizontal: 16,
+    maxHeight: '84%',
   },
   modalHandle: {
-    width: 38,
+    width: 36,
     height: 4,
     borderRadius: 2,
     alignSelf: 'center',
@@ -1525,10 +2780,111 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   modalScroll: {
-    maxHeight: 420,
+    maxHeight: 460,
   },
   modalScrollContent: {
     paddingBottom: 6,
+  },
+  quickSwitchRow: {
+    gap: 6,
+    paddingBottom: 12,
+  },
+  quickSwitchPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  quickSwitchText: {
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+  },
+  customReadoutRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+  },
+  customDateBox: {
+    flex: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  customDateKicker: {
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+    letterSpacing: 0.6,
+  },
+  customDateVal: {
+    fontSize: 13,
+    fontFamily: FontFamily.semiBold,
+    marginTop: 2,
+  },
+  calendarCard: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    marginBottom: 14,
+  },
+  calendarNavRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  calendarNavBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calendarMonthTitle: {
+    fontSize: 14.5,
+    fontFamily: FontFamily.bold,
+  },
+  calendarWeekRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  calendarWeekdayCell: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 4,
+  },
+  calendarWeekdayText: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+  },
+  dayCell: {
+    flex: 1,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 1,
+  },
+  dayCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dayText: {
+    fontSize: 13,
+  },
+  applyBtn: {
+    height: 48,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontFamily: FontFamily.bold,
   },
   yearGroupBlock: {
     marginBottom: 14,
@@ -1551,6 +2907,36 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingVertical: 12,
+  },
+  presetRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    flex: 1,
+    marginRight: 10,
+  },
+  presetIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetSubText: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.regular,
+    marginTop: 1,
+  },
+  appBadgeFallback: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  appBadgeFallbackText: {
+    fontSize: 9.5,
+    fontFamily: FontFamily.bold,
   },
   monthRowDivider: {
     height: StyleSheet.hairlineWidth,
