@@ -407,6 +407,101 @@ export default function SettingsScreen() {
         </Pressable>
       ) : null}
 
+      {/* Clean Minimal Subscription & Plan Card */}
+      {!isCashier ? (
+        <Pressable
+          onPress={() => {
+            void Haptics.selectionAsync().catch(() => { });
+            setActiveSheet('subscription');
+          }}
+          style={({ pressed }) => [
+            styles.subSummaryCard,
+            cardShadowStyle,
+            {
+              backgroundColor: theme.surface,
+              borderColor: theme.hairline,
+              borderWidth: StyleSheet.hairlineWidth,
+            },
+            pressed && { opacity: 0.9 },
+          ]}
+        >
+          <View
+            style={[
+              styles.subSummaryIcon,
+              {
+                backgroundColor:
+                  subscriptionSnapshot.status === 'expired'
+                    ? theme.dangerLight
+                    : theme.primaryLight,
+              },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="crown-outline"
+              size={19}
+              color={
+                subscriptionSnapshot.status === 'expired'
+                  ? theme.danger
+                  : theme.primaryAccent
+              }
+            />
+          </View>
+
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.subSummaryPlan, { color: theme.text }]} numberOfLines={1}>
+              Subscription &amp; Plan
+            </Text>
+            <Text style={[styles.subSummaryMeta, { color: theme.textMuted }]} numberOfLines={1}>
+              {subscriptionSnapshot.plan.name} · {subscriptionSnapshot.countdownHeadline}
+            </Text>
+          </View>
+
+          <View
+            style={[
+              styles.subSummaryPill,
+              {
+                backgroundColor:
+                  subscriptionSnapshot.statusTone === 'success'
+                    ? theme.successLight
+                    : subscriptionSnapshot.statusTone === 'warning'
+                      ? theme.warningLight
+                      : subscriptionSnapshot.statusTone === 'danger'
+                        ? theme.dangerLight
+                        : theme.primaryLight,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.subSummaryPillText,
+                {
+                  color:
+                    subscriptionSnapshot.statusTone === 'success'
+                      ? theme.success
+                      : subscriptionSnapshot.statusTone === 'warning'
+                        ? theme.warning
+                        : subscriptionSnapshot.statusTone === 'danger'
+                          ? theme.danger
+                          : theme.primaryAccent,
+                },
+              ]}
+            >
+              {subscriptionSnapshot.status === 'expired'
+                ? 'Renew'
+                : subscriptionSnapshot.status === 'trial'
+                  ? 'Trial'
+                  : 'Active'}
+            </Text>
+          </View>
+
+          <MaterialCommunityIcons
+            name="chevron-right"
+            size={20}
+            color={theme.textMuted}
+          />
+        </Pressable>
+      ) : null}
+
       {/* Main Clean Grouped Settings List */}
       <View
         style={[
@@ -465,28 +560,6 @@ export default function SettingsScreen() {
           }}
           showDivider={!isCashier}
         />
-        {!isCashier ? (
-          <MenuRow
-            theme={theme}
-            icon="crown-outline"
-            title="Subscription & Upgrade"
-            subtitle={`${subscriptionSnapshot.plan.name} • ${subscriptionSnapshot.nextActionSummary}`}
-            badge={
-              subscriptionSnapshot.status === 'expired'
-                ? 'Expired'
-                : subscriptionSnapshot.status === 'trial'
-                  ? 'Trial'
-                  : subscriptionSnapshot.upgradeWindow.urgency === 'soon'
-                    ? 'Upgrade'
-                    : undefined
-            }
-            onPress={() => {
-              void Haptics.selectionAsync().catch(() => { });
-              setActiveSheet('subscription');
-            }}
-            showDivider
-          />
-        ) : null}
         {!isCashier ? (
           <MenuRow
             theme={theme}
@@ -1445,7 +1518,7 @@ export default function SettingsScreen() {
       {/* Subscription Timeline & Upgrade Sheet */}
       <SubscriptionSheetModal
         visible={activeSheet === 'subscription'}
-        initialTab="timeline"
+        initialTab={subscriptionSnapshot.status === 'expired' ? 'upgrade' : 'timeline'}
         onClose={() => setActiveSheet(null)}
       />
 
@@ -2365,5 +2438,39 @@ const styles = StyleSheet.create({
   langSquareSub: {
     fontSize: 10.5,
     fontFamily: FontFamily.medium,
+  },
+  subSummaryCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    marginBottom: 14,
+  },
+  subSummaryIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  subSummaryPlan: {
+    fontSize: 14.5,
+    fontFamily: FontFamily.bold,
+  },
+  subSummaryMeta: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    marginTop: 2,
+  },
+  subSummaryPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: 999,
+  },
+  subSummaryPillText: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
   },
 });

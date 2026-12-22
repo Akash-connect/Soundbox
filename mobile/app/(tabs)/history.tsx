@@ -48,6 +48,7 @@ interface MonthSelection {
 
 interface MonthOption extends MonthSelection {
   key: string;
+  monthName: string;
   shortLabel: string;
   fullLabel: string;
   isCurrent: boolean;
@@ -211,6 +212,9 @@ export default function HistoryScreen() {
           key,
           year: ym.year,
           month: ym.month,
+          monthName: d.toLocaleDateString('en-IN', {
+            month: 'long',
+          }),
           shortLabel: d.toLocaleDateString('en-IN', {
             month: 'short',
             year: 'numeric',
@@ -226,12 +230,29 @@ export default function HistoryScreen() {
       });
   }, [transactions]);
 
+  const monthGroupsByYear = useMemo(() => {
+    const groups = new Map<number, MonthOption[]>();
+    for (const opt of monthOptions) {
+      const list = groups.get(opt.year) || [];
+      list.push(opt);
+      groups.set(opt.year, list);
+    }
+    return Array.from(groups.entries()).map(([year, months]) => ({
+      year,
+      months,
+    }));
+  }, [monthOptions]);
+
   const activeMonthOption = useMemo(
     () =>
       monthOptions.find((m) => m.key === selectedMonthKey) || {
         key: selectedMonthKey,
         year: selectedMonth.year,
         month: selectedMonth.month,
+        monthName: new Date(selectedMonth.year, selectedMonth.month, 1).toLocaleDateString(
+          'en-IN',
+          { month: 'long' }
+        ),
         shortLabel: new Date(selectedMonth.year, selectedMonth.month, 1).toLocaleDateString(
           'en-IN',
           { month: 'short', year: 'numeric' }
@@ -623,7 +644,7 @@ export default function HistoryScreen() {
                 </Text>
                 {isMonthChip ? (
                   <MaterialCommunityIcons
-                    name="chevron-down"
+                    name={active && monthPickerOpen ? 'chevron-up' : 'chevron-down'}
                     size={15}
                     color={active ? '#FFFFFF' : theme.textSecondary}
                   />
@@ -635,34 +656,48 @@ export default function HistoryScreen() {
 
         <View style={styles.summaryStrip}>
           {datePreset === 'MONTH' ? (
-            <Pressable
-              onPress={() => {
-                void Haptics.selectionAsync().catch(() => { });
-                setMonthPickerOpen(true);
-              }}
-              style={styles.monthSummaryTrigger}
-              hitSlop={6}
-            >
-              <Text style={[styles.summaryStripText, { color: theme.primaryAccent }]}>
-                {activeMonthOption.fullLabel}
-              </Text>
-              <MaterialCommunityIcons
-                name="chevron-down"
-                size={15}
-                color={theme.primaryAccent}
-              />
+            <View style={styles.monthSummaryLeft}>
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => { });
+                  setMonthPickerOpen(true);
+                }}
+                style={({ pressed }) => [
+                  styles.monthDropdownTriggerChip,
+                  {
+                    backgroundColor: theme.primaryLight,
+                    borderColor: theme.primaryMuted,
+                  },
+                  pressed && { opacity: 0.8 },
+                ]}
+                hitSlop={4}
+              >
+                <MaterialCommunityIcons
+                  name="calendar-month-outline"
+                  size={13}
+                  color={theme.primaryAccent}
+                />
+                <Text style={[styles.monthDropdownTriggerText, { color: theme.primaryAccent }]}>
+                  {activeMonthOption.fullLabel}
+                </Text>
+                <MaterialCommunityIcons
+                  name={monthPickerOpen ? 'chevron-up' : 'chevron-down'}
+                  size={14}
+                  color={theme.primaryAccent}
+                />
+              </Pressable>
               <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
-                • {filtered.length} payment{filtered.length === 1 ? '' : 's'}
-                {selectedApp !== 'ALL' ? ` • ${selectedApp}` : ''}
+                {filtered.length} payment{filtered.length === 1 ? '' : 's'}
+                {selectedApp !== 'ALL' ? ` · ${selectedApp}` : ''}
               </Text>
               {loadingMonth ? (
                 <ActivityIndicator
                   size="small"
                   color={theme.primaryAccent}
-                  style={{ marginLeft: 4 }}
+                  style={{ marginLeft: 2 }}
                 />
               ) : null}
-            </Pressable>
+            </View>
           ) : (
             <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
               {filtered.length} payment{filtered.length === 1 ? '' : 's'}
@@ -985,7 +1020,7 @@ export default function HistoryScreen() {
         }
       />
 
-      {/* Month Picker Dropdown Modal */}
+      {/* Clean Minimal Months Picker Dropdown Sheet */}
       <Modal
         visible={monthPickerOpen}
         transparent
@@ -1001,108 +1036,209 @@ export default function HistoryScreen() {
               styles.modalSheet,
               {
                 backgroundColor: theme.surface,
-                paddingBottom: Math.max(insets.bottom + 14, 22),
+                paddingBottom: Math.max(insets.bottom + 16, 22),
               },
             ]}
             onPress={(e) => e.stopPropagation()}
           >
             <View style={[styles.modalHandle, { backgroundColor: theme.border }]} />
             <View style={styles.modalHeader}>
-              <View>
+              <View style={{ flex: 1, marginRight: 10 }}>
                 <Text style={[styles.modalTitle, { color: theme.text }]}>
                   Select Month
                 </Text>
                 <Text style={[styles.modalSub, { color: theme.textMuted }]}>
-                  View payment history for a specific month
+                  Filter collections by calendar month
                 </Text>
               </View>
-              <Pressable
-                onPress={() => setMonthPickerOpen(false)}
-                hitSlop={10}
-                style={[styles.modalCloseBtn, { backgroundColor: theme.background }]}
-              >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={20}
-                  color={theme.textMuted}
-                />
-              </Pressable>
+              <View style={styles.modalHeaderActions}>
+                {!activeMonthOption.isCurrent ? (
+                  <Pressable
+                    onPress={() => {
+                      const currentOpt = monthOptions.find((m) => m.isCurrent);
+                      if (currentOpt) handleSelectMonth(currentOpt);
+                    }}
+                    style={({ pressed }) => [
+                      styles.currentJumpPill,
+                      { backgroundColor: theme.primaryLight },
+                      pressed && { opacity: 0.78 },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.currentJumpText,
+                        { color: theme.primaryAccent },
+                      ]}
+                    >
+                      This Month
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => setMonthPickerOpen(false)}
+                  hitSlop={10}
+                  accessibilityLabel="Close Month Picker"
+                  style={({ pressed }) => [
+                    styles.modalCloseBtn,
+                    { backgroundColor: theme.background },
+                    pressed && { opacity: 0.75 },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="close"
+                    size={19}
+                    color={theme.textSecondary}
+                  />
+                </Pressable>
+              </View>
             </View>
 
             <ScrollView
               style={styles.modalScroll}
+              contentContainerStyle={styles.modalScrollContent}
               showsVerticalScrollIndicator={false}
             >
-              {monthOptions.map((opt) => {
-                const selected = opt.key === selectedMonthKey && datePreset === 'MONTH';
-                return (
-                  <Pressable
-                    key={opt.key}
-                    onPress={() => handleSelectMonth(opt)}
+              {monthGroupsByYear.map((group) => (
+                <View key={group.year} style={styles.yearGroupBlock}>
+                  <Text style={[styles.yearSectionLabel, { color: theme.textMuted }]}>
+                    {group.year}
+                  </Text>
+                  <View
                     style={[
-                      styles.monthOptionRow,
+                      styles.monthGroupCard,
                       {
-                        backgroundColor: selected
-                          ? theme.primaryLight
-                          : theme.background,
-                        borderColor: selected
-                          ? theme.primaryAccent
-                          : theme.hairline,
+                        backgroundColor: theme.background,
+                        borderColor: theme.hairline,
                       },
                     ]}
                   >
-                    <View style={styles.monthOptionLeft}>
-                      <View style={styles.monthOptionTitleRow}>
-                        <Text
-                          style={[
-                            styles.monthOptionTitle,
-                            {
-                              color: selected
-                                ? theme.primaryAccent
-                                : theme.text,
-                            },
-                          ]}
-                        >
-                          {opt.fullLabel}
-                        </Text>
-                        {opt.isCurrent ? (
-                          <View
-                            style={[
-                              styles.currentMonthPill,
-                              { backgroundColor: theme.successLight },
+                    {group.months.map((opt, idx) => {
+                      const selected =
+                        opt.key === selectedMonthKey && datePreset === 'MONTH';
+                      const isLast = idx === group.months.length - 1;
+                      return (
+                        <View key={opt.key}>
+                          <Pressable
+                            onPress={() => handleSelectMonth(opt)}
+                            style={({ pressed }) => [
+                              styles.monthOptionRow,
+                              selected && { backgroundColor: theme.primaryLight },
+                              pressed && !selected && { opacity: 0.75 },
                             ]}
                           >
-                            <Text
+                            <View style={styles.monthOptionLeft}>
+                              <Text
+                                style={[
+                                  styles.monthOptionTitle,
+                                  {
+                                    color: selected
+                                      ? theme.primaryAccent
+                                      : theme.text,
+                                  },
+                                ]}
+                              >
+                                {opt.monthName}
+                              </Text>
+                              {opt.isCurrent ? (
+                                <View
+                                  style={[
+                                    styles.currentMonthPill,
+                                    { backgroundColor: theme.successLight },
+                                  ]}
+                                >
+                                  <View
+                                    style={[
+                                      styles.currentMonthDot,
+                                      { backgroundColor: theme.success },
+                                    ]}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.currentMonthPillText,
+                                      { color: theme.success },
+                                    ]}
+                                  >
+                                    Current
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+
+                            <View style={styles.monthOptionRight}>
+                              {opt.count > 0 ? (
+                                <View style={styles.monthStatCol}>
+                                  <Text
+                                    style={[
+                                      styles.monthTotalText,
+                                      tabularNumsStyle,
+                                      {
+                                        color: selected
+                                          ? theme.primaryAccent
+                                          : theme.text,
+                                      },
+                                    ]}
+                                  >
+                                    {formatINR(opt.total)}
+                                  </Text>
+                                  <Text
+                                    style={[
+                                      styles.monthCountText,
+                                      tabularNumsStyle,
+                                      { color: theme.textMuted },
+                                    ]}
+                                  >
+                                    {opt.count} payment{opt.count === 1 ? '' : 's'}
+                                  </Text>
+                                </View>
+                              ) : (
+                                <Text
+                                  style={[
+                                    styles.monthEmptyMeta,
+                                    { color: theme.textMuted },
+                                  ]}
+                                >
+                                  View
+                                </Text>
+                              )}
+
+                              <View
+                                style={[
+                                  styles.monthCheckSlot,
+                                  selected && {
+                                    backgroundColor: theme.primary,
+                                  },
+                                ]}
+                              >
+                                {selected ? (
+                                  <MaterialCommunityIcons
+                                    name="check"
+                                    size={13}
+                                    color="#FFFFFF"
+                                  />
+                                ) : (
+                                  <MaterialCommunityIcons
+                                    name="chevron-right"
+                                    size={16}
+                                    color={theme.border}
+                                  />
+                                )}
+                              </View>
+                            </View>
+                          </Pressable>
+                          {!isLast ? (
+                            <View
                               style={[
-                                styles.currentMonthPillText,
-                                { color: theme.success },
+                                styles.monthRowDivider,
+                                { backgroundColor: theme.hairline },
                               ]}
-                            >
-                              Current
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                      <Text
-                        style={[
-                          styles.monthOptionMeta,
-                          tabularNumsStyle,
-                          { color: theme.textMuted },
-                        ]}
-                      >
-                        {opt.count > 0
-                          ? `${opt.count} payment${opt.count === 1 ? '' : 's'} • ${formatINR(opt.total)}`
-                          : 'Tap to load month ledger'}
-                      </Text>
-                    </View>
-                    <MaterialCommunityIcons
-                      name={selected ? 'check-circle' : 'radiobox-blank'}
-                      size={22}
-                      color={selected ? theme.primaryAccent : theme.textMuted}
-                    />
-                  </Pressable>
-                );
-              })}
+                            />
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              ))}
             </ScrollView>
           </Pressable>
         </Pressable>
@@ -1173,12 +1309,25 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: FontFamily.semiBold,
   },
-  monthSummaryTrigger: {
+  monthSummaryLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
+    gap: 8,
     flex: 1,
     paddingRight: 8,
+  },
+  monthDropdownTriggerChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  monthDropdownTriggerText: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.bold,
   },
   summaryStrip: {
     flexDirection: 'row',
@@ -1320,32 +1469,48 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    backgroundColor: 'rgba(10, 15, 24, 0.46)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
     paddingTop: 10,
     paddingHorizontal: 18,
-    maxHeight: '72%',
+    maxHeight: '76%',
   },
   modalHandle: {
     width: 38,
     height: 4,
     borderRadius: 2,
     alignSelf: 'center',
+    opacity: 0.55,
     marginBottom: 14,
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     marginBottom: 14,
   },
+  modalHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  currentJumpPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  currentJumpText: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.bold,
+  },
   modalTitle: {
-    fontSize: 17,
+    fontSize: 17.5,
     fontFamily: FontFamily.extraBold,
+    letterSpacing: -0.2,
   },
   modalSub: {
     fontSize: 12,
@@ -1353,50 +1518,98 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   modalCloseBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalScroll: {
-    maxHeight: 380,
+    maxHeight: 420,
+  },
+  modalScrollContent: {
+    paddingBottom: 6,
+  },
+  yearGroupBlock: {
+    marginBottom: 14,
+  },
+  yearSectionLabel: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.bold,
+    letterSpacing: 0.4,
+    marginBottom: 6,
+    marginLeft: 4,
+  },
+  monthGroupCard: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
   },
   monthOptionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    marginBottom: 8,
+  },
+  monthRowDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 14,
   },
   monthOptionLeft: {
-    flex: 1,
-    marginRight: 10,
-  },
-  monthOptionTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+    marginRight: 10,
   },
   monthOptionTitle: {
     fontSize: 14,
     fontFamily: FontFamily.bold,
   },
   currentMonthPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     paddingHorizontal: 7,
-    paddingVertical: 2,
+    paddingVertical: 2.5,
     borderRadius: 999,
+  },
+  currentMonthDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
   },
   currentMonthPillText: {
     fontSize: 10,
     fontFamily: FontFamily.bold,
   },
-  monthOptionMeta: {
-    fontSize: 12,
+  monthOptionRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  monthStatCol: {
+    alignItems: 'flex-end',
+  },
+  monthTotalText: {
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
+  },
+  monthCountText: {
+    fontSize: 10.5,
     fontFamily: FontFamily.medium,
-    marginTop: 2,
+    marginTop: 1,
+  },
+  monthEmptyMeta: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.medium,
+  },
+  monthCheckSlot: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
