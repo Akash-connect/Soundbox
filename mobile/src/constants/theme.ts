@@ -108,6 +108,16 @@ export const AppBrandMeta: Record<
   Navi: { color: '#4338CA', bg: '#EEF2FF', short: 'Navi' },
   'super.money': { color: '#0F766E', bg: '#CCFBF1', short: 'Supr' },
   'Bank SMS': { color: '#374151', bg: '#E5E7EB', short: 'SMS' },
+  'Kotak UPI': { color: '#ED1C24', bg: '#FEE2E2', short: 'Kotak' },
+  'Kotak Bank': { color: '#ED1C24', bg: '#FEE2E2', short: 'Kotak' },
+  'HDFC UPI': { color: '#004C8F', bg: '#E0F2FE', short: 'HDFC' },
+  'HDFC Bank': { color: '#004C8F', bg: '#E0F2FE', short: 'HDFC' },
+  'ICICI UPI': { color: '#F37E20', bg: '#FFEDD5', short: 'ICICI' },
+  'ICICI Bank': { color: '#F37E20', bg: '#FFEDD5', short: 'ICICI' },
+  'SBI UPI': { color: '#1D4ED8', bg: '#DBEAFE', short: 'SBI' },
+  SBI: { color: '#1D4ED8', bg: '#DBEAFE', short: 'SBI' },
+  'Axis UPI': { color: '#97144D', bg: '#FCE7F3', short: 'Axis' },
+  'Axis Bank': { color: '#97144D', bg: '#FCE7F3', short: 'Axis' },
   UPI: { color: '#0F766E', bg: '#CCFBF1', short: 'UPI' },
 };
 

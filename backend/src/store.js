@@ -671,6 +671,27 @@ export class SoundboxStore {
     return match?.merchantId || null;
   }
 
+  async findMerchantIdByGatewayOrderId(gatewayOrderId) {
+    const orderId = String(gatewayOrderId || '').trim();
+    if (!orderId) return null;
+    const match = Object.values(this.data.subscriptions).find(
+      (s) => s.gatewayOrderId === orderId
+    );
+    return match?.merchantId || null;
+  }
+
+  async findMerchantIdByExternalPaymentId(externalPaymentId) {
+    const payId = String(externalPaymentId || '').trim();
+    if (!payId) return null;
+    const match = Object.values(this.data.subscriptions).find(
+      (s) =>
+        s.gatewayPaymentId === payId ||
+        (Array.isArray(s.invoices) &&
+          s.invoices.some((inv) => inv.externalPaymentId === payId))
+    );
+    return match?.merchantId || null;
+  }
+
   async upsertMerchantSubscription(merchantId, updates = {}, invoice = null) {
     const id = String(merchantId || '').trim();
     if (!id) throw new Error('merchantId is required');

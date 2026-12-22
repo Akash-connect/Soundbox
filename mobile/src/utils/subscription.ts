@@ -324,7 +324,8 @@ export function buildDefaultSubscription(
   now: Date = new Date(),
   autopayAppId: UpiAutopayAppId = 'paytm',
   billingMode: SubscriptionBillingMode = 'autopay',
-  preferredMethod: PaymentMethodPreference = 'any'
+  preferredMethod: PaymentMethodPreference = 'any',
+  merchantId?: string
 ): SubscriptionState {
   const startMs = now.getTime();
   const endMs = startMs + DAY_MS;
@@ -333,8 +334,10 @@ export function buildDefaultSubscription(
   const cleanMethod = normalizePreferredMethod(preferredMethod);
   const startIso = new Date(startMs).toISOString();
   const endIso = new Date(endMs).toISOString();
+  const cleanMerchantId = String(merchantId || '').trim();
 
   return {
+    ...(cleanMerchantId ? { merchantId: cleanMerchantId } : {}),
     planId: 'trial',
     status: 'trial',
     billingMode: cleanMode,

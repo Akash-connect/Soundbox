@@ -57,8 +57,12 @@ function AppShell() {
   const isTrialExpired =
     hydrated && subscriptionSnapshot.status === 'expired';
 
-  // Paused pre-onboarding / trial paywall gate so users are not stuck on PreOnboardingScreen
-  const preOnboardingOpen = false;
+  const preOnboardingOpen =
+    hydrated &&
+    ((isTrialExpired && (!forceAuthForExpired || isSignedIn)) ||
+      (!isSignedIn &&
+        !settings.hasSeenPreOnboarding &&
+        !settings.hasCompletedOnboarding));
   const onboardingOpen =
     hydrated &&
     !preOnboardingOpen &&

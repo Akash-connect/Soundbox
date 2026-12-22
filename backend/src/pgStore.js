@@ -1205,6 +1205,32 @@ export class PostgresSoundboxStore {
     return res.rows[0]?.merchant_id || null;
   }
 
+  async findMerchantIdByGatewayOrderId(gatewayOrderId) {
+    const orderId = String(gatewayOrderId || '').trim();
+    if (!orderId) return null;
+    const res = await this.pool.query(
+      'SELECT merchant_id FROM merchant_subscriptions WHERE gateway_order_id = $1 LIMIT 1',
+      [orderId]
+    );
+    return res.rows[0]?.merchant_id || null;
+  }
+
+  async findMerchantIdByExternalPaymentId(externalPaymentId) {
+    const payId = String(externalPaymentId || '').trim();
+    if (!payId) return null;
+    const [invRes, subRes] = await Promise.all([
+      this.pool.query(
+        'SELECT merchant_id FROM subscription_invoices WHERE external_payment_id = $1 LIMIT 1',
+        [payId]
+      ),
+      this.pool.query(
+        'SELECT merchant_id FROM merchant_subscriptions WHERE gateway_payment_id = $1 LIMIT 1',
+        [payId]
+      ),
+    ]);
+    return invRes.rows[0]?.merchant_id || subRes.rows[0]?.merchant_id || null;
+  }
+
   async upsertMerchantSubscription(merchantId, updates = {}, invoice = null) {
     const id = String(merchantId || '').trim();
     if (!id) throw new Error('merchantId is required');

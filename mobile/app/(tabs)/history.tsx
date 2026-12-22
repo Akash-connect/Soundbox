@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Modal,
   Platform,
   Pressable,
+  ScrollView,
   SectionList,
   Share,
   StyleSheet,
@@ -13,7 +15,9 @@ import {
 } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSoundbox } from '@/src/context/SoundboxContext';
 import {
   FontFamily,
@@ -35,9 +39,30 @@ const DEFAULT_APP_FILTERS = [
   'UPI',
 ];
 
-type DatePreset = 'TODAY' | 'YESTERDAY' | '7D' | 'ALL';
+type DatePreset = 'TODAY' | 'YESTERDAY' | '7D' | 'MONTH' | 'ALL';
 
-function getDateRange(preset: DatePreset): { from?: string; to?: string } {
+interface MonthSelection {
+  year: number;
+  month: number;
+}
+
+interface MonthOption extends MonthSelection {
+  key: string;
+  shortLabel: string;
+  fullLabel: string;
+  isCurrent: boolean;
+  count: number;
+  total: number;
+}
+
+function makeMonthKey(year: number, month: number): string {
+  return `${year}-${String(month + 1).padStart(2, '0')}`;
+}
+
+function getDateRange(
+  preset: DatePreset,
+  selectedMonth: MonthSelection
+): { from?: string; to?: string; backendTo?: string } {
   const now = new Date();
   if (preset === 'TODAY') {
     const start = new Date(now);
@@ -58,6 +83,32 @@ function getDateRange(preset: DatePreset): { from?: string; to?: string } {
     start.setHours(0, 0, 0, 0);
     return { from: start.toISOString() };
   }
+  if (preset === 'MONTH') {
+    const start = new Date(selectedMonth.year, selectedMonth.month, 1, 0, 0, 0, 0);
+    const nextMonthStart = new Date(
+      selectedMonth.year,
+      selectedMonth.month + 1,
+      1,
+      0,
+      0,
+      0,
+      0
+    );
+    const monthEndInclusive = new Date(
+      selectedMonth.year,
+      selectedMonth.month + 1,
+      0,
+      23,
+      59,
+      59,
+      999
+    );
+    return {
+      from: start.toISOString(),
+      to: nextMonthStart.toISOString(),
+      backendTo: monthEndInclusive.toISOString(),
+    };
+  }
   return {};
 }
 
@@ -73,10 +124,18 @@ function getDayBucketLabel(iso: string): string {
 
   if (dayStart.getTime() === today.getTime()) return 'Today';
   if (dayStart.getTime() === yesterday.getTime()) return 'Yesterday';
+  if (d.getFullYear() !== today.getFullYear()) {
+    return d.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: '2-digit',
+    });
+  }
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
 }
 
 export default function HistoryScreen() {
+  const insets = useSafeAreaInsets();
   const {
     theme,
     merchant,
@@ -85,6 +144,7 @@ export default function HistoryScreen() {
     replayTransactionVoice,
     refreshFromServer,
     loadMoreTransactions,
+    fetchTransactionsForRange,
     exportCsvReport,
     showToast,
   } = useSoundbox();
@@ -92,6 +152,13 @@ export default function HistoryScreen() {
   const [search, setSearch] = useState('');
   const [selectedApp, setSelectedApp] = useState('ALL');
   const [datePreset, setDatePreset] = useState<DatePreset>('ALL');
+  const [selectedMonth, setSelectedMonth] = useState<MonthSelection>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+  const [monthPickerOpen, setMonthPickerOpen] = useState(false);
+  const [loadingMonth, setLoadingMonth] = useState(false);
+  const fetchedMonthsRef = useRef<Set<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
@@ -106,7 +173,117 @@ export default function HistoryScreen() {
     }
   };
 
-  const dateRange = useMemo(() => getDateRange(datePreset), [datePreset]);
+  const selectedMonthKey = makeMonthKey(selectedMonth.year, selectedMonth.month);
+
+  const monthOptions = useMemo<MonthOption[]>(() => {
+    const now = new Date();
+    const currentKey = makeMonthKey(now.getFullYear(), now.getMonth());
+    const statsByMonth = new Map<string, { count: number; total: number }>();
+    const monthSet = new Map<string, MonthSelection>();
+
+    for (let i = 0; i < 12; i += 1) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = makeMonthKey(d.getFullYear(), d.getMonth());
+      monthSet.set(key, { year: d.getFullYear(), month: d.getMonth() });
+    }
+
+    for (const tx of transactions) {
+      const d = new Date(tx.createdAt);
+      if (Number.isNaN(d.getTime())) continue;
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const key = makeMonthKey(y, m);
+      if (!monthSet.has(key)) {
+        monthSet.set(key, { year: y, month: m });
+      }
+      const prev = statsByMonth.get(key) || { count: 0, total: 0 };
+      prev.count += 1;
+      prev.total += tx.amount;
+      statsByMonth.set(key, prev);
+    }
+
+    return Array.from(monthSet.entries())
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([key, ym]) => {
+        const d = new Date(ym.year, ym.month, 1);
+        const stat = statsByMonth.get(key) || { count: 0, total: 0 };
+        return {
+          key,
+          year: ym.year,
+          month: ym.month,
+          shortLabel: d.toLocaleDateString('en-IN', {
+            month: 'short',
+            year: 'numeric',
+          }),
+          fullLabel: d.toLocaleDateString('en-IN', {
+            month: 'long',
+            year: 'numeric',
+          }),
+          isCurrent: key === currentKey,
+          count: stat.count,
+          total: Math.round(stat.total * 100) / 100,
+        };
+      });
+  }, [transactions]);
+
+  const activeMonthOption = useMemo(
+    () =>
+      monthOptions.find((m) => m.key === selectedMonthKey) || {
+        key: selectedMonthKey,
+        year: selectedMonth.year,
+        month: selectedMonth.month,
+        shortLabel: new Date(selectedMonth.year, selectedMonth.month, 1).toLocaleDateString(
+          'en-IN',
+          { month: 'short', year: 'numeric' }
+        ),
+        fullLabel: new Date(selectedMonth.year, selectedMonth.month, 1).toLocaleDateString(
+          'en-IN',
+          { month: 'long', year: 'numeric' }
+        ),
+        isCurrent: false,
+        count: 0,
+        total: 0,
+      },
+    [monthOptions, selectedMonthKey, selectedMonth.year, selectedMonth.month]
+  );
+
+  const loadSelectedMonthFromServer = useCallback(
+    async (ym: MonthSelection, force = false) => {
+      const cacheKey = `${merchant.merchantId}:${makeMonthKey(ym.year, ym.month)}`;
+      if (!force && fetchedMonthsRef.current.has(cacheKey)) return;
+
+      const range = getDateRange('MONTH', ym);
+      if (!range.from) return;
+
+      setLoadingMonth(true);
+      try {
+        await fetchTransactionsForRange(range.from, range.backendTo || range.to);
+        fetchedMonthsRef.current.add(cacheKey);
+      } catch {
+        // Offline or network error: keep showing cached local transactions cleanly
+      } finally {
+        setLoadingMonth(false);
+      }
+    },
+    [merchant.merchantId, fetchTransactionsForRange]
+  );
+
+  const handleSelectMonth = useCallback(
+    (option: MonthOption) => {
+      void Haptics.selectionAsync().catch(() => { });
+      const nextYm = { year: option.year, month: option.month };
+      setSelectedMonth(nextYm);
+      setDatePreset('MONTH');
+      setMonthPickerOpen(false);
+      void loadSelectedMonthFromServer(nextYm);
+    },
+    [loadSelectedMonthFromServer]
+  );
+
+  const dateRange = useMemo(
+    () => getDateRange(datePreset, selectedMonth),
+    [datePreset, selectedMonth]
+  );
 
   const dynamicAppFilters = useMemo(() => {
     const apps = new Set<string>(DEFAULT_APP_FILTERS);
@@ -149,12 +326,102 @@ export default function HistoryScreen() {
     return { days, maxVal, todayVal, yesterdayVal, deltaPct };
   }, [transactions]);
 
+  // Build week-by-week summary & month-over-month delta for Month tab
+  const selectedMonthStats = useMemo(() => {
+    const daysInMonth = new Date(
+      selectedMonth.year,
+      selectedMonth.month + 1,
+      0
+    ).getDate();
+    const weekCount = Math.ceil(daysInMonth / 7);
+    const weeks = Array.from({ length: weekCount }, (_, idx) => ({
+      key: `w${idx + 1}`,
+      label: `Wk ${idx + 1}`,
+      total: 0,
+    }));
+
+    const monthStartMs = new Date(
+      selectedMonth.year,
+      selectedMonth.month,
+      1,
+      0,
+      0,
+      0,
+      0
+    ).getTime();
+    const nextMonthStartMs = new Date(
+      selectedMonth.year,
+      selectedMonth.month + 1,
+      1,
+      0,
+      0,
+      0,
+      0
+    ).getTime();
+    const prevMonthStartMs = new Date(
+      selectedMonth.year,
+      selectedMonth.month - 1,
+      1,
+      0,
+      0,
+      0,
+      0
+    ).getTime();
+
+    let monthTotal = 0;
+    let monthCount = 0;
+    let prevMonthTotal = 0;
+
+    for (const tx of transactions) {
+      const txMs = new Date(tx.createdAt).getTime();
+      if (!Number.isFinite(txMs)) continue;
+      if (txMs >= monthStartMs && txMs < nextMonthStartMs) {
+        if (selectedApp !== 'ALL' && tx.appName !== selectedApp) continue;
+        monthTotal += tx.amount;
+        monthCount += 1;
+        const dayOfMonth = new Date(txMs).getDate();
+        const wIdx = Math.min(weeks.length - 1, Math.floor((dayOfMonth - 1) / 7));
+        weeks[wIdx].total += tx.amount;
+      } else if (txMs >= prevMonthStartMs && txMs < monthStartMs) {
+        if (selectedApp !== 'ALL' && tx.appName !== selectedApp) continue;
+        prevMonthTotal += tx.amount;
+      }
+    }
+
+    const maxWeekVal = Math.max(1, ...weeks.map((w) => w.total));
+    const deltaPct =
+      prevMonthTotal > 0
+        ? Math.round(((monthTotal - prevMonthTotal) / prevMonthTotal) * 100)
+        : monthTotal > 0
+          ? 100
+          : 0;
+    const prevMonthShort = new Date(
+      selectedMonth.year,
+      selectedMonth.month - 1,
+      1
+    ).toLocaleDateString('en-IN', { month: 'short' });
+
+    return {
+      weeks,
+      maxWeekVal,
+      monthTotal: Math.round(monthTotal * 100) / 100,
+      monthCount,
+      prevMonthTotal,
+      deltaPct,
+      prevMonthShort,
+    };
+  }, [transactions, selectedMonth.year, selectedMonth.month, selectedApp]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const fromMs = dateRange.from ? new Date(dateRange.from).getTime() : null;
+    const toMs = dateRange.to ? new Date(dateRange.to).getTime() : null;
+
     return transactions.filter((tx) => {
       if (selectedApp !== 'ALL' && tx.appName !== selectedApp) return false;
-      if (dateRange.from && tx.createdAt < dateRange.from) return false;
-      if (dateRange.to && tx.createdAt >= dateRange.to) return false;
+      const txMs = new Date(tx.createdAt).getTime();
+      if (fromMs !== null && Number.isFinite(fromMs) && txMs < fromMs) return false;
+      if (toMs !== null && Number.isFinite(toMs) && txMs >= toMs) return false;
       if (!q) return true;
       return (
         resolveSenderDisplayName(tx).toLowerCase().includes(q) ||
@@ -189,6 +456,9 @@ export default function HistoryScreen() {
   const onRefresh = async () => {
     setRefreshing(true);
     await refreshFromServer();
+    if (datePreset === 'MONTH') {
+      await loadSelectedMonthFromServer(selectedMonth, true);
+    }
     setRefreshing(false);
   };
 
@@ -197,7 +467,7 @@ export default function HistoryScreen() {
       const csvText = await exportCsvReport({
         appName: selectedApp,
         from: dateRange.from,
-        to: dateRange.to,
+        to: dateRange.backendTo || dateRange.to,
         search: search.trim() || undefined,
       });
 
@@ -285,7 +555,7 @@ export default function HistoryScreen() {
           showsHorizontalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           data={[
-            ...(['TODAY', 'YESTERDAY', '7D', 'ALL'] as DatePreset[]).map((k) => ({
+            ...(['TODAY', 'YESTERDAY', '7D', 'MONTH', 'ALL'] as DatePreset[]).map((k) => ({
               kind: 'date' as const,
               key: k,
               label:
@@ -295,7 +565,11 @@ export default function HistoryScreen() {
                     ? 'Yesterday'
                     : k === '7D'
                       ? '7 Days'
-                      : 'All Time',
+                      : k === 'MONTH'
+                        ? datePreset === 'MONTH'
+                          ? activeMonthOption.shortLabel
+                          : 'Month'
+                        : 'All Time',
             })),
             ...dynamicAppFilters.map((a) => ({
               kind: 'app' as const,
@@ -310,11 +584,21 @@ export default function HistoryScreen() {
               item.kind === 'date'
                 ? datePreset === item.key
                 : selectedApp === item.key;
+            const isMonthChip = item.kind === 'date' && item.key === 'MONTH';
             return (
               <Pressable
                 onPress={() => {
                   if (item.kind === 'date') {
-                    setDatePreset(item.key as DatePreset);
+                    if (item.key === 'MONTH') {
+                      void Haptics.selectionAsync().catch(() => { });
+                      if (datePreset !== 'MONTH') {
+                        setDatePreset('MONTH');
+                        void loadSelectedMonthFromServer(selectedMonth);
+                      }
+                      setMonthPickerOpen(true);
+                    } else {
+                      setDatePreset(item.key as DatePreset);
+                    }
                   } else {
                     setSelectedApp((prev) =>
                       prev === item.key ? 'ALL' : item.key
@@ -323,6 +607,7 @@ export default function HistoryScreen() {
                 }}
                 style={[
                   styles.filterChip,
+                  isMonthChip && styles.filterChipWithIcon,
                   { backgroundColor: theme.surfaceAlt },
                   active && { backgroundColor: theme.primary },
                 ]}
@@ -336,16 +621,54 @@ export default function HistoryScreen() {
                 >
                   {item.label}
                 </Text>
+                {isMonthChip ? (
+                  <MaterialCommunityIcons
+                    name="chevron-down"
+                    size={15}
+                    color={active ? '#FFFFFF' : theme.textSecondary}
+                  />
+                ) : null}
               </Pressable>
             );
           }}
         />
 
         <View style={styles.summaryStrip}>
-          <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
-            {filtered.length} payment{filtered.length === 1 ? '' : 's'}
-            {selectedApp !== 'ALL' ? ` • ${selectedApp}` : ''}
-          </Text>
+          {datePreset === 'MONTH' ? (
+            <Pressable
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => { });
+                setMonthPickerOpen(true);
+              }}
+              style={styles.monthSummaryTrigger}
+              hitSlop={6}
+            >
+              <Text style={[styles.summaryStripText, { color: theme.primaryAccent }]}>
+                {activeMonthOption.fullLabel}
+              </Text>
+              <MaterialCommunityIcons
+                name="chevron-down"
+                size={15}
+                color={theme.primaryAccent}
+              />
+              <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
+                • {filtered.length} payment{filtered.length === 1 ? '' : 's'}
+                {selectedApp !== 'ALL' ? ` • ${selectedApp}` : ''}
+              </Text>
+              {loadingMonth ? (
+                <ActivityIndicator
+                  size="small"
+                  color={theme.primaryAccent}
+                  style={{ marginLeft: 4 }}
+                />
+              ) : null}
+            </Pressable>
+          ) : (
+            <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
+              {filtered.length} payment{filtered.length === 1 ? '' : 's'}
+              {selectedApp !== 'ALL' ? ` • ${selectedApp}` : ''}
+            </Text>
+          )}
           <Text
             style={[
               styles.summaryStripTotal,
@@ -368,90 +691,195 @@ export default function HistoryScreen() {
         onRefresh={onRefresh}
         stickySectionHeadersEnabled={false}
         ListHeaderComponent={
-          <View
-            style={[
-              styles.trendCard,
-              cardShadowStyle,
-              { backgroundColor: theme.surface },
-            ]}
-          >
-            <View style={styles.trendTop}>
-              <View>
-                <Text style={[styles.trendTitle, { color: theme.text }]}>
-                  7-Day Collection
-                </Text>
-                <Text style={[styles.trendSub, { color: theme.textMuted }]}>
-                  Today {formatINR(sevenDayStats.todayVal)}
-                </Text>
-              </View>
-              <View
-                style={[
-                  styles.deltaPill,
-                  {
-                    backgroundColor:
-                      sevenDayStats.deltaPct >= 0
-                        ? theme.successLight
-                        : theme.dangerLight,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.deltaText,
-                    tabularNumsStyle,
-                    {
-                      color:
-                        sevenDayStats.deltaPct >= 0
-                          ? theme.success
-                          : theme.danger,
-                    },
-                  ]}
-                >
-                  {sevenDayStats.deltaPct >= 0 ? '↑' : '↓'}{' '}
-                  {Math.abs(sevenDayStats.deltaPct)}% vs yesterday
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.barsRow}>
-              {sevenDayStats.days.map((d, idx) => {
-                const isToday = idx === sevenDayStats.days.length - 1;
-                const heightPct =
-                  d.total > 0
-                    ? Math.max(14, Math.round((d.total / sevenDayStats.maxVal) * 100))
-                    : 8;
-                return (
-                  <View key={d.key} style={styles.barCol}>
-                    <View style={styles.barTrack}>
-                      <View
-                        style={[
-                          styles.barFill,
-                          {
-                            height: `${heightPct}%`,
-                            backgroundColor: isToday
-                              ? theme.primaryAccent
-                              : d.total > 0
-                                ? theme.primaryMuted
-                                : theme.surfaceAlt,
-                          },
-                        ]}
-                      />
-                    </View>
+          datePreset === 'MONTH' ? (
+            <View
+              style={[
+                styles.trendCard,
+                cardShadowStyle,
+                { backgroundColor: theme.surface },
+              ]}
+            >
+              <View style={styles.trendTop}>
+                <View>
+                  <Text style={[styles.trendTitle, { color: theme.text }]}>
+                    {activeMonthOption.fullLabel}
+                  </Text>
+                  <Text style={[styles.trendSub, { color: theme.textMuted }]}>
+                    {selectedMonthStats.monthCount} payment
+                    {selectedMonthStats.monthCount === 1 ? '' : 's'} •{' '}
+                    {formatINR(selectedMonthStats.monthTotal)}
+                  </Text>
+                </View>
+                {selectedMonthStats.prevMonthTotal > 0 ? (
+                  <View
+                    style={[
+                      styles.deltaPill,
+                      {
+                        backgroundColor:
+                          selectedMonthStats.deltaPct >= 0
+                            ? theme.successLight
+                            : theme.dangerLight,
+                      },
+                    ]}
+                  >
                     <Text
                       style={[
-                        styles.barLabel,
+                        styles.deltaText,
+                        tabularNumsStyle,
                         {
-                          color: isToday ? theme.primaryAccent : theme.textMuted,
+                          color:
+                            selectedMonthStats.deltaPct >= 0
+                              ? theme.success
+                              : theme.danger,
                         },
                       ]}
                     >
-                      {d.label}
+                      {selectedMonthStats.deltaPct >= 0 ? '↑' : '↓'}{' '}
+                      {Math.abs(selectedMonthStats.deltaPct)}% vs{' '}
+                      {selectedMonthStats.prevMonthShort}
                     </Text>
                   </View>
-                );
-              })}
+                ) : (
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => { });
+                      setMonthPickerOpen(true);
+                    }}
+                    style={[
+                      styles.deltaPill,
+                      { backgroundColor: theme.primaryLight },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.deltaText, { color: theme.primaryAccent }]}
+                    >
+                      Switch Month
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+
+              <View style={styles.barsRow}>
+                {selectedMonthStats.weeks.map((w) => {
+                  const heightPct =
+                    w.total > 0
+                      ? Math.max(
+                          14,
+                          Math.round(
+                            (w.total / selectedMonthStats.maxWeekVal) * 100
+                          )
+                        )
+                      : 8;
+                  return (
+                    <View key={w.key} style={styles.barCol}>
+                      <View style={styles.barTrack}>
+                        <View
+                          style={[
+                            styles.barFill,
+                            {
+                              height: `${heightPct}%`,
+                              backgroundColor:
+                                w.total > 0
+                                  ? theme.primaryAccent
+                                  : theme.surfaceAlt,
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Text style={[styles.barLabel, { color: theme.textMuted }]}>
+                        {w.label}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
             </View>
-          </View>
+          ) : (
+            <View
+              style={[
+                styles.trendCard,
+                cardShadowStyle,
+                { backgroundColor: theme.surface },
+              ]}
+            >
+              <View style={styles.trendTop}>
+                <View>
+                  <Text style={[styles.trendTitle, { color: theme.text }]}>
+                    7-Day Collection
+                  </Text>
+                  <Text style={[styles.trendSub, { color: theme.textMuted }]}>
+                    Today {formatINR(sevenDayStats.todayVal)}
+                  </Text>
+                </View>
+                <View
+                  style={[
+                    styles.deltaPill,
+                    {
+                      backgroundColor:
+                        sevenDayStats.deltaPct >= 0
+                          ? theme.successLight
+                          : theme.dangerLight,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.deltaText,
+                      tabularNumsStyle,
+                      {
+                        color:
+                          sevenDayStats.deltaPct >= 0
+                            ? theme.success
+                            : theme.danger,
+                      },
+                    ]}
+                  >
+                    {sevenDayStats.deltaPct >= 0 ? '↑' : '↓'}{' '}
+                    {Math.abs(sevenDayStats.deltaPct)}% vs yesterday
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.barsRow}>
+                {sevenDayStats.days.map((d, idx) => {
+                  const isToday = idx === sevenDayStats.days.length - 1;
+                  const heightPct =
+                    d.total > 0
+                      ? Math.max(14, Math.round((d.total / sevenDayStats.maxVal) * 100))
+                      : 8;
+                  return (
+                    <View key={d.key} style={styles.barCol}>
+                      <View style={styles.barTrack}>
+                        <View
+                          style={[
+                            styles.barFill,
+                            {
+                              height: `${heightPct}%`,
+                              backgroundColor: isToday
+                                ? theme.primaryAccent
+                                : d.total > 0
+                                  ? theme.primaryMuted
+                                  : theme.surfaceAlt,
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.barLabel,
+                          {
+                            color: isToday ? theme.primaryAccent : theme.textMuted,
+                          },
+                        ]}
+                      >
+                        {d.label}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          )
         }
         renderSectionHeader={({ section }) => (
           <View style={styles.sectionHeader}>
@@ -492,7 +920,7 @@ export default function HistoryScreen() {
           );
         }}
         ListFooterComponent={
-          nextCursor ? (
+          datePreset === 'ALL' && nextCursor ? (
             <Pressable
               onPress={() => void handleLoadMore()}
               disabled={loadingMore}
@@ -522,19 +950,163 @@ export default function HistoryScreen() {
         ListEmptyComponent={
           <View style={styles.emptyBox}>
             <MaterialCommunityIcons
-              name="receipt-text-outline"
+              name={loadingMonth ? 'cloud-sync-outline' : 'receipt-text-outline'}
               size={38}
               color={theme.textMuted}
             />
             <Text style={[styles.emptyTitle, { color: theme.text }]}>
-              No matching transactions
+              {loadingMonth
+                ? `Loading ${activeMonthOption.fullLabel}...`
+                : datePreset === 'MONTH'
+                  ? `No payments in ${activeMonthOption.fullLabel}`
+                  : 'No matching transactions'}
             </Text>
             <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
-              Payments received across any UPI app will appear here grouped by day.
+              {datePreset === 'MONTH'
+                ? 'Choose another month from the dropdown or switch to All Time.'
+                : 'Payments received across any UPI app will appear here grouped by day.'}
             </Text>
+            {datePreset === 'MONTH' && !loadingMonth ? (
+              <Pressable
+                onPress={() => setMonthPickerOpen(true)}
+                style={[
+                  styles.emptyActionBtn,
+                  { backgroundColor: theme.primaryLight },
+                ]}
+              >
+                <Text
+                  style={[styles.emptyActionText, { color: theme.primaryAccent }]}
+                >
+                  Choose Another Month
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         }
       />
+
+      {/* Month Picker Dropdown Modal */}
+      <Modal
+        visible={monthPickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setMonthPickerOpen(false)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setMonthPickerOpen(false)}
+        >
+          <Pressable
+            style={[
+              styles.modalSheet,
+              {
+                backgroundColor: theme.surface,
+                paddingBottom: Math.max(insets.bottom + 14, 22),
+              },
+            ]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={[styles.modalHandle, { backgroundColor: theme.border }]} />
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={[styles.modalTitle, { color: theme.text }]}>
+                  Select Month
+                </Text>
+                <Text style={[styles.modalSub, { color: theme.textMuted }]}>
+                  View payment history for a specific month
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setMonthPickerOpen(false)}
+                hitSlop={10}
+                style={[styles.modalCloseBtn, { backgroundColor: theme.background }]}
+              >
+                <MaterialCommunityIcons
+                  name="close"
+                  size={20}
+                  color={theme.textMuted}
+                />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              style={styles.modalScroll}
+              showsVerticalScrollIndicator={false}
+            >
+              {monthOptions.map((opt) => {
+                const selected = opt.key === selectedMonthKey && datePreset === 'MONTH';
+                return (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => handleSelectMonth(opt)}
+                    style={[
+                      styles.monthOptionRow,
+                      {
+                        backgroundColor: selected
+                          ? theme.primaryLight
+                          : theme.background,
+                        borderColor: selected
+                          ? theme.primaryAccent
+                          : theme.hairline,
+                      },
+                    ]}
+                  >
+                    <View style={styles.monthOptionLeft}>
+                      <View style={styles.monthOptionTitleRow}>
+                        <Text
+                          style={[
+                            styles.monthOptionTitle,
+                            {
+                              color: selected
+                                ? theme.primaryAccent
+                                : theme.text,
+                            },
+                          ]}
+                        >
+                          {opt.fullLabel}
+                        </Text>
+                        {opt.isCurrent ? (
+                          <View
+                            style={[
+                              styles.currentMonthPill,
+                              { backgroundColor: theme.successLight },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.currentMonthPillText,
+                                { color: theme.success },
+                              ]}
+                            >
+                              Current
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text
+                        style={[
+                          styles.monthOptionMeta,
+                          tabularNumsStyle,
+                          { color: theme.textMuted },
+                        ]}
+                      >
+                        {opt.count > 0
+                          ? `${opt.count} payment${opt.count === 1 ? '' : 's'} • ${formatINR(opt.total)}`
+                          : 'Tap to load month ledger'}
+                      </Text>
+                    </View>
+                    <MaterialCommunityIcons
+                      name={selected ? 'check-circle' : 'radiobox-blank'}
+                      size={22}
+                      color={selected ? theme.primaryAccent : theme.textMuted}
+                    />
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <ReceiptModal
         transaction={selectedTx}
@@ -591,9 +1163,22 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 999,
   },
+  filterChipWithIcon: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingRight: 9,
+  },
   filterChipText: {
     fontSize: 12,
     fontFamily: FontFamily.semiBold,
+  },
+  monthSummaryTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    flex: 1,
+    paddingRight: 8,
   },
   summaryStrip: {
     flexDirection: 'row',
@@ -722,5 +1307,96 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 6,
     lineHeight: 19,
+  },
+  emptyActionBtn: {
+    marginTop: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+  },
+  emptyActionText: {
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingTop: 10,
+    paddingHorizontal: 18,
+    maxHeight: '72%',
+  },
+  modalHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 14,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontFamily: FontFamily.extraBold,
+  },
+  modalSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalScroll: {
+    maxHeight: 380,
+  },
+  monthOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 8,
+  },
+  monthOptionLeft: {
+    flex: 1,
+    marginRight: 10,
+  },
+  monthOptionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  monthOptionTitle: {
+    fontSize: 14,
+    fontFamily: FontFamily.bold,
+  },
+  currentMonthPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  currentMonthPillText: {
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+  },
+  monthOptionMeta: {
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    marginTop: 2,
   },
 });

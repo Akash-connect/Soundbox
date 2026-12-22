@@ -137,6 +137,12 @@ const STORAGE_TRANSACTIONS_KEY = 'soundbox.transactions.v1';
 const STORAGE_AUTH_KEY = 'soundbox.auth.v1';
 const STORAGE_PENDING_INGEST_KEY = 'soundbox.pendingIngest.v1';
 const STORAGE_INSTALLATION_ID_KEY = 'soundbox.installation_id.v1';
+const STORAGE_ORG_SUBSCRIPTIONS_KEY = '@soundbox/org_subscriptions_v1';
+
+function isRealMerchantId(id?: string | null): boolean {
+  const s = String(id || '').trim();
+  return Boolean(s && s !== 'demo-merchant' && !s.startsWith('local_'));
+}
 
 function generateInstallationId(): string {
   const randomUuid =
@@ -439,6 +445,7 @@ interface SoundboxContextValue {
   refreshFromServer: () => Promise<void>;
   loadMoreTransactions: () => Promise<void>;
   syncReportHistory: () => Promise<void>;
+  fetchTransactionsForRange: (fromIso: string, toIso?: string) => Promise<void>;
   exportCsvReport: (opts?: { appName?: string; from?: string; to?: string; search?: string }) => Promise<string>;
   simulatePayment: (amount: number, appName?: string, payerName?: string) => Promise<void>;
   replayTransactionVoice: (tx: PaymentTransaction) => void;
@@ -526,6 +533,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const flushInFlightRef = useRef<Promise<void> | null>(null);
   const lastSyncErrorRef = useRef<string | null>(null);
   const installationIdRef = useRef<string>('');
+  const orgSubscriptionsRef = useRef<Record<string, SubscriptionState>>({});
   const resolveInFlightRef = useRef<
     Map<
       string,
@@ -534,6 +542,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         device: RegisteredDevice;
         token: string;
         created?: boolean;
+        subscription?: SubscriptionState | null;
       }>
     >
   >(new Map());
@@ -569,20 +578,43 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        const [mRaw, sRaw, tRaw, aRaw, pRaw, savedInstallId] = await Promise.all([
+        const [mRaw, sRaw, tRaw, aRaw, pRaw, savedInstallId, orgSubsRaw] = await Promise.all([
           AsyncStorage.getItem(STORAGE_MERCHANT_KEY),
           AsyncStorage.getItem(STORAGE_SETTINGS_KEY),
           AsyncStorage.getItem(STORAGE_TRANSACTIONS_KEY),
           AsyncStorage.getItem(STORAGE_AUTH_KEY),
           AsyncStorage.getItem(STORAGE_PENDING_INGEST_KEY),
           AsyncStorage.getItem(STORAGE_INSTALLATION_ID_KEY),
+          AsyncStorage.getItem(STORAGE_ORG_SUBSCRIPTIONS_KEY),
         ]);
+        if (orgSubsRaw) {
+          try {
+            const parsedOrgSubs = JSON.parse(orgSubsRaw) as Record<string, SubscriptionState>;
+            const sanitizedMap: Record<string, SubscriptionState> = {};
+            if (parsedOrgSubs && typeof parsedOrgSubs === 'object') {
+              for (const [key, val] of Object.entries(parsedOrgSubs)) {
+                if (
+                  isRealMerchantId(key) &&
+                  val &&
+                  typeof val === 'object' &&
+                  val.merchantId === key
+                ) {
+                  sanitizedMap[key] = reconcileSubscriptionState(val, new Date());
+                }
+              }
+            }
+            orgSubscriptionsRef.current = sanitizedMap;
+          } catch {
+            orgSubscriptionsRef.current = {};
+          }
+        }
         const resolvedInstallId = savedInstallId?.trim() || generateInstallationId();
         installationIdRef.current = resolvedInstallId;
         if (!savedInstallId) {
           AsyncStorage.setItem(STORAGE_INSTALLATION_ID_KEY, resolvedInstallId).catch(() => { });
         }
         let migratedFromLegacyDemo = false;
+        let hydratedMerchantId = '';
         if (mRaw) {
           const parsedMerchant = JSON.parse(mRaw) as MerchantProfile;
           const cleanVpa = (parsedMerchant.vpa || '').trim().toLowerCase();
@@ -598,11 +630,14 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               AsyncStorage.removeItem(STORAGE_AUTH_KEY),
               AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY),
               AsyncStorage.removeItem(STORAGE_PENDING_INGEST_KEY),
+              AsyncStorage.removeItem(STORAGE_ORG_SUBSCRIPTIONS_KEY),
             ]).catch(() => { });
+            orgSubscriptionsRef.current = {};
           } else {
             const safeMerchantId = !parsedMerchant.merchantId
               ? `local_${cleanVpa}`
               : parsedMerchant.merchantId;
+            hydratedMerchantId = safeMerchantId;
             setMerchant({ ...EMPTY_MERCHANT, ...parsedMerchant, merchantId: safeMerchantId });
           }
         }
@@ -616,27 +651,81 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             : typeof parsedSettings.hasSeenPreOnboarding === 'boolean'
               ? parsedSettings.hasSeenPreOnboarding
               : Boolean(parsedSettings.hasCompletedOnboarding);
-          const hydratedSub: SubscriptionState | undefined = parsedSettings.subscription
-            ? reconcileSubscriptionState(parsedSettings.subscription, new Date())
-            : hadOnboarding
-              ? buildDefaultSubscription(new Date())
-              : undefined;
+          const rawSub = parsedSettings.subscription as SubscriptionState | undefined;
+          let hydratedSub: SubscriptionState | undefined;
+          if (isRealMerchantId(hydratedMerchantId)) {
+            if (rawSub && (!rawSub.merchantId || rawSub.merchantId === hydratedMerchantId)) {
+              hydratedSub = {
+                ...reconcileSubscriptionState(rawSub, new Date()),
+                merchantId: hydratedMerchantId,
+              };
+            } else if (orgSubscriptionsRef.current[hydratedMerchantId]) {
+              hydratedSub = reconcileSubscriptionState(
+                orgSubscriptionsRef.current[hydratedMerchantId],
+                new Date()
+              );
+            } else if (hadOnboarding) {
+              hydratedSub = buildDefaultSubscription(
+                new Date(),
+                'paytm',
+                'autopay',
+                'any',
+                hydratedMerchantId
+              );
+            }
+            if (hydratedSub) {
+              orgSubscriptionsRef.current[hydratedMerchantId] = hydratedSub;
+              AsyncStorage.setItem(
+                STORAGE_ORG_SUBSCRIPTIONS_KEY,
+                JSON.stringify(orgSubscriptionsRef.current)
+              ).catch(() => { });
+            }
+          } else {
+            if (rawSub && !isRealMerchantId(rawSub.merchantId)) {
+              hydratedSub = reconcileSubscriptionState(rawSub, new Date());
+            } else if (hadOnboarding) {
+              hydratedSub = buildDefaultSubscription(new Date());
+            }
+          }
+          let migratedWatchedPackages: string[] | undefined = Array.isArray(parsedSettings.watchedPackages)
+            ? [...parsedSettings.watchedPackages]
+            : undefined;
+          if (migratedWatchedPackages) {
+            if (migratedWatchedPackages.includes('com.msf.kbank.mobile')) {
+              for (const kPkg of [
+                'com.kotak.bank.mobile',
+                'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
+              ]) {
+                if (!migratedWatchedPackages.includes(kPkg)) {
+                  migratedWatchedPackages.push(kPkg);
+                }
+              }
+            }
+            if (
+              migratedWatchedPackages.includes('com.google.android.apps.messaging') &&
+              !migratedWatchedPackages.includes('com.android.messaging')
+            ) {
+              migratedWatchedPackages.push('com.android.messaging');
+            }
+          }
+
           const mergedHydratedSettings: SoundboxSettings = {
             ...DEFAULT_SETTINGS,
             ...parsedSettings,
+            ...(migratedWatchedPackages ? { watchedPackages: migratedWatchedPackages } : {}),
             universalListenAllApps: false,
             deviceName: isLegacyGenericDeviceName(parsedSettings.deviceName)
               ? detectDefaultDeviceName()
               : parsedSettings.deviceName,
             backendUrl: migratedBackendUrl,
             hasSeenPreOnboarding: hadOnboarding,
-            ...(hydratedSub ? { subscription: hydratedSub } : {}),
+            subscription: hydratedSub,
             ...(migratedFromLegacyDemo
               ? { hasCompletedOnboarding: false, isSoundboxActive: false }
               : {}),
           };
           setSettings(mergedHydratedSettings);
-          if (!parsedSettings.subscription && hydratedSub) {
+          if (rawSub !== hydratedSub) {
             AsyncStorage.setItem(
               STORAGE_SETTINGS_KEY,
               JSON.stringify(mergedHydratedSettings)
@@ -1053,13 +1142,87 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const persistOrgSubscription = useCallback(
+    async (nextSub: SubscriptionState, targetMerchantId?: string) => {
+      const explicitTarget = String(targetMerchantId || nextSub.merchantId || '').trim();
+      const activeId = (merchantRef.current.merchantId || '').trim();
+      const ownerId = explicitTarget || (isRealMerchantId(activeId) ? activeId : '');
+      const scopedSub: SubscriptionState = ownerId
+        ? { ...nextSub, merchantId: ownerId }
+        : { ...nextSub, merchantId: undefined };
+
+      if (isRealMerchantId(ownerId)) {
+        orgSubscriptionsRef.current = {
+          ...orgSubscriptionsRef.current,
+          [ownerId]: scopedSub,
+        };
+        AsyncStorage.setItem(
+          STORAGE_ORG_SUBSCRIPTIONS_KEY,
+          JSON.stringify(orgSubscriptionsRef.current)
+        ).catch(() => { });
+      }
+
+      if (!ownerId || !activeId || ownerId === activeId) {
+        settingsRef.current = { ...settingsRef.current, subscription: scopedSub };
+        await updateSettings({ subscription: scopedSub });
+      }
+      return scopedSub;
+    },
+    [updateSettings]
+  );
+
+  const resolveScopedOrgSubscription = useCallback(
+    (
+      targetMerchantId?: string | null,
+      candidateSub?: SubscriptionState | null,
+      now: Date = new Date()
+    ): SubscriptionState => {
+      const cleanId = String(targetMerchantId || '').trim();
+      if (isRealMerchantId(cleanId)) {
+        if (candidateSub && candidateSub.merchantId === cleanId) {
+          return { ...reconcileSubscriptionState(candidateSub, now), merchantId: cleanId };
+        }
+        const cached = orgSubscriptionsRef.current[cleanId];
+        if (cached && cached.merchantId === cleanId) {
+          return { ...reconcileSubscriptionState(cached, now), merchantId: cleanId };
+        }
+        return buildDefaultSubscription(now, 'paytm', 'autopay', 'any', cleanId);
+      }
+      if (candidateSub && !isRealMerchantId(candidateSub.merchantId)) {
+        return reconcileSubscriptionState(candidateSub, now);
+      }
+      return buildDefaultSubscription(now, 'paytm', 'autopay', 'any', cleanId || undefined);
+    },
+    []
+  );
+
   // Keep subscription countdown and cycle progression fresh while app is active
   useEffect(() => {
     if (!hydrated) return;
     const syncClockAndReconcile = () => {
       const now = new Date();
       setSubscriptionClockMs(now.getTime());
+      const activeId = (merchantRef.current.merchantId || '').trim();
       const existingSub = settingsRef.current.subscription;
+
+      if (isRealMerchantId(activeId)) {
+        if (!existingSub || existingSub.merchantId !== activeId) {
+          const scoped = resolveScopedOrgSubscription(activeId, existingSub, now);
+          void persistOrgSubscription(scoped, activeId);
+          return;
+        }
+        const reconciled = reconcileSubscriptionState(existingSub, now);
+        if (reconciled !== existingSub) {
+          void persistOrgSubscription(reconciled, activeId);
+        }
+        return;
+      }
+
+      if (existingSub && isRealMerchantId(existingSub.merchantId)) {
+        void updateSettings({ subscription: undefined });
+        return;
+      }
+
       if (existingSub) {
         const reconciled = reconcileSubscriptionState(existingSub, now);
         if (reconciled !== existingSub) {
@@ -1087,15 +1250,40 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       clearInterval(timer);
       appSub.remove();
     };
-  }, [hydrated, updateSettings]);
+  }, [hydrated, persistOrgSubscription, resolveScopedOrgSubscription, updateSettings]);
+
+  const effectiveMerchantSubscription = useMemo(() => {
+    const sub = settings.subscription;
+    const activeId = (merchant.merchantId || '').trim();
+    if (isRealMerchantId(activeId)) {
+      if (sub && sub.merchantId === activeId) {
+        return sub;
+      }
+      const cached = orgSubscriptionsRef.current[activeId];
+      if (cached && cached.merchantId === activeId) {
+        return cached;
+      }
+      return buildDefaultSubscription(
+        new Date(subscriptionClockMs),
+        'paytm',
+        'autopay',
+        'any',
+        activeId
+      );
+    }
+    if (sub && isRealMerchantId(sub.merchantId)) {
+      return undefined;
+    }
+    return sub;
+  }, [settings.subscription, merchant.merchantId, subscriptionClockMs]);
 
   const subscriptionSnapshot = useMemo(
     () =>
       getSubscriptionTimelineSnapshot(
-        settings.subscription,
+        effectiveMerchantSubscription,
         new Date(subscriptionClockMs)
       ),
-    [settings.subscription, subscriptionClockMs]
+    [effectiveMerchantSubscription, subscriptionClockMs]
   );
 
   const startTrialSubscription = useCallback(
@@ -1105,16 +1293,18 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       preferredMethod: PaymentMethodPreference = 'any'
     ) => {
       const now = new Date();
+      const activeId = (merchantRef.current.merchantId || '').trim();
       const nextSub = buildDefaultSubscription(
         now,
         normalizeAutopayAppId(autopayAppId),
         billingMode,
-        preferredMethod
+        preferredMethod,
+        isRealMerchantId(activeId) ? activeId : undefined
       );
       setSubscriptionClockMs(now.getTime());
-      await updateSettings({ subscription: nextSub });
+      await persistOrgSubscription(nextSub, isRealMerchantId(activeId) ? activeId : undefined);
     },
-    [updateSettings]
+    [persistOrgSubscription]
   );
 
   const updateSubscriptionPreferences = useCallback(
@@ -1125,18 +1315,18 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       reminderEnabled?: boolean;
     }) => {
       const now = new Date();
-      const nextSub = setSubscriptionPreferencesState(
+      const activeId = (merchantRef.current.merchantId || '').trim();
+      const currentScoped = resolveScopedOrgSubscription(
+        activeId,
         settingsRef.current.subscription,
-        prefs,
         now
       );
+      const nextSub = setSubscriptionPreferencesState(currentScoped, prefs, now);
       setSubscriptionClockMs(now.getTime());
-      await updateSettings({ subscription: nextSub });
+      await persistOrgSubscription(nextSub, activeId);
 
-      const activeId = merchantRef.current.merchantId;
       if (
-        activeId &&
-        !activeId.startsWith('local_') &&
+        isRealMerchantId(activeId) &&
         settingsRef.current.deviceRole === 'owner'
       ) {
         try {
@@ -1148,17 +1338,22 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             },
             authRef.current.token
           );
-          if (res?.subscription) {
-            await updateSettings({
-              subscription: reconcileSubscriptionState(res.subscription, new Date()),
-            });
+          if (
+            res?.subscription &&
+            merchantRef.current.merchantId === activeId &&
+            (!res.subscription.merchantId || res.subscription.merchantId === activeId)
+          ) {
+            await persistOrgSubscription(
+              reconcileSubscriptionState({ ...res.subscription, merchantId: activeId }, new Date()),
+              activeId
+            );
           }
         } catch {
           // Keep local preference saved offline or if server not reachable
         }
       }
     },
-    [updateSettings]
+    [persistOrgSubscription, resolveScopedOrgSubscription]
   );
 
   const checkoutWithRazorpay = useCallback(
@@ -1215,6 +1410,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               STORAGE_MERCHANT_KEY,
               JSON.stringify(activeMerchant)
             ).catch(() => { });
+            if (resolved.subscription) {
+              await persistOrgSubscription(
+                reconcileSubscriptionState(
+                  { ...resolved.subscription, merchantId: activeMerchant.merchantId },
+                  new Date()
+                ),
+                activeMerchant.merchantId
+              );
+            }
           } catch (resolveErr: any) {
             if (resolveErr instanceof QrPinRequiredError) {
               throw new Error(
@@ -1236,8 +1440,13 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       }
 
       const now = new Date();
-      const preview = calculateUpgradePreview(
+      const scopedLocalSub = resolveScopedOrgSubscription(
+        activeMerchant.merchantId,
         settingsRef.current.subscription,
+        now
+      );
+      const preview = calculateUpgradePreview(
+        scopedLocalSub,
         input.planId,
         now
       );
@@ -1301,47 +1510,60 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         activeToken
       );
 
-      const reconciled = reconcileSubscriptionState(verified.subscription, new Date());
+      const reconciled = reconcileSubscriptionState(
+        { ...verified.subscription, merchantId: activeMerchant.merchantId },
+        new Date()
+      );
       setSubscriptionClockMs(Date.now());
-      await updateSettings({ subscription: reconciled });
+      await persistOrgSubscription(reconciled, activeMerchant.merchantId);
 
       return {
         subscription: reconciled,
         amountPaid: amountRupees,
       };
     },
-    [persistAuth, updateSettings]
+    [persistAuth, persistOrgSubscription, resolveQrChannelSerialized, resolveScopedOrgSubscription]
   );
 
   const upgradeSubscriptionPlan = useCallback(
     async (targetPlanId: 'monthly' | 'quarterly' | 'annual') => {
       const now = new Date();
-      const { subscription: nextSub, preview } = upgradeSubscriptionPlanState(
+      const activeId = (merchantRef.current.merchantId || '').trim();
+      const currentScoped = resolveScopedOrgSubscription(
+        activeId,
         settingsRef.current.subscription,
+        now
+      );
+      const { subscription: nextSub, preview } = upgradeSubscriptionPlanState(
+        currentScoped,
         targetPlanId,
         now
       );
       setSubscriptionClockMs(now.getTime());
-      await updateSettings({ subscription: nextSub });
+      await persistOrgSubscription(nextSub, isRealMerchantId(activeId) ? activeId : undefined);
       return preview;
     },
-    [updateSettings]
+    [persistOrgSubscription, resolveScopedOrgSubscription]
   );
 
   const changeSubscriptionAutopayApp = useCallback(
     async (autopayAppId: UpiAutopayAppId) => {
       const now = new Date();
-      const nextSub = changeSubscriptionAutopayAppState(
+      const activeId = (merchantRef.current.merchantId || '').trim();
+      const currentScoped = resolveScopedOrgSubscription(
+        activeId,
         settingsRef.current.subscription,
+        now
+      );
+      const nextSub = changeSubscriptionAutopayAppState(
+        currentScoped,
         autopayAppId,
         now
       );
       setSubscriptionClockMs(now.getTime());
-      await updateSettings({ subscription: nextSub });
-      const activeId = merchantRef.current.merchantId;
+      await persistOrgSubscription(nextSub, isRealMerchantId(activeId) ? activeId : undefined);
       if (
-        activeId &&
-        !activeId.startsWith('local_') &&
+        isRealMerchantId(activeId) &&
         settingsRef.current.deviceRole === 'owner'
       ) {
         void updateSubscriptionPreferencesOnServer(
@@ -1351,23 +1573,27 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         ).catch(() => { });
       }
     },
-    [updateSettings]
+    [persistOrgSubscription, resolveScopedOrgSubscription]
   );
 
   const toggleSubscriptionReminder = useCallback(
     async (enabled: boolean) => {
       const now = new Date();
-      const nextSub = toggleSubscriptionReminderState(
+      const activeId = (merchantRef.current.merchantId || '').trim();
+      const currentScoped = resolveScopedOrgSubscription(
+        activeId,
         settingsRef.current.subscription,
+        now
+      );
+      const nextSub = toggleSubscriptionReminderState(
+        currentScoped,
         enabled,
         now
       );
       setSubscriptionClockMs(now.getTime());
-      await updateSettings({ subscription: nextSub });
-      const activeId = merchantRef.current.merchantId;
+      await persistOrgSubscription(nextSub, isRealMerchantId(activeId) ? activeId : undefined);
       if (
-        activeId &&
-        !activeId.startsWith('local_') &&
+        isRealMerchantId(activeId) &&
         settingsRef.current.deviceRole === 'owner'
       ) {
         void updateSubscriptionPreferencesOnServer(
@@ -1377,21 +1603,22 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         ).catch(() => { });
       }
     },
-    [updateSettings]
+    [persistOrgSubscription, resolveScopedOrgSubscription]
   );
 
   const cancelSubscriptionAutopay = useCallback(async () => {
     const now = new Date();
-    const nextSub = cancelSubscriptionAutopayState(
+    const activeId = (merchantRef.current.merchantId || '').trim();
+    const currentScoped = resolveScopedOrgSubscription(
+      activeId,
       settingsRef.current.subscription,
       now
     );
+    const nextSub = cancelSubscriptionAutopayState(currentScoped, now);
     setSubscriptionClockMs(now.getTime());
-    await updateSettings({ subscription: nextSub });
-    const activeId = merchantRef.current.merchantId;
+    await persistOrgSubscription(nextSub, isRealMerchantId(activeId) ? activeId : undefined);
     if (
-      activeId &&
-      !activeId.startsWith('local_') &&
+      isRealMerchantId(activeId) &&
       settingsRef.current.deviceRole === 'owner'
     ) {
       try {
@@ -1400,29 +1627,35 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           { merchantId: activeId, action: 'cancel' },
           authRef.current.token
         );
-        if (res?.subscription) {
-          await updateSettings({
-            subscription: reconcileSubscriptionState(res.subscription, new Date()),
-          });
+        if (
+          res?.subscription &&
+          merchantRef.current.merchantId === activeId &&
+          (!res.subscription.merchantId || res.subscription.merchantId === activeId)
+        ) {
+          await persistOrgSubscription(
+            reconcileSubscriptionState({ ...res.subscription, merchantId: activeId }, new Date()),
+            activeId
+          );
         }
       } catch {
         // Keep local cancellation state
       }
     }
-  }, [updateSettings]);
+  }, [persistOrgSubscription, resolveScopedOrgSubscription]);
 
   const resumeSubscriptionAutopay = useCallback(async () => {
     const now = new Date();
-    const nextSub = resumeSubscriptionAutopayState(
+    const activeId = (merchantRef.current.merchantId || '').trim();
+    const currentScoped = resolveScopedOrgSubscription(
+      activeId,
       settingsRef.current.subscription,
       now
     );
+    const nextSub = resumeSubscriptionAutopayState(currentScoped, now);
     setSubscriptionClockMs(now.getTime());
-    await updateSettings({ subscription: nextSub });
-    const activeId = merchantRef.current.merchantId;
+    await persistOrgSubscription(nextSub, isRealMerchantId(activeId) ? activeId : undefined);
     if (
-      activeId &&
-      !activeId.startsWith('local_') &&
+      isRealMerchantId(activeId) &&
       settingsRef.current.deviceRole === 'owner'
     ) {
       try {
@@ -1431,16 +1664,21 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           { merchantId: activeId, action: 'resume' },
           authRef.current.token
         );
-        if (res?.subscription) {
-          await updateSettings({
-            subscription: reconcileSubscriptionState(res.subscription, new Date()),
-          });
+        if (
+          res?.subscription &&
+          merchantRef.current.merchantId === activeId &&
+          (!res.subscription.merchantId || res.subscription.merchantId === activeId)
+        ) {
+          await persistOrgSubscription(
+            reconcileSubscriptionState({ ...res.subscription, merchantId: activeId }, new Date()),
+            activeId
+          );
         }
       } catch {
         // Keep local resumed state
       }
     }
-  }, [updateSettings]);
+  }, [persistOrgSubscription, resolveScopedOrgSubscription]);
 
   const authenticateOwner = useCallback(
     async (ownerPin?: string) => {
@@ -1547,31 +1785,34 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setRegisteredDevices(data.registeredDevices);
 
       if (currentSettings.deviceRole === 'owner' || currentSettings.deviceRole === 'cashier') {
+        const targetMerchantId = currentMerchant.merchantId;
         try {
           const subRes = await fetchCurrentSubscriptionFromServer(
             currentSettings.backendUrl,
-            currentMerchant.merchantId,
+            targetMerchantId,
             token
           );
+          if (merchantRef.current.merchantId !== targetMerchantId) {
+            return;
+          }
           setRazorpayConfiguredOnServer(Boolean(subRes.razorpayConfigured));
           const serverSub = subRes.subscription;
           if (serverSub) {
-            const reconciledServer = reconcileSubscriptionState(serverSub, new Date());
-            const localSub = settingsRef.current.subscription;
-            const localReconciled = localSub
-              ? reconcileSubscriptionState(localSub, new Date())
-              : undefined;
-            const hasPaidOrMandateOnServer =
-              reconciledServer.status === 'active' ||
-              Boolean(reconciledServer.gatewayPaymentId) ||
-              Boolean(reconciledServer.gatewaySubscriptionId);
-            const canAdoptServer =
-              !localReconciled ||
-              hasPaidOrMandateOnServer ||
-              reconciledServer.status === 'expired';
-            if (canAdoptServer) {
+            if (serverSub.merchantId && serverSub.merchantId !== targetMerchantId) {
+              return;
+            }
+            const reconciledServer = reconcileSubscriptionState(
+              { ...serverSub, merchantId: targetMerchantId },
+              new Date()
+            );
+            setSubscriptionClockMs(Date.now());
+            await persistOrgSubscription(reconciledServer, targetMerchantId);
+          } else {
+            const currentLocal = settingsRef.current.subscription;
+            if (!currentLocal || currentLocal.merchantId !== targetMerchantId) {
+              const fallbackSub = resolveScopedOrgSubscription(targetMerchantId);
               setSubscriptionClockMs(Date.now());
-              await updateSettings({ subscription: reconciledServer });
+              await persistOrgSubscription(fallbackSub, targetMerchantId);
             }
           }
         } catch {
@@ -1674,6 +1915,70 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     }
   }, [nextCursor]);
 
+  const fetchTransactionsForRange = useCallback(
+    async (fromIso: string, toIso?: string) => {
+      const targetMerchantId = merchantRef.current.merchantId;
+      const activeVpa = merchantRef.current.vpa;
+      if (!isRealMerchantId(targetMerchantId) || !activeVpa || !activeVpa.includes('@')) {
+        return;
+      }
+
+      const collected: PaymentTransaction[] = [];
+      let cursor: string | null = null;
+
+      for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
+        const page = await fetchTransactionsPage(
+          settingsRef.current.backendUrl,
+          targetMerchantId,
+          {
+            limit: 200,
+            cursor,
+            from: fromIso,
+            ...(toIso ? { to: toIso } : {}),
+          },
+          authRef.current.token
+        );
+
+        if (merchantRef.current.merchantId !== targetMerchantId) {
+          return;
+        }
+
+        if (Array.isArray(page.transactions) && page.transactions.length > 0) {
+          for (const item of page.transactions) {
+            collected.push({
+              ...item,
+              payerName: resolveSenderDisplayName(item),
+            });
+          }
+        }
+
+        if (!page.nextCursor || !page.transactions || page.transactions.length === 0) {
+          break;
+        }
+        cursor = page.nextCursor;
+      }
+
+      if (collected.length > 0 && merchantRef.current.merchantId === targetMerchantId) {
+        setTransactions((prev) => {
+          const merged = dedupeTransactionsList([...collected, ...prev])
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            .slice(0, 1200);
+          for (const item of merged) {
+            seenKeysRef.current.add(item.id);
+            if (item.utr) seenKeysRef.current.add(item.utr);
+          }
+          AsyncStorage.setItem(
+            STORAGE_TRANSACTIONS_KEY,
+            JSON.stringify(merged.slice(0, 300))
+          ).catch(() => { });
+          return merged;
+        });
+      }
+      setSyncError(null);
+    },
+    []
+  );
+
   const syncReportHistory = useCallback(async () => {
     if (reportSyncPromiseRef.current) {
       return reportSyncPromiseRef.current;
@@ -1688,54 +1993,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const job = (async () => {
       try {
         const prevYearStart = new Date(new Date().getFullYear() - 1, 0, 1, 0, 0, 0, 0);
-        const fromIso = prevYearStart.toISOString();
-        const collected: PaymentTransaction[] = [];
-        let cursor: string | null = null;
-
-        for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
-          const page = await fetchTransactionsPage(
-            settingsRef.current.backendUrl,
-            merchantRef.current.merchantId,
-            {
-              limit: 200,
-              cursor,
-              from: fromIso,
-            },
-            authRef.current.token
-          );
-
-          if (Array.isArray(page.transactions) && page.transactions.length > 0) {
-            for (const item of page.transactions) {
-              collected.push({
-                ...item,
-                payerName: resolveSenderDisplayName(item),
-              });
-            }
-          }
-
-          if (!page.nextCursor || !page.transactions || page.transactions.length === 0) {
-            break;
-          }
-          cursor = page.nextCursor;
-        }
-
-        if (collected.length > 0) {
-          setTransactions((prev) => {
-            const merged = dedupeTransactionsList([...collected, ...prev])
-              .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-              .slice(0, 1200);
-            for (const item of merged) {
-              seenKeysRef.current.add(item.id);
-              if (item.utr) seenKeysRef.current.add(item.utr);
-            }
-            AsyncStorage.setItem(
-              STORAGE_TRANSACTIONS_KEY,
-              JSON.stringify(merged.slice(0, 300))
-            ).catch(() => { });
-            return merged;
-          });
-        }
-        setSyncError(null);
+        await fetchTransactionsForRange(prevYearStart.toISOString());
       } catch (err: any) {
         setSyncError(err?.message || 'Offline mode (showing cached reports)');
       } finally {
@@ -1745,7 +2003,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
     reportSyncPromiseRef.current = job;
     return job;
-  }, []);
+  }, [fetchTransactionsForRange]);
 
   const exportCsvReport = useCallback(
     async (opts: { appName?: string; from?: string; to?: string; search?: string } = {}) => {
@@ -2293,9 +2551,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           ...res.merchant,
           ...(merchantRef.current.rawQrUri ? { rawQrUri: merchantRef.current.rawQrUri } : {}),
         };
+        merchantRef.current = merged;
         setMerchant(merged);
         setSyncError(null);
         await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(merged));
+        if (res.subscription && (!res.subscription.merchantId || res.subscription.merchantId === merged.merchantId)) {
+          await persistOrgSubscription(
+            reconcileSubscriptionState({ ...res.subscription, merchantId: merged.merchantId }, new Date()),
+            merged.merchantId
+          );
+        }
         await updateSettings({ deviceRole: 'owner' });
         await flushPendingIngest();
       } catch (err: any) {
@@ -2335,6 +2600,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     authSession.token,
     resolveRetryTick,
     persistAuth,
+    persistOrgSubscription,
     updateSettings,
     flushPendingIngest,
     resolveQrChannelSerialized,
@@ -2346,6 +2612,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     ) => {
       const prevMerchantSnapshot = merchantRef.current;
       const prevMerchantId = prevMerchantSnapshot.merchantId;
+      const prevSubSnapshot = settingsRef.current.subscription;
       const prevAuthSnapshot = authRef.current;
       const cleanNewVpa = (updates.vpa ?? prevMerchantSnapshot.vpa).trim();
       pinBlockedVpaRef.current = '';
@@ -2370,6 +2637,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               ? undefined
               : prevMerchantSnapshot.rawQrUri,
       };
+      merchantRef.current = localNext;
       setMerchant(localNext);
       AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(localNext)).catch(() => { });
 
@@ -2381,6 +2649,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         setRegisteredDevices([]);
         await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
         await persistAuth({ token: null, deviceId: prevAuthSnapshot.deviceId });
+        const tempSub = resolveScopedOrgSubscription(localMerchantId);
+        setSubscriptionClockMs(Date.now());
+        await persistOrgSubscription(tempSub, localMerchantId);
       }
 
       const shouldResolveByQr =
@@ -2423,29 +2694,52 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             ...resolved.merchant,
             ...(localNext.rawQrUri ? { rawQrUri: localNext.rawQrUri } : {}),
           };
+          merchantRef.current = mergedMerchant;
           setMerchant(mergedMerchant);
           setSyncError(null);
           await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant));
+          const resolvedSub = resolved.subscription
+            ? reconcileSubscriptionState(
+                { ...resolved.subscription, merchantId: mergedMerchant.merchantId },
+                new Date()
+              )
+            : resolveScopedOrgSubscription(mergedMerchant.merchantId);
+          setSubscriptionClockMs(Date.now());
+          await persistOrgSubscription(resolvedSub, mergedMerchant.merchantId);
+
           if (mergedMerchant.merchantId !== prevMerchantId) {
             hasLoadedInitialServerRef.current = false;
             seenKeysRef.current.clear();
             setTransactions([]);
             await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
+            await refreshFromServer();
           }
           await flushPendingIngest();
           return;
         } catch (err: any) {
           if (err instanceof QrPinRequiredError) {
+            merchantRef.current = prevMerchantSnapshot;
             setMerchant(prevMerchantSnapshot);
             await persistAuth(prevAuthSnapshot);
+            if (prevSubSnapshot) {
+              await persistOrgSubscription(prevSubSnapshot, prevMerchantSnapshot.merchantId);
+            }
             AsyncStorage.setItem(
               STORAGE_MERCHANT_KEY,
               JSON.stringify(prevMerchantSnapshot)
             ).catch(() => { });
             throw err;
           }
-          if (updates.pairingCode && (err?.status === 400 || err?.status === 409)) {
+          if (
+            err?.status === 401 ||
+            (updates.pairingCode && (err?.status === 400 || err?.status === 409))
+          ) {
+            merchantRef.current = prevMerchantSnapshot;
             setMerchant(prevMerchantSnapshot);
+            await persistAuth(prevAuthSnapshot);
+            if (prevSubSnapshot) {
+              await persistOrgSubscription(prevSubSnapshot, prevMerchantSnapshot.merchantId);
+            }
             AsyncStorage.setItem(
               STORAGE_MERCHANT_KEY,
               JSON.stringify(prevMerchantSnapshot)
@@ -2495,7 +2789,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         setSyncError(`${err?.message || 'Offline'} — QR settings saved locally.`);
       }
     },
-    [persistAuth, updateSettings, flushPendingIngest, resolveQrChannelSerialized]
+    [
+      persistAuth,
+      persistOrgSubscription,
+      resolveScopedOrgSubscription,
+      updateSettings,
+      refreshFromServer,
+      flushPendingIngest,
+      resolveQrChannelSerialized,
+    ]
   );
 
   const signInWithQr = useCallback(
@@ -2517,17 +2819,20 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         ownerPin: input.ownerPin,
         language: input.language || settingsRef.current.language,
       });
+      const activeId = (merchantRef.current.merchantId || '').trim();
+      const scopedSub = resolveScopedOrgSubscription(
+        activeId,
+        settingsRef.current.subscription
+      );
       await updateSettings({
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
         isSoundboxActive: true,
         deviceRole: 'owner',
-        ...(settingsRef.current.subscription
-          ? {}
-          : { subscription: buildDefaultSubscription(new Date()) }),
+        subscription: scopedSub,
       });
     },
-    [saveMerchantProfile, updateSettings]
+    [resolveScopedOrgSubscription, saveMerchantProfile, updateSettings]
   );
 
   const signOut = useCallback(async () => {
@@ -2564,6 +2869,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     recentTxSignaturesRef.current = [];
     transactionsRef.current = [];
     pendingIngestRef.current = [];
+    orgSubscriptionsRef.current = {};
+    merchantRef.current = EMPTY_MERCHANT;
     setPendingSyncCount(0);
     setSocketState('disconnected');
     setConnectedDevices([]);
@@ -2582,17 +2889,31 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY),
       AsyncStorage.removeItem(STORAGE_PENDING_INGEST_KEY),
       AsyncStorage.removeItem('@soundbox/saved_qrs_v1'),
+      AsyncStorage.removeItem(STORAGE_ORG_SUBSCRIPTIONS_KEY),
     ]).catch(() => { });
+    settingsRef.current = {
+      ...settingsRef.current,
+      hasCompletedOnboarding: false,
+      isSoundboxActive: false,
+      deviceRole: 'owner',
+      subscription: undefined,
+    };
     await updateSettings({
       hasCompletedOnboarding: false,
       isSoundboxActive: false,
       deviceRole: 'owner',
+      subscription: undefined,
     });
   }, [persistAuth, updateSettings]);
 
   const applyAuthenticatedSession = useCallback(
     async (
-      session: { merchant: MerchantProfile; device: RegisteredDevice; token: string },
+      session: {
+        merchant: MerchantProfile;
+        device: RegisteredDevice;
+        token: string;
+        subscription?: SubscriptionState | null;
+      },
       role: 'owner' | 'cashier',
       preferredLanguage?: VoiceLanguageCode
     ) => {
@@ -2616,13 +2937,35 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setTransactions([]);
       await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
 
+      const targetMerchantId = session.merchant.merchantId;
       merchantRef.current = session.merchant;
       setMerchant(session.merchant);
       await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
 
       const nextLang = preferredLanguage || session.merchant.language || settingsRef.current.language;
+      const serverSessionSub =
+        session.subscription &&
+        (!session.subscription.merchantId || session.subscription.merchantId === targetMerchantId)
+          ? reconcileSubscriptionState(
+              { ...session.subscription, merchantId: targetMerchantId },
+              new Date()
+            )
+          : null;
       const ensuredSub =
-        settingsRef.current.subscription || buildDefaultSubscription(new Date());
+        serverSessionSub || resolveScopedOrgSubscription(targetMerchantId);
+
+      setSubscriptionClockMs(Date.now());
+      if (isRealMerchantId(targetMerchantId)) {
+        orgSubscriptionsRef.current = {
+          ...orgSubscriptionsRef.current,
+          [targetMerchantId]: ensuredSub,
+        };
+        AsyncStorage.setItem(
+          STORAGE_ORG_SUBSCRIPTIONS_KEY,
+          JSON.stringify(orgSubscriptionsRef.current)
+        ).catch(() => { });
+      }
+
       settingsRef.current = {
         ...settingsRef.current,
         deviceRole: role,
@@ -2645,7 +2988,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       await refreshFromServer();
       return session.merchant;
     },
-    [persistAuth, updateSettings, refreshFromServer]
+    [persistAuth, resolveScopedOrgSubscription, updateSettings, refreshFromServer]
   );
 
   const checkMobileAvailable = useCallback(async (phone: string) => {
@@ -2663,6 +3006,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       merchantCode?: string;
     }) => {
       const installationId = await ensureInstallationId();
+      const preOnboardingApp = !isRealMerchantId(settingsRef.current.subscription?.merchantId)
+        ? settingsRef.current.subscription?.autopayAppId
+        : undefined;
       const session = await registerAdminOnServer(settingsRef.current.backendUrl, {
         name: input.name,
         phone: input.phone,
@@ -2671,6 +3017,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         vpa: input.vpa,
         rawQrUri: input.rawQrUri,
         merchantCode: input.merchantCode,
+        ...(preOnboardingApp ? { autopayAppId: preOnboardingApp } : {}),
         deviceName: settingsRef.current.deviceName,
         deviceId: authRef.current.deviceId || undefined,
         installationId,
@@ -3091,6 +3438,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     refreshFromServer,
     loadMoreTransactions,
     syncReportHistory,
+    fetchTransactionsForRange,
     exportCsvReport,
     simulatePayment,
     replayTransactionVoice,

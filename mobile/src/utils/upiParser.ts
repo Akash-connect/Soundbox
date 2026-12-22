@@ -41,10 +41,13 @@ export const WATCHED_UPI_APPS: WatchedUpiApp[] = [
   { packageName: 'com.snapwork.hdfc', label: 'HDFC MobileBanking', defaultEnabled: true },
   { packageName: 'com.sbi.lotusintouch', label: 'SBI YONO', defaultEnabled: true },
   { packageName: 'com.axis.mobile', label: 'Axis Mobile', defaultEnabled: true },
-  { packageName: 'com.msf.kbank.mobile', label: 'Kotak811', defaultEnabled: true },
+  { packageName: 'com.kotak.bank.mobile', label: 'Kotak Mahindra Bank', defaultEnabled: true },
+  { packageName: 'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge', label: 'Kotak811', defaultEnabled: true },
+  { packageName: 'com.msf.kbank.mobile', label: 'Kotak Bank (Legacy)', defaultEnabled: true },
   { packageName: 'com.google.android.apps.messaging', label: 'Bank SMS (Google Messages)', defaultEnabled: true },
   { packageName: 'com.samsung.android.messaging', label: 'Bank SMS (Samsung)', defaultEnabled: true },
   { packageName: 'com.android.mms', label: 'Bank SMS (System)', defaultEnabled: true },
+  { packageName: 'com.android.messaging', label: 'Bank SMS (AOSP)', defaultEnabled: true },
   { packageName: 'com.oplus.mms', label: 'Bank SMS (Realme/OnePlus/Oppo)', defaultEnabled: true },
   { packageName: 'com.coloros.mms', label: 'Bank SMS (ColorOS)', defaultEnabled: true },
   { packageName: 'com.miui.mms', label: 'Bank SMS (Xiaomi)', defaultEnabled: true },
@@ -105,11 +108,14 @@ const PACKAGE_TO_APP: Record<string, string> = {
   'com.sbi.lotusintouch': 'SBI UPI',
   'com.sbi.upi': 'SBI UPI',
   'com.axis.mobile': 'Axis UPI',
+  'com.kotak.bank.mobile': 'Kotak UPI',
+  'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge': 'Kotak UPI',
   'com.msf.kbank.mobile': 'Kotak UPI',
   'sms.bank': 'Bank SMS',
   'com.google.android.apps.messaging': 'Bank SMS',
   'com.samsung.android.messaging': 'Bank SMS',
   'com.android.mms': 'Bank SMS',
+  'com.android.messaging': 'Bank SMS',
   'com.oplus.mms': 'Bank SMS',
   'com.coloros.mms': 'Bank SMS',
   'com.oneplus.mms': 'Bank SMS',
@@ -277,7 +283,8 @@ const STOP_SENDER_WORDS = new Set([
   'google pay for business', 'gpay', 'paytm', 'paytm business', 'paytm for business',
   'bhim', 'bhim upi', 'bharatpe', 'amazon', 'amazon pay', 'cred', 'whatsapp',
   'whatsapp pay', 'navi', 'super.money', 'sbi', 'hdfc', 'hdfc bank', 'icici',
-  'icici bank', 'axis', 'axis bank', 'kotak', 'bank sms', 'sms', 'unknown',
+  'icici bank', 'axis', 'axis bank', 'kotak', 'kotak bank', 'kotak mahindra',
+  'kotak mahindra bank', 'kotak811', 'kotakb', 'bank sms', 'sms', 'unknown',
   'date', 'upi user', 'dear', 'dear customer', 'dear upi user', 'money received',
   'payment received', 'credit alert', 'transaction', 'received', 'sent', 'paid',
 ]);
@@ -467,24 +474,47 @@ export function resolveSenderDisplayName(tx: {
   return 'Customer';
 }
 
+function inferSmsBankName(lowerText: string): string {
+  if (/\bkotak(?:811|b|\s+mahindra|\s+bank)?\b|\bkbank\b/.test(lowerText)) return 'Kotak Bank';
+  if (/\bhdfc(?:\s+bank)?\b/.test(lowerText)) return 'HDFC Bank';
+  if (/\bicici(?:\s+bank)?\b/.test(lowerText)) return 'ICICI Bank';
+  if (/\b(?:sbi|state\s+bank(?:\s+of\s+india)?)\b/.test(lowerText)) return 'SBI';
+  if (/\baxis(?:\s+bank)?\b/.test(lowerText)) return 'Axis Bank';
+  return 'Bank SMS';
+}
+
 export function inferAppName(packageName?: string, text?: string): string {
-  if (packageName && PACKAGE_TO_APP[packageName]) {
-    return PACKAGE_TO_APP[packageName];
+  const pkg = String(packageName || '').trim();
+  const lowerText = String(text || '').toLowerCase();
+
+  if (pkg && SMS_NOTIFICATION_PACKAGES.has(pkg)) {
+    return inferSmsBankName(lowerText);
   }
-  const combined = `${packageName || ''} ${text || ''}`.toLowerCase();
-  if (combined.includes('phonepe')) return 'PhonePe';
-  if (combined.includes('gpay') || combined.includes('google pay')) return 'Google Pay';
-  if (combined.includes('paytm')) return 'Paytm';
-  if (combined.includes('bharatpe')) return 'BharatPe';
-  if (combined.includes('bhim')) return 'BHIM';
-  if (combined.includes('amazon')) return 'Amazon Pay';
-  if (combined.includes('cred')) return 'CRED';
-  if (combined.includes('whatsapp')) return 'WhatsApp Pay';
-  if (combined.includes('navi')) return 'Navi';
-  if (combined.includes('super.money') || combined.includes('supermoney')) return 'super.money';
-  if (combined.includes('mobikwik')) return 'MobiKwik';
-  if (combined.includes('airtel')) return 'Airtel Pay';
-  if (combined.includes('a/c') || combined.includes('acct') || combined.includes('account')) return 'Bank SMS';
+  if (pkg && PACKAGE_TO_APP[pkg]) {
+    return PACKAGE_TO_APP[pkg];
+  }
+
+  const combined = `${pkg} ${lowerText}`.toLowerCase();
+  if (/\bphonepe\b/.test(combined)) return 'PhonePe';
+  if (/\b(?:gpay|google\s*pay)\b/.test(combined)) return 'Google Pay';
+  if (/\bpaytm\b/.test(combined)) return 'Paytm';
+  if (/\bbharatpe\b/.test(combined)) return 'BharatPe';
+  if (/\bbhim\b/.test(combined)) return 'BHIM';
+  if (/\bamazon(?:\s*pay)?\b/.test(combined)) return 'Amazon Pay';
+  // Match whole-word CRED app only (never match "credited" or "credit")
+  if (/\bcred(?:\s*(?:upi|pay))?\b/.test(combined) || combined.includes('dreamplug')) return 'CRED';
+  if (/\bwhatsapp(?:\s*pay)?\b/.test(combined)) return 'WhatsApp Pay';
+  if (/\bnavi(?:\s+upi)?\b/.test(combined)) return 'Navi';
+  if (/super\.money|\bsupermoney\b/.test(combined)) return 'super.money';
+  if (/\bmobikwik\b/.test(combined)) return 'MobiKwik';
+  if (/\bairtel(?:\s*(?:pay|payments\s*bank|thanks))?\b/.test(combined)) return 'Airtel Pay';
+  if (/\b(?:jiopay|jio\s*pay)\b/.test(combined)) return 'JioPay';
+  if (/\bkotak(?:811|b|\s+mahindra|\s+bank)?\b|\bkbank\b/.test(combined)) return 'Kotak UPI';
+  if (/\bhdfc(?:\s+bank|\s+upi)?\b/.test(combined)) return 'HDFC UPI';
+  if (/\bicici(?:\s+bank|\s+upi)?\b/.test(combined)) return 'ICICI UPI';
+  if (/\b(?:sbi|yono)\b/.test(combined)) return 'SBI UPI';
+  if (/\baxis(?:\s+bank|\s+upi)?\b/.test(combined)) return 'Axis UPI';
+  if (/\ba\/?c\b|\bacct?\b|\baccount\b/.test(combined)) return inferSmsBankName(lowerText);
   return 'UPI';
 }
 
@@ -919,8 +949,17 @@ export function inferQrProviderFromVpa(vpa?: string): QrProviderInference {
   if (['axisbank', 'axis'].includes(handle)) {
     return { label: 'Axis Bank', handle, packages: ['com.axis.mobile'], isBankHandle: true };
   }
-  if (['kotak', 'kmbl', 'kotak811'].includes(handle)) {
-    return { label: 'Kotak Bank', handle, packages: ['com.msf.kbank.mobile'], isBankHandle: true };
+  if (['kotak', 'kmbl', 'kotak811', 'kbl'].includes(handle)) {
+    return {
+      label: 'Kotak Bank',
+      handle,
+      packages: [
+        'com.kotak.bank.mobile',
+        'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
+        'com.msf.kbank.mobile',
+      ],
+      isBankHandle: true,
+    };
   }
 
   if (handle === 'cnrb') {
@@ -1058,6 +1097,11 @@ function isListenerSource(source?: string): boolean {
   return s === 'android-listener' || s === 'fcm-push' || s === 'cloud-sync';
 }
 
+function isBankOrSmsChannel(appName?: string): boolean {
+  const clean = String(appName || '').trim().toLowerCase();
+  return clean === 'bank sms' || clean === 'sbi' || clean.endsWith(' bank');
+}
+
 export function isNearDuplicatePayment(
   a: DedupCandidate,
   b: DedupCandidate,
@@ -1099,8 +1143,8 @@ export function isNearDuplicatePayment(
   const payerA = String(a.payerName || '').trim().toLowerCase();
   const payerB = String(b.payerName || '').trim().toLowerCase();
   const distinctNamedPayers =
-    appA !== 'bank sms' &&
-    appB !== 'bank sms' &&
+    !isBankOrSmsChannel(appA) &&
+    !isBankOrSmsChannel(appB) &&
     payerA.length > 0 &&
     payerB.length > 0 &&
     payerA !== 'customer' &&

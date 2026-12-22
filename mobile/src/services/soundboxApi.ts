@@ -327,6 +327,7 @@ export async function resolveQrChannelOnServer(
   device: RegisteredDevice;
   token: string;
   created?: boolean;
+  subscription?: SubscriptionState | null;
 }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/resolve-qr`, {
@@ -379,7 +380,12 @@ export async function pairByCodeOnServer(
   deviceName = 'Cashier Phone',
   deviceId?: string,
   installationId?: string
-): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
     method: 'POST',
@@ -404,7 +410,12 @@ export async function pairByMobileOnServer(
   deviceName = 'Cashier Phone',
   deviceId?: string,
   installationId?: string
-): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/pair`, {
     method: 'POST',
@@ -432,7 +443,12 @@ export async function pairCashierOnServer(
     deviceId?: string;
     installationId?: string;
   }
-): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const cleanMobile = payload.mobileNumber.replace(/\D/g, '').slice(-10);
   const cleanCode = payload.pairingCode
@@ -519,11 +535,17 @@ export async function registerAdminOnServer(
     vpa: string;
     rawQrUri?: string;
     merchantCode?: string;
+    autopayAppId?: UpiAutopayAppId;
     deviceName?: string;
     deviceId?: string;
     installationId?: string;
   }
-): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/auth/register`, {
     method: 'POST',
@@ -548,7 +570,12 @@ export async function loginAdminOnServer(
     deviceId?: string;
     installationId?: string;
   }
-): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/auth/login`, {
     method: 'POST',
@@ -603,7 +630,12 @@ export async function resetAdminPasswordOnServer(
     deviceId?: string;
     installationId?: string;
   }
-): Promise<{ merchant: MerchantProfile; device: RegisteredDevice; token: string }> {
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/auth/forgot-password/reset`, {
     method: 'POST',
@@ -682,6 +714,7 @@ export async function fetchCurrentSubscriptionFromServer(
   merchantId: string,
   authToken?: string | null
 ): Promise<{
+  merchantId?: string;
   subscription: SubscriptionState | null;
   razorpayConfigured: boolean;
   keyId: string | null;

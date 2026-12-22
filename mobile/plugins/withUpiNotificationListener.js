@@ -191,7 +191,8 @@ object UpiTextParser {
         "google pay for business", "gpay", "paytm", "paytm business", "paytm for business",
         "bhim", "bhim upi", "bharatpe", "amazon", "amazon pay", "cred", "whatsapp",
         "whatsapp pay", "navi", "super.money", "sbi", "hdfc", "hdfc bank", "icici",
-        "icici bank", "axis", "axis bank", "kotak", "bank sms", "sms", "unknown",
+        "icici bank", "axis", "axis bank", "kotak", "kotak bank", "kotak mahindra",
+        "kotak mahindra bank", "kotak811", "kotakb", "bank sms", "sms", "unknown",
         "date", "upi user", "dear", "dear customer", "dear upi user", "money received",
         "payment received", "credit alert", "transaction", "received", "sent", "paid"
     )
@@ -353,8 +354,24 @@ object UpiTextParser {
         return "Customer"
     }
 
+    private fun inferSmsBankName(lowerText: String): String {
+        return when {
+            Regex("""\\bkotak(?:811|b|\\s+mahindra|\\s+bank)?\\b|\\bkbank\\b""").containsMatchIn(lowerText) -> "Kotak Bank"
+            Regex("""\\bhdfc(?:\\s+bank)?\\b""").containsMatchIn(lowerText) -> "HDFC Bank"
+            Regex("""\\bicici(?:\\s+bank)?\\b""").containsMatchIn(lowerText) -> "ICICI Bank"
+            Regex("""\\b(?:sbi|state\\s+bank(?:\\s+of\\s+india)?)\\b""").containsMatchIn(lowerText) -> "SBI"
+            Regex("""\\baxis(?:\\s+bank)?\\b""").containsMatchIn(lowerText) -> "Axis Bank"
+            else -> "Bank SMS"
+        }
+    }
+
     fun inferAppName(packageName: String, text: String): String {
-        return when (packageName) {
+        val cleanPkg = packageName.trim()
+        val lowerText = text.lowercase(Locale.ROOT)
+        if (cleanPkg.isNotEmpty() && SMS_PACKAGES.contains(cleanPkg.lowercase(Locale.ROOT))) {
+            return inferSmsBankName(lowerText)
+        }
+        return when (cleanPkg) {
             "com.phonepe.app.business", "com.phonepe.app" -> "PhonePe"
             "com.google.android.apps.nbu.paisa.user",
             "com.google.android.apps.nbu.paisa.merchant" -> "Google Pay"
@@ -375,29 +392,31 @@ object UpiTextParser {
             "com.snapwork.hdfc", "com.hdfcbank.payzapp" -> "HDFC UPI"
             "com.sbi.lotusintouch", "com.sbi.upi" -> "SBI UPI"
             "com.axis.mobile" -> "Axis UPI"
+            "com.kotak.bank.mobile",
+            "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge",
             "com.msf.kbank.mobile" -> "Kotak UPI"
-            "sms.bank",
-            "com.google.android.apps.messaging",
-            "com.samsung.android.messaging",
-            "com.android.mms",
-            "com.oplus.mms",
-            "com.coloros.mms",
-            "com.oneplus.mms",
-            "com.miui.mms",
-            "com.vivo.mms" -> "Bank SMS"
             else -> {
-                val lower = (packageName + " " + text).lowercase(Locale.ROOT)
+                val combined = (cleanPkg + " " + lowerText).lowercase(Locale.ROOT)
                 when {
-                    lower.contains("phonepe") -> "PhonePe"
-                    lower.contains("gpay") || lower.contains("google pay") -> "Google Pay"
-                    lower.contains("paytm") -> "Paytm"
-                    lower.contains("bharatpe") -> "BharatPe"
-                    lower.contains("bhim") -> "BHIM"
-                    lower.contains("amazon") -> "Amazon Pay"
-                    lower.contains("cred") -> "CRED"
-                    lower.contains("whatsapp") -> "WhatsApp Pay"
-                    lower.contains("navi") -> "Navi"
-                    lower.contains("a/c") || lower.contains("acct") || lower.contains("account") -> "Bank SMS"
+                    Regex("""\\bphonepe\\b""").containsMatchIn(combined) -> "PhonePe"
+                    Regex("""\\b(?:gpay|google\\s*pay)\\b""").containsMatchIn(combined) -> "Google Pay"
+                    Regex("""\\bpaytm\\b""").containsMatchIn(combined) -> "Paytm"
+                    Regex("""\\bbharatpe\\b""").containsMatchIn(combined) -> "BharatPe"
+                    Regex("""\\bbhim\\b""").containsMatchIn(combined) -> "BHIM"
+                    Regex("""\\bamazon(?:\\s*pay)?\\b""").containsMatchIn(combined) -> "Amazon Pay"
+                    Regex("""\\bcred(?:\\s*(?:upi|pay))?\\b""").containsMatchIn(combined) || combined.contains("dreamplug") -> "CRED"
+                    Regex("""\\bwhatsapp(?:\\s*pay)?\\b""").containsMatchIn(combined) -> "WhatsApp Pay"
+                    Regex("""\\bnavi(?:\\s+upi)?\\b""").containsMatchIn(combined) -> "Navi"
+                    Regex("""super\\.money|\\bsupermoney\\b""").containsMatchIn(combined) -> "super.money"
+                    Regex("""\\bmobikwik\\b""").containsMatchIn(combined) -> "MobiKwik"
+                    Regex("""\\bairtel(?:\\s*(?:pay|payments\\s*bank|thanks))?\\b""").containsMatchIn(combined) -> "Airtel Pay"
+                    Regex("""\\b(?:jiopay|jio\\s*pay)\\b""").containsMatchIn(combined) -> "JioPay"
+                    Regex("""\\bkotak(?:811|b|\\s+mahindra|\\s+bank)?\\b|\\bkbank\\b""").containsMatchIn(combined) -> "Kotak UPI"
+                    Regex("""\\bhdfc(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined) -> "HDFC UPI"
+                    Regex("""\\bicici(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined) -> "ICICI UPI"
+                    Regex("""\\b(?:sbi|yono)\\b""").containsMatchIn(combined) -> "SBI UPI"
+                    Regex("""\\baxis(?:\\s+bank|\\s+upi)?\\b""").containsMatchIn(combined) -> "Axis UPI"
+                    Regex("""\\ba/?c\\b|\\bacct?\\b|\\baccount\\b""").containsMatchIn(combined) -> inferSmsBankName(lowerText)
                     else -> "UPI"
                 }
             }
@@ -2350,9 +2369,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
         }
 
         private fun isSmsSignalSource(pkgOrApp: String): Boolean {
-            val lower = pkgOrApp.lowercase()
+            val lower = pkgOrApp.trim().lowercase(Locale.ROOT)
             return lower == "sms.bank" ||
                 lower == "bank sms" ||
+                lower == "sbi" ||
+                lower.endsWith(" bank") ||
                 lower.contains("messaging") ||
                 lower.contains(".mms")
         }
@@ -3109,7 +3130,10 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                     "com.paytm.business",
                     "in.org.npci.upiapp",
                     "in.amazon.mShop.android.shopping",
-                    "com.amazon.mShop.android.shopping"
+                    "com.amazon.mShop.android.shopping",
+                    "com.kotak.bank.mobile",
+                    "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge",
+                    "com.msf.kbank.mobile"
                 )
 
                 val upiIntent = Intent(Intent.ACTION_VIEW, Uri.parse("upi://pay?pa=test@upi&pn=Merchant&cu=INR"))
@@ -3165,7 +3189,10 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                     "com.jio.myjio",
                     "com.freecharge.android",
                     "com.fampay.in",
-                    "com.flipkart.android"
+                    "com.flipkart.android",
+                    "com.kotak.bank.mobile",
+                    "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge",
+                    "com.msf.kbank.mobile"
                 )
                 for (knownPkg in knownPaymentPackages) {
                     if (knownPkg == selfPkg || !seen.add(knownPkg)) continue
@@ -3725,6 +3752,9 @@ module.exports = function withUpiNotificationListener(config) {
             'com.freecharge.android',
             'com.fampay.in',
             'com.flipkart.android',
+            'com.kotak.bank.mobile',
+            'com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge',
+            'com.msf.kbank.mobile',
         ];
         const queriesBlock = manifest.queries[0] || {};
         if (!manifest.queries[0]) {

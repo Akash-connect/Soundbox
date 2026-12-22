@@ -37,6 +37,7 @@ export interface SubscriptionInvoice {
 }
 
 export interface SubscriptionState {
+  merchantId?: string;
   planId: SubscriptionPlanId;
   status: SubscriptionStatus;
   billingMode?: SubscriptionBillingMode;

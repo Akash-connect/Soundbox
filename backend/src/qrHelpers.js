@@ -103,7 +103,10 @@ export function findNearDuplicateTransaction(
   const incomingRawNorm = normalizeTextToken(rawText);
   const incomingPayerNorm = normalizeTextToken(payerName);
   const incomingAppNorm = normalizeTextToken(appName);
-  const incomingIsSms = incomingAppNorm === 'bank sms';
+  const incomingIsSms =
+    incomingAppNorm === 'bank sms' ||
+    incomingAppNorm === 'sbi' ||
+    incomingAppNorm.endsWith(' bank');
 
   for (const row of existingRows) {
     const rowCents = Math.round(Number(row.amount) * 100);
@@ -124,7 +127,10 @@ export function findNearDuplicateTransaction(
     }
 
     const rowAppNorm = normalizeTextToken(row.appName);
-    const rowIsSms = rowAppNorm === 'bank sms';
+    const rowIsSms =
+      rowAppNorm === 'bank sms' ||
+      rowAppNorm === 'sbi' ||
+      rowAppNorm.endsWith(' bank');
     const rowPayerNorm = normalizeTextToken(row.payerName);
     const hasDistinctNamedPayers =
       !incomingIsSms &&

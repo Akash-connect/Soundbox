@@ -158,6 +158,63 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     }
   });
 
+  async function ensureOrgSubscription(merchantId, { autopayAppId } = {}) {
+    const id = String(merchantId || '').trim();
+    if (!id) return null;
+
+    let subscription = await store.getMerchantSubscription(id);
+    if (!subscription && !id.startsWith('local_') && id !== 'demo-merchant') {
+      const authRec = await store.getMerchantAuthRecord(id);
+      if (authRec) {
+        const cleanUpiApp = ['paytm', 'phonepe', 'gpay', 'upi'].includes(autopayAppId)
+          ? autopayAppId
+          : 'paytm';
+        const nowMs = Date.now();
+        const trialStartIso = new Date(nowMs).toISOString();
+        const trialEndIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+        subscription = await store.upsertMerchantSubscription(id, {
+          planId: 'trial',
+          status: 'trial',
+          billingMode: 'autopay',
+          preferredMethod: 'any',
+          autopayAppId: cleanUpiApp,
+          trialStartedAt: trialStartIso,
+          trialEndsAt: trialEndIso,
+          currentPeriodStart: trialStartIso,
+          currentPeriodEnd: trialEndIso,
+          autoRenew: true,
+        });
+      }
+    }
+
+    if (subscription) {
+      const nowMs = Date.now();
+      const endIso =
+        subscription.status === 'trial'
+          ? subscription.trialEndsAt || subscription.currentPeriodEnd
+          : subscription.currentPeriodEnd;
+      const endMs = endIso ? new Date(endIso).getTime() : NaN;
+      const shouldExpire =
+        (subscription.status === 'trial' ||
+          subscription.status === 'active' ||
+          subscription.status === 'cancelled') &&
+        Number.isFinite(endMs) &&
+        nowMs >= endMs;
+      if (shouldExpire) {
+        subscription = await store.upsertMerchantSubscription(id, {
+          status: 'expired',
+          currentPeriodEnd: new Date(endMs).toISOString(),
+          ...(subscription.status === 'cancelled' ? { autoRenew: false } : {}),
+        });
+      }
+      if (!subscription.merchantId) {
+        subscription = { ...subscription, merchantId: id };
+      }
+    }
+
+    return subscription;
+  }
+
   app.get('/health', async (_req, res) => {
     try {
       await store.ping();
@@ -224,6 +281,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         vpa,
         rawQrUri,
         merchantCode = '',
+        autopayAppId,
         deviceName = 'Mobile Device',
         deviceId,
         installationId,
@@ -247,21 +305,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         merchantCode,
       });
 
-      const existingSub = await store.getMerchantSubscription(merchant.merchantId);
-      if (!existingSub) {
-        const nowMs = Date.now();
-        const trialEndIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
-        const trialStartIso = new Date(nowMs).toISOString();
-        await store.upsertMerchantSubscription(merchant.merchantId, {
-          planId: 'trial',
-          status: 'trial',
-          trialStartedAt: trialStartIso,
-          trialEndsAt: trialEndIso,
-          currentPeriodStart: trialStartIso,
-          currentPeriodEnd: trialEndIso,
-          autoRenew: true,
-        });
-      }
+      const subscription = await ensureOrgSubscription(merchant.merchantId, {
+        autopayAppId,
+      });
 
       const device = await store.registerDevice({
         deviceId: deviceId || undefined,
@@ -280,7 +326,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         jwtSecret
       );
 
-      res.status(201).json({ merchant, device, token });
+      res.status(201).json({ merchant, device, token, subscription });
     } catch (err) {
       res.status(err.statusCode || 400).json({ error: err.message });
     }
@@ -322,6 +368,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         role: 'owner',
       });
 
+      const subscription = await ensureOrgSubscription(merchant.merchantId);
+
       const token = signJwt(
         {
           merchantId: merchant.merchantId,
@@ -331,7 +379,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         jwtSecret
       );
 
-      res.json({ merchant, device, token });
+      res.json({ merchant, device, token, subscription });
     } catch (err) {
       res.status(err.statusCode || 400).json({ error: err.message });
     }
@@ -434,7 +482,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         jwtSecret
       );
 
-      res.json({ merchant: updatedMerchant, device, token });
+      const subscription = await ensureOrgSubscription(updatedMerchant.merchantId);
+      res.json({ merchant: updatedMerchant, device, token, subscription });
     } catch (err) {
       res.status(err.statusCode || 400).json({ error: err.message });
     }
@@ -660,6 +709,22 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           req.auth.merchantId === existing.merchantId &&
           req.auth.role === 'owner';
 
+        if (!alreadyOwnerOnThisMerchant && authRec?.owner_password_hash) {
+          if (!authRec?.owner_pin_hash || !ownerPin || !verifyPin(ownerPin, authRec.owner_pin_hash)) {
+            return res.status(401).json({
+              error: authRec?.owner_pin_hash
+                ? ownerPin
+                  ? 'Incorrect Owner PIN for this Shop Admin account'
+                  : 'This UPI ID belongs to a registered Shop Admin. Enter Owner PIN or log in with Admin mobile & password.'
+                : 'This UPI ID belongs to a registered Shop Admin. Please sign in with Admin mobile & password.',
+              requiresPin: Boolean(authRec?.owner_pin_hash),
+              requiresAdminLogin: !authRec?.owner_pin_hash,
+              merchantId: existing.merchantId,
+              businessName: existing.businessName,
+            });
+          }
+        }
+
         if (authRec?.owner_pin_hash && !alreadyOwnerOnThisMerchant) {
           if (!ownerPin || !verifyPin(ownerPin, authRec.owner_pin_hash)) {
             return res.status(401).json({
@@ -713,6 +778,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         role: 'owner',
       });
 
+      const subscription = await ensureOrgSubscription(merchant.merchantId);
+
       const token = signJwt(
         {
           merchantId: merchant.merchantId,
@@ -722,7 +789,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         jwtSecret
       );
 
-      res.json({ merchant, device, token, created });
+      res.json({ merchant, device, token, created, subscription });
     } catch (err) {
       res.status(err.statusCode || 400).json({ error: err.message });
     }
@@ -769,6 +836,8 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       cashierPhone: normalizedCashierPhone,
     });
 
+    const subscription = await ensureOrgSubscription(merchant.merchantId);
+
     const token = signJwt(
       {
         merchantId: merchant.merchantId,
@@ -778,7 +847,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       jwtSecret
     );
 
-    res.json({ merchant, device, token });
+    res.json({ merchant, device, token, subscription });
   });
 
   app.get('/api/devices', async (req, res) => {
@@ -1017,29 +1086,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     if (!requireMerchantAccess(req, res, merchantId)) return;
 
     try {
-      let subscription = await store.getMerchantSubscription(merchantId);
-      if (subscription) {
-        const nowMs = Date.now();
-        const endIso =
-          subscription.status === 'trial'
-            ? subscription.trialEndsAt || subscription.currentPeriodEnd
-            : subscription.currentPeriodEnd;
-        const endMs = endIso ? new Date(endIso).getTime() : NaN;
-        const shouldExpire =
-          (subscription.status === 'trial' ||
-            subscription.status === 'active' ||
-            subscription.status === 'cancelled') &&
-          Number.isFinite(endMs) &&
-          nowMs >= endMs;
-        if (shouldExpire) {
-          subscription = await store.upsertMerchantSubscription(merchantId, {
-            status: 'expired',
-            currentPeriodEnd: new Date(endMs).toISOString(),
-            ...(subscription.status === 'cancelled' ? { autoRenew: false } : {}),
-          });
-        }
-      }
+      const subscription = await ensureOrgSubscription(merchantId);
       res.json({
+        merchantId,
         subscription,
         razorpayConfigured: razorpay.isConfigured(),
         keyId: razorpay.isConfigured() ? razorpay.keyId : null,
@@ -1147,6 +1196,42 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
     if (!paymentId || !signature || (!subscriptionId && !orderId)) {
       return res.status(400).json({ error: 'Missing Razorpay payment verification fields' });
+    }
+
+    const existingOrgSub = await store.getMerchantSubscription(cleanMerchantId);
+    if (subscriptionId) {
+      const subOwner =
+        typeof store.findMerchantIdByGatewaySubscriptionId === 'function'
+          ? await store.findMerchantIdByGatewaySubscriptionId(subscriptionId)
+          : null;
+      if (subOwner && subOwner !== cleanMerchantId) {
+        return res.status(403).json({ error: 'Subscription belongs to another organization' });
+      }
+      if (
+        existingOrgSub?.gatewaySubscriptionId &&
+        existingOrgSub.gatewaySubscriptionId !== subscriptionId
+      ) {
+        return res.status(403).json({ error: 'Subscription does not match this shop checkout session' });
+      }
+    }
+    if (orderId) {
+      const orderOwner =
+        typeof store.findMerchantIdByGatewayOrderId === 'function'
+          ? await store.findMerchantIdByGatewayOrderId(orderId)
+          : null;
+      if (orderOwner && orderOwner !== cleanMerchantId) {
+        return res.status(403).json({ error: 'Order belongs to another organization' });
+      }
+      if (existingOrgSub?.gatewayOrderId && existingOrgSub.gatewayOrderId !== orderId) {
+        return res.status(403).json({ error: 'Order does not match this shop checkout session' });
+      }
+    }
+    const paymentOwner =
+      typeof store.findMerchantIdByExternalPaymentId === 'function'
+        ? await store.findMerchantIdByExternalPaymentId(paymentId)
+        : null;
+    if (paymentOwner && paymentOwner !== cleanMerchantId) {
+      return res.status(403).json({ error: 'Payment ID already belongs to another organization' });
     }
 
     const secret = razorpay.keySecret;

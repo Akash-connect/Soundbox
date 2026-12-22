@@ -1303,3 +1303,220 @@ test('1-day trial created on register expires cleanly on /api/subscriptions/curr
     await srv.close();
   }
 });
+
+test('Strict org isolation keeps subscriptions separated across accounts, QR VPAs, and payment replays', async () => {
+  const mockFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (url.endsWith('/orders')) {
+      return new Response(
+        JSON.stringify({
+          id: `order_${body?.notes?.merchantId || 'x'}`,
+          amount: body.amount,
+          currency: 'INR',
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  };
+
+  const razorpayBilling = new RazorpayBillingClient({
+    keyId: 'rzp_test_iso_key',
+    keySecret: 'rzp_test_iso_secret',
+    fetchImpl: mockFetch,
+  });
+
+  const srv = await startTestServer({
+    allowUnauthenticatedDemo: false,
+    razorpayBilling,
+  });
+
+  try {
+    // 1. Register Shop A and Shop B separately
+    const regARes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Alpha Mart',
+        phone: '9810000001',
+        password: 'AlphaPass@1',
+        language: 'en-IN',
+        vpa: 'alphamart@ybl',
+        autopayAppId: 'phonepe',
+      }),
+    });
+    assert.equal(regARes.status, 201);
+    const shopA = await regARes.json();
+    assert.equal(shopA.subscription.merchantId, shopA.merchant.merchantId);
+    assert.equal(shopA.subscription.status, 'trial');
+    assert.equal(shopA.subscription.autopayAppId, 'phonepe');
+
+    const regBRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Beta Dairy',
+        phone: '9810000002',
+        password: 'BetaPass@1',
+        language: 'hi-IN',
+        vpa: 'betadairy@okaxis',
+      }),
+    });
+    assert.equal(regBRes.status, 201);
+    const shopB = await regBRes.json();
+    assert.notEqual(shopA.merchant.merchantId, shopB.merchant.merchantId);
+    assert.equal(shopB.subscription.merchantId, shopB.merchant.merchantId);
+    assert.equal(shopB.subscription.status, 'trial');
+
+    const headersA = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${shopA.token}`,
+    };
+    const headersB = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${shopB.token}`,
+    };
+
+    // 2. Activate Annual Pro ONLY on Shop A
+    const chkARes = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/checkout`, {
+      method: 'POST',
+      headers: headersA,
+      body: JSON.stringify({
+        merchantId: shopA.merchant.merchantId,
+        planId: 'annual',
+        billingMode: 'manual',
+        preferredMethod: 'upi',
+        preferredUpiApp: 'phonepe',
+        amountOverride: 599,
+      }),
+    });
+    assert.equal(chkARes.status, 200);
+    const chkAData = await chkARes.json();
+    const sigA = crypto
+      .createHmac('sha256', 'rzp_test_iso_secret')
+      .update(`${chkAData.orderId}|pay_iso_shopA_1`)
+      .digest('hex');
+
+    const verARes = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/verify`, {
+      method: 'POST',
+      headers: headersA,
+      body: JSON.stringify({
+        merchantId: shopA.merchant.merchantId,
+        planId: 'annual',
+        billingMode: 'manual',
+        preferredMethod: 'upi',
+        preferredUpiApp: 'phonepe',
+        amountRupees: 599,
+        razorpay_payment_id: 'pay_iso_shopA_1',
+        razorpay_order_id: chkAData.orderId,
+        razorpay_signature: sigA,
+      }),
+    });
+    assert.equal(verARes.status, 200);
+    const verAData = await verARes.json();
+    assert.equal(verAData.subscription.merchantId, shopA.merchant.merchantId);
+    assert.equal(verAData.subscription.planId, 'annual');
+    assert.equal(verAData.subscription.status, 'active');
+
+    // 3. Shop B strictly remains on its own 1-day trial
+    const subBRes = await fetch(
+      `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(shopB.merchant.merchantId)}`,
+      { headers: headersB }
+    );
+    assert.equal(subBRes.status, 200);
+    const subBData = await subBRes.json();
+    assert.equal(subBData.subscription.merchantId, shopB.merchant.merchantId);
+    assert.equal(subBData.subscription.planId, 'trial');
+    assert.equal(subBData.subscription.status, 'trial');
+
+    // 4. Shop B cannot read or mutate Shop A's subscription
+    const crossRead = await fetch(
+      `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(shopA.merchant.merchantId)}`,
+      { headers: headersB }
+    );
+    assert.equal(crossRead.status, 403);
+
+    const crossCheckout = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/checkout`, {
+      method: 'POST',
+      headers: headersB,
+      body: JSON.stringify({
+        merchantId: shopA.merchant.merchantId,
+        planId: 'annual',
+        billingMode: 'manual',
+      }),
+    });
+    assert.equal(crossCheckout.status, 403);
+
+    // 5. Shop B cannot replay Shop A's payment_id / order_id onto Shop B
+    const replayVerify = await fetch(`${srv.baseUrl}/api/subscriptions/razorpay/verify`, {
+      method: 'POST',
+      headers: headersB,
+      body: JSON.stringify({
+        merchantId: shopB.merchant.merchantId,
+        planId: 'annual',
+        billingMode: 'manual',
+        amountRupees: 599,
+        razorpay_payment_id: 'pay_iso_shopA_1',
+        razorpay_order_id: chkAData.orderId,
+        razorpay_signature: sigA,
+      }),
+    });
+    assert.equal(replayVerify.status, 403);
+
+    // 6. Another user cannot hijack Shop A or its Annual Pro plan via /api/merchants/resolve-qr
+    const hijackQr = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'alphamart@ybl',
+        businessName: 'Hijacker',
+      }),
+    });
+    assert.equal(hijackQr.status, 401);
+    const hijackBody = await hijackQr.json();
+    assert.equal(hijackBody.requiresAdminLogin, true);
+
+    // 7. New standalone QR merchant gets its own isolated trial subscription
+    const freshQrRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'freshqrshop@paytm',
+        businessName: 'Fresh QR Shop',
+      }),
+    });
+    assert.equal(freshQrRes.status, 200);
+    const freshQr = await freshQrRes.json();
+    assert.notEqual(freshQr.merchant.merchantId, shopA.merchant.merchantId);
+    assert.equal(freshQr.subscription.merchantId, freshQr.merchant.merchantId);
+    assert.equal(freshQr.subscription.planId, 'trial');
+    assert.equal(freshQr.subscription.status, 'trial');
+
+    // 8. Admin login for Shop B returns Shop B's own trial, while Cashier paired to Shop A inherits Shop A's Annual Pro
+    const loginBRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9810000002', password: 'BetaPass@1' }),
+    });
+    assert.equal(loginBRes.status, 200);
+    const loginB = await loginBRes.json();
+    assert.equal(loginB.subscription.merchantId, shopB.merchant.merchantId);
+    assert.equal(loginB.subscription.status, 'trial');
+
+    const pairARes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cashierPhone: '9810000099',
+        pairingCode: shopA.merchant.pairingCode,
+      }),
+    });
+    assert.equal(pairARes.status, 200);
+    const pairA = await pairARes.json();
+    assert.equal(pairA.subscription.merchantId, shopA.merchant.merchantId);
+    assert.equal(pairA.subscription.planId, 'annual');
+    assert.equal(pairA.subscription.status, 'active');
+  } finally {
+    await srv.close();
+  }
+});
