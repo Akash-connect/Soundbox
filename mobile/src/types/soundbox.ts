@@ -197,6 +197,7 @@ export type AndroidListenerPermissionStatus =
 
 export interface SavedShopQr {
   id: string;
+  merchantId?: string;
   vpa: string;
   businessName: string;
   merchantCode?: string;

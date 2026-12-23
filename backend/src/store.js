@@ -648,6 +648,62 @@ export class SoundboxStore {
     return Object.values(this.data.devices).filter((d) => d.merchantId === merchantId);
   }
 
+  async getDeviceById(deviceId) {
+    const id = String(deviceId || '').trim();
+    if (!id) return null;
+    return this.data.devices[id] || null;
+  }
+
+  async assignDeviceMerchant({ deviceId, currentMerchantId = null, targetMerchantId }) {
+    const cleanDeviceId = String(deviceId || '').trim();
+    const cleanTargetMerchantId = String(targetMerchantId || '').trim();
+    if (!cleanDeviceId || !cleanTargetMerchantId) {
+      throw new Error('deviceId and targetMerchantId are required');
+    }
+    await this.getOrCreateMerchant(cleanTargetMerchantId);
+    const dev = this.data.devices[cleanDeviceId];
+    if (!dev || dev.revoked) return null;
+    if (currentMerchantId && dev.merchantId !== currentMerchantId) return null;
+
+    const prevMerchantId = dev.merchantId;
+    dev.merchantId = cleanTargetMerchantId;
+    dev.lastSeenAt = new Date().toISOString();
+
+    if (prevMerchantId && prevMerchantId !== cleanTargetMerchantId) {
+      const oldList = this.data.pushTokens[prevMerchantId] || [];
+      const moved = [];
+      const remaining = [];
+      for (const entry of oldList) {
+        if (entry.deviceId && entry.deviceId === cleanDeviceId) {
+          moved.push(entry);
+        } else {
+          remaining.push(entry);
+        }
+      }
+      this.data.pushTokens[prevMerchantId] = remaining;
+      if (!this.data.pushTokens[cleanTargetMerchantId]) {
+        this.data.pushTokens[cleanTargetMerchantId] = [];
+      }
+      for (const entry of moved) {
+        const exists = this.data.pushTokens[cleanTargetMerchantId].find(
+          (x) => x.token === entry.token
+        );
+        if (exists) {
+          exists.deviceId = cleanDeviceId;
+          exists.updatedAt = new Date().toISOString();
+        } else {
+          this.data.pushTokens[cleanTargetMerchantId].push({
+            ...entry,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    this._save();
+    return dev;
+  }
+
   async revokeDevice(merchantId, deviceId) {
     const dev = this.data.devices[deviceId];
     if (!dev || dev.merchantId !== merchantId) return false;
@@ -660,19 +716,28 @@ export class SoundboxStore {
     return Boolean(this.data.devices[deviceId]?.revoked);
   }
 
-  async registerPushToken(merchantId, token, deviceName = 'Phone') {
+  async registerPushToken(merchantId, token, deviceName = 'Phone', deviceId = null) {
     if (!token) return;
+    const cleanDeviceId = deviceId ? String(deviceId).trim() || null : null;
+    if (cleanDeviceId) {
+      for (const [mId, list] of Object.entries(this.data.pushTokens)) {
+        if (mId === merchantId || !Array.isArray(list)) continue;
+        this.data.pushTokens[mId] = list.filter((x) => x.deviceId !== cleanDeviceId);
+      }
+    }
     if (!this.data.pushTokens[merchantId]) {
       this.data.pushTokens[merchantId] = [];
     }
     const existing = this.data.pushTokens[merchantId].find((x) => x.token === token);
     if (existing) {
       existing.deviceName = deviceName;
+      if (cleanDeviceId) existing.deviceId = cleanDeviceId;
       existing.updatedAt = new Date().toISOString();
     } else {
       this.data.pushTokens[merchantId].push({
         token,
         deviceName,
+        ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
         updatedAt: new Date().toISOString(),
       });
     }

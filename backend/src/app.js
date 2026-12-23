@@ -119,10 +119,26 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     if (!token) return null;
     const decoded = verifyJwt(token, jwtSecret);
     if (!decoded) return null;
-    if (decoded.deviceId && (await store.isDeviceRevoked(decoded.deviceId))) {
-      return null;
-    }
     if (decoded.deviceId) {
+      const liveDevice =
+        typeof store.getDeviceById === 'function'
+          ? await store.getDeviceById(decoded.deviceId)
+          : null;
+      if (liveDevice) {
+        if (liveDevice.revoked) return null;
+        touchDeviceThrottled(decoded.deviceId);
+        if (liveDevice.role === 'cashier') {
+          return {
+            ...decoded,
+            merchantId: liveDevice.merchantId,
+            role: 'cashier',
+          };
+        }
+        return decoded;
+      }
+      if (await store.isDeviceRevoked(decoded.deviceId)) {
+        return null;
+      }
       touchDeviceThrottled(decoded.deviceId);
     }
     return decoded;
@@ -889,6 +905,135 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     res.json({ ok: true });
   });
 
+  app.post('/api/devices/:deviceId/assign-qr', async (req, res) => {
+    const {
+      merchantId,
+      targetMerchantId,
+      targetAuthToken,
+    } = req.body || {};
+    const cleanCurrentMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    const cleanTargetMerchantId = String(targetMerchantId || '').trim();
+    const targetDeviceId = String(req.params.deviceId || '').trim();
+
+    if (!cleanCurrentMerchantId || !cleanTargetMerchantId || !targetDeviceId) {
+      return res.status(400).json({
+        error: 'merchantId, targetMerchantId, and deviceId are required',
+      });
+    }
+    if (!requireMerchantAccess(req, res, cleanCurrentMerchantId, { ownerOnly: true })) return;
+
+    if (cleanTargetMerchantId !== cleanCurrentMerchantId) {
+      if (targetAuthToken) {
+        const targetDecoded = verifyJwt(String(targetAuthToken).trim(), jwtSecret);
+        if (
+          !targetDecoded ||
+          targetDecoded.role !== 'owner' ||
+          targetDecoded.merchantId !== cleanTargetMerchantId ||
+          (targetDecoded.deviceId && (await store.isDeviceRevoked(targetDecoded.deviceId)))
+        ) {
+          return res.status(403).json({
+            error: 'Owner authorization required for the target QR',
+          });
+        }
+      } else if (req.auth || !allowUnauthenticatedDemo) {
+        return res.status(403).json({
+          error: 'Target QR owner authorization token is required',
+        });
+      }
+    }
+
+    const existingDevice =
+      typeof store.getDeviceById === 'function'
+        ? await store.getDeviceById(targetDeviceId)
+        : null;
+    if (
+      !existingDevice ||
+      existingDevice.revoked ||
+      existingDevice.merchantId !== cleanCurrentMerchantId
+    ) {
+      return res.status(404).json({ error: 'Cashier device not found on this QR' });
+    }
+    if (existingDevice.role !== 'cashier') {
+      return res.status(400).json({ error: 'Only cashier devices can be reassigned' });
+    }
+
+    const updatedDevice =
+      cleanTargetMerchantId === cleanCurrentMerchantId
+        ? existingDevice
+        : await store.assignDeviceMerchant({
+            deviceId: targetDeviceId,
+            currentMerchantId: cleanCurrentMerchantId,
+            targetMerchantId: cleanTargetMerchantId,
+          });
+    if (!updatedDevice) {
+      return res.status(404).json({ error: 'Could not reassign cashier device' });
+    }
+
+    const [targetMerchant, subscription] = await Promise.all([
+      store.getOrCreateMerchant(cleanTargetMerchantId),
+      ensureOrgSubscription(cleanTargetMerchantId),
+    ]);
+
+    const token = signJwt(
+      {
+        merchantId: cleanTargetMerchantId,
+        deviceId: updatedDevice.deviceId,
+        role: 'cashier',
+      },
+      jwtSecret
+    );
+
+    const payload = {
+      ok: true,
+      merchant: targetMerchant,
+      device: updatedDevice,
+      token,
+      subscription,
+    };
+
+    if (wsHub && cleanTargetMerchantId !== cleanCurrentMerchantId) {
+      wsHub.notifyDeviceQrAssigned(updatedDevice.deviceId, payload);
+    }
+
+    res.json(payload);
+  });
+
+  app.get('/api/cashier/assignment', async (req, res) => {
+    const deviceId = String(req.auth?.deviceId || req.query.deviceId || '').trim();
+    if (!req.auth && !allowUnauthenticatedDemo) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (!deviceId) {
+      return res.status(400).json({ error: 'deviceId is required' });
+    }
+    const device =
+      typeof store.getDeviceById === 'function'
+        ? await store.getDeviceById(deviceId)
+        : null;
+    if (!device || device.revoked) {
+      return res.status(401).json({ error: 'Device access revoked or unavailable' });
+    }
+    if (req.auth && req.auth.role !== 'cashier') {
+      return res.status(403).json({ error: 'Cashier session required' });
+    }
+
+    const [merchant, subscription] = await Promise.all([
+      store.getOrCreateMerchant(device.merchantId),
+      ensureOrgSubscription(device.merchantId),
+    ]);
+
+    const token = signJwt(
+      {
+        merchantId: device.merchantId,
+        deviceId: device.deviceId,
+        role: 'cashier',
+      },
+      jwtSecret
+    );
+
+    res.json({ merchant, device, token, subscription });
+  });
+
   app.post('/api/devices/test-ring', async (req, res) => {
     const merchantId = String(req.body?.merchantId || req.auth?.merchantId || '').trim();
     if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
@@ -922,14 +1067,15 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.post('/api/devices/push-token', async (req, res) => {
-    const { merchantId, token, deviceName = 'Phone' } = req.body || {};
+    const { merchantId, token, deviceName = 'Phone', deviceId } = req.body || {};
     const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
     if (!cleanMerchantId) return res.status(400).json({ error: 'merchantId is required' });
     if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
     if (!token) {
       return res.status(400).json({ error: 'token is required' });
     }
-    await store.registerPushToken(cleanMerchantId, token, deviceName);
+    const cleanDeviceId = String(req.auth?.deviceId || deviceId || '').trim() || null;
+    await store.registerPushToken(cleanMerchantId, token, deviceName, cleanDeviceId);
     res.json({ ok: true });
   });
 

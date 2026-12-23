@@ -239,9 +239,15 @@ export class PostgresSoundboxStore {
         merchant_id TEXT NOT NULL REFERENCES merchants(merchant_id) ON DELETE CASCADE,
         token TEXT NOT NULL,
         device_name TEXT NOT NULL DEFAULT 'Phone',
+        device_id TEXT,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (merchant_id, token)
       );
+
+      ALTER TABLE push_tokens ADD COLUMN IF NOT EXISTS device_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_push_tokens_device_id
+        ON push_tokens (device_id)
+        WHERE device_id IS NOT NULL;
 
       CREATE TABLE IF NOT EXISTS merchant_subscriptions (
         merchant_id TEXT PRIMARY KEY REFERENCES merchants(merchant_id) ON DELETE CASCADE,
@@ -1123,6 +1129,96 @@ export class PostgresSoundboxStore {
     }));
   }
 
+  async getDeviceById(deviceId) {
+    const id = String(deviceId || '').trim();
+    if (!id) return null;
+    const res = await this.pool.query(
+      'SELECT * FROM devices WHERE device_id = $1 LIMIT 1',
+      [id]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      deviceId: row.device_id,
+      merchantId: row.merchant_id,
+      deviceName: row.device_name,
+      role: row.role,
+      cashierPhone: row.cashier_phone || null,
+      installationId: row.installation_id || null,
+      revoked: row.revoked,
+      lastSeenAt: new Date(row.last_seen_at).toISOString(),
+    };
+  }
+
+  async assignDeviceMerchant({ deviceId, currentMerchantId = null, targetMerchantId }) {
+    const cleanDeviceId = String(deviceId || '').trim();
+    const cleanTargetMerchantId = String(targetMerchantId || '').trim();
+    if (!cleanDeviceId || !cleanTargetMerchantId) {
+      throw new Error('deviceId and targetMerchantId are required');
+    }
+    await this.getOrCreateMerchant(cleanTargetMerchantId);
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existingRes = await client.query(
+        'SELECT * FROM devices WHERE device_id = $1 LIMIT 1',
+        [cleanDeviceId]
+      );
+      const existing = existingRes.rows[0];
+      if (!existing || existing.revoked) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      if (currentMerchantId && existing.merchant_id !== currentMerchantId) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+
+      const updatedRes = await client.query(
+        `UPDATE devices
+            SET merchant_id = $2,
+                last_seen_at = NOW()
+          WHERE device_id = $1
+            AND revoked = FALSE
+          RETURNING *`,
+        [cleanDeviceId, cleanTargetMerchantId]
+      );
+      const row = updatedRes.rows[0];
+
+      await client.query(
+        `DELETE FROM push_tokens pt
+          WHERE pt.merchant_id = $2
+            AND pt.token IN (SELECT token FROM push_tokens WHERE device_id = $1)`,
+        [cleanDeviceId, cleanTargetMerchantId]
+      );
+      await client.query(
+        `UPDATE push_tokens
+            SET merchant_id = $2,
+                updated_at = NOW()
+          WHERE device_id = $1`,
+        [cleanDeviceId, cleanTargetMerchantId]
+      );
+
+      await client.query('COMMIT');
+      return {
+        deviceId: row.device_id,
+        merchantId: row.merchant_id,
+        deviceName: row.device_name,
+        role: row.role,
+        cashierPhone: row.cashier_phone || null,
+        installationId: row.installation_id || null,
+        revoked: row.revoked,
+        lastSeenAt: new Date(row.last_seen_at).toISOString(),
+      };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async revokeDevice(merchantId, deviceId) {
     const res = await this.pool.query(
       `UPDATE devices SET revoked = TRUE
@@ -1142,16 +1238,26 @@ export class PostgresSoundboxStore {
     return Boolean(res.rows[0]?.revoked);
   }
 
-  async registerPushToken(merchantId, token, deviceName = 'Phone') {
+  async registerPushToken(merchantId, token, deviceName = 'Phone', deviceId = null) {
     if (!token) return;
     await this.getOrCreateMerchant(merchantId);
+    const cleanDeviceId = deviceId ? String(deviceId).trim() || null : null;
+    if (cleanDeviceId) {
+      await this.pool.query(
+        `DELETE FROM push_tokens
+          WHERE device_id = $1
+            AND merchant_id <> $2`,
+        [cleanDeviceId, merchantId]
+      );
+    }
     await this.pool.query(
-      `INSERT INTO push_tokens (merchant_id, token, device_name, updated_at)
-       VALUES ($1, $2, $3, NOW())
+      `INSERT INTO push_tokens (merchant_id, token, device_name, device_id, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
        ON CONFLICT (merchant_id, token) DO UPDATE SET
          device_name = EXCLUDED.device_name,
+         device_id = COALESCE(EXCLUDED.device_id, push_tokens.device_id),
          updated_at = NOW()`,
-      [merchantId, token, deviceName]
+      [merchantId, token, deviceName, cleanDeviceId]
     );
   }
 

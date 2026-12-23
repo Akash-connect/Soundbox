@@ -1615,3 +1615,186 @@ test('QR branchNote persistence, transaction inheritance, filtering, and CSV exp
     await srv.close();
   }
 });
+
+test('Admin assigns specific QR to selected cashier, updates WebSocket & assignment endpoint, and isolates notifications per QR', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    // 1. Admin creates/resolves QR 1 (Counter 1) & QR 2 (Counter 2)
+    const qr1Res = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'counter1mart@ybl',
+        businessName: 'Counter 1 Mart',
+        branchNote: 'Counter 1',
+      }),
+    });
+    assert.equal(qr1Res.status, 200);
+    const qr1 = await qr1Res.json();
+
+    const qr2Res = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'counter2mart@ptyes',
+        businessName: 'Counter 2 Mart',
+        branchNote: 'Counter 2',
+      }),
+    });
+    assert.equal(qr2Res.status, 200);
+    const qr2 = await qr2Res.json();
+
+    // 2. Cashier pairs using QR 1's pairing code
+    const pairRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: qr1.merchant.pairingCode,
+        cashierPhone: '9876543211',
+        deviceName: 'Cashier Desk Phone',
+        installationId: 'inst_cashier_desk_1',
+      }),
+    });
+    assert.equal(pairRes.status, 200);
+    const cashierSession = await pairRes.json();
+    assert.equal(cashierSession.merchant.merchantId, qr1.merchant.merchantId);
+
+    // Cashier registers push token with deviceId
+    const pushRegRes = await fetch(`${srv.baseUrl}/api/devices/push-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cashierSession.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: qr1.merchant.merchantId,
+        token: 'ExponentPushToken[cashier_desk_test_1]',
+        deviceName: 'Cashier Desk Phone',
+      }),
+    });
+    assert.equal(pushRegRes.status, 200);
+
+    // Cashier connects over WebSocket to QR 1
+    const cashierWs = new WebSocket(
+      `${srv.wsUrl}?merchantId=${cashierSession.merchant.merchantId}&deviceId=${cashierSession.device.deviceId}&role=cashier&token=${encodeURIComponent(cashierSession.token)}`
+    );
+    await new Promise((r) => cashierWs.once('open', r));
+
+    const wsEvents = [];
+    cashierWs.on('message', (raw) => {
+      wsEvents.push(JSON.parse(raw.toString()));
+    });
+
+    // 3. Assigning without target QR owner token must fail 403
+    const unauthorizedAssign = await fetch(
+      `${srv.baseUrl}/api/devices/${cashierSession.device.deviceId}/assign-qr`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${qr1.token}`,
+        },
+        body: JSON.stringify({
+          merchantId: qr1.merchant.merchantId,
+          targetMerchantId: qr2.merchant.merchantId,
+        }),
+      }
+    );
+    assert.equal(unauthorizedAssign.status, 403);
+
+    // 4. Admin assigns Cashier from QR 1 -> QR 2 with both owner tokens
+    const assignRes = await fetch(
+      `${srv.baseUrl}/api/devices/${cashierSession.device.deviceId}/assign-qr`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${qr1.token}`,
+        },
+        body: JSON.stringify({
+          merchantId: qr1.merchant.merchantId,
+          targetMerchantId: qr2.merchant.merchantId,
+          targetAuthToken: qr2.token,
+        }),
+      }
+    );
+    assert.equal(assignRes.status, 200);
+    const assignData = await assignRes.json();
+    assert.equal(assignData.merchant.merchantId, qr2.merchant.merchantId);
+    assert.equal(assignData.merchant.branchNote, 'Counter 2');
+
+    await new Promise((r) => setTimeout(r, 80));
+    const assignedEvent = wsEvents.find((e) => e.type === 'DEVICE_ASSIGNED_QR');
+    assert.ok(assignedEvent);
+    assert.equal(assignedEvent.merchant.vpa, 'counter2mart@ptyes');
+    assert.equal(assignedEvent.merchant.branchNote, 'Counter 2');
+
+    // 5. Cashier polling assignment with OLD token receives updated assignment to QR 2
+    const pollAssignRes = await fetch(`${srv.baseUrl}/api/cashier/assignment`, {
+      headers: { Authorization: `Bearer ${cashierSession.token}` },
+    });
+    assert.equal(pollAssignRes.status, 200);
+    const pollAssignData = await pollAssignRes.json();
+    assert.equal(pollAssignData.merchant.merchantId, qr2.merchant.merchantId);
+    assert.equal(pollAssignData.merchant.vpa, 'counter2mart@ptyes');
+
+    // Old QR 1 transactions must now be forbidden for Cashier, QR 2 must succeed
+    const oldQrTxRes = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(qr1.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${cashierSession.token}` } }
+    );
+    assert.equal(oldQrTxRes.status, 403);
+
+    const newQrTxRes = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(qr2.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${pollAssignData.token}` } }
+    );
+    assert.equal(newQrTxRes.status, 200);
+
+    // 6. Ingest payment to QR 1 -> Cashier does NOT receive it; ingest payment to QR 2 -> Cashier receives it
+    const p1Res = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${qr1.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: qr1.merchant.merchantId,
+        amount: 111,
+        payerName: 'Counter One Customer',
+        appName: 'PhonePe',
+        utr: 'UTRASSIGN0001',
+      }),
+    });
+    assert.equal(p1Res.status, 201);
+
+    const p2Res = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${qr2.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: qr2.merchant.merchantId,
+        amount: 222,
+        payerName: 'Counter Two Customer',
+        appName: 'Paytm',
+        utr: 'UTRASSIGN0002',
+      }),
+    });
+    assert.equal(p2Res.status, 201);
+
+    await new Promise((r) => setTimeout(r, 80));
+    const paymentEvents = wsEvents
+      .filter((e) => e.type === 'PAYMENT_RECEIVED')
+      .map((e) => e.transaction);
+    assert.equal(paymentEvents.length, 1);
+    assert.equal(paymentEvents[0].amount, 222);
+    assert.equal(paymentEvents[0].merchantId, qr2.merchant.merchantId);
+    assert.equal(paymentEvents[0].branchNote, 'Counter 2');
+
+    cashierWs.close();
+  } finally {
+    await srv.close();
+  }
+});

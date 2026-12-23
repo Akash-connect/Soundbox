@@ -88,18 +88,27 @@ wsHub.attach(server, {
       if (!decoded) {
         return { allowed: false, reason: 'Invalid or expired JWT' };
       }
-      if (decoded.merchantId !== merchantId) {
-        return { allowed: false, reason: 'Merchant mismatch' };
-      }
-      if (decoded.deviceId && (await store.isDeviceRevoked(decoded.deviceId))) {
+      const liveDevice =
+        decoded.deviceId && typeof store.getDeviceById === 'function'
+          ? await store.getDeviceById(decoded.deviceId)
+          : null;
+      if (liveDevice?.revoked) {
         return { allowed: false, reason: 'Device has been revoked' };
       }
-        return {
-          allowed: true,
-          merchantId: decoded.merchantId,
-          deviceId: decoded.deviceId,
-          role: decoded.role,
-        };
+      if (!liveDevice && decoded.deviceId && (await store.isDeviceRevoked(decoded.deviceId))) {
+        return { allowed: false, reason: 'Device has been revoked' };
+      }
+      const effectiveMerchantId =
+        liveDevice?.role === 'cashier' ? liveDevice.merchantId : decoded.merchantId;
+      if (effectiveMerchantId !== merchantId) {
+        return { allowed: false, reason: 'Merchant mismatch' };
+      }
+      return {
+        allowed: true,
+        merchantId: effectiveMerchantId,
+        deviceId: decoded.deviceId,
+        role: liveDevice?.role === 'cashier' ? 'cashier' : decoded.role,
+      };
     }
 
     if (allowUnauthenticatedDemo) {

@@ -676,6 +676,68 @@ export async function revokeDeviceOnServer(
   }
 }
 
+export async function assignCashierQrOnServer(
+  baseUrl: string,
+  payload: {
+    deviceId: string;
+    currentMerchantId: string;
+    targetMerchantId: string;
+    currentAuthToken?: string | null;
+    targetAuthToken?: string | null;
+  }
+): Promise<{
+  ok: boolean;
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(
+    `${cleanUrl}/api/devices/${encodeURIComponent(payload.deviceId)}/assign-qr`,
+    {
+      method: 'POST',
+      headers: authHeaders(payload.currentAuthToken),
+      body: JSON.stringify({
+        merchantId: payload.currentMerchantId,
+        targetMerchantId: payload.targetMerchantId,
+        ...(payload.targetAuthToken ? { targetAuthToken: payload.targetAuthToken } : {}),
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Could not assign QR (${res.status})`);
+  }
+  return data;
+}
+
+export async function fetchCashierAssignmentOnServer(
+  baseUrl: string,
+  token?: string | null,
+  deviceId?: string | null
+): Promise<{
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+  subscription?: SubscriptionState | null;
+}> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const qs = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : '';
+  const res = await fetchWithTimeout(`${cleanUrl}/api/cashier/assignment${qs}`, {
+    headers: authHeaders(token),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(
+      data.error || `Failed to load assigned QR (${res.status})`
+    ) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
 export async function triggerSimulatedPayment(
   baseUrl: string,
   payload: {
@@ -704,13 +766,19 @@ export async function registerExpoPushToken(
   merchantId: string,
   token: string,
   deviceName: string,
-  authToken?: string | null
+  authToken?: string | null,
+  deviceId?: string | null
 ): Promise<void> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   await fetch(`${cleanUrl}/api/devices/push-token`, {
     method: 'POST',
     headers: authHeaders(authToken),
-    body: JSON.stringify({ merchantId, token, deviceName }),
+    body: JSON.stringify({
+      merchantId,
+      token,
+      deviceName,
+      ...(deviceId ? { deviceId } : {}),
+    }),
   });
 }
 

@@ -53,9 +53,11 @@ import {
 } from '../services/razorpayCheckout';
 import { ThemePalette, getThemePalette } from '../constants/theme';
 import {
+  QrRouteTarget,
   WATCHED_UPI_APPS,
   dedupeTransactionsList,
   isNearDuplicatePayment,
+  matchPaymentToSavedQr,
   parseUpiNotification,
   resolveSenderDisplayName,
   shouldPreferPaymentCandidate,
@@ -93,6 +95,7 @@ import {
   syncAutoMaxVolumeToNative,
   syncBackendConfigToNative,
   syncBranchNoteToNative,
+  syncQrRosterToNative,
   syncSoundboxActiveToNative,
   syncUniversalListenToNative,
   syncVoiceLanguageToNative,
@@ -102,10 +105,12 @@ import {
 } from '../services/androidNotificationListener';
 import {
   QrPinRequiredError,
+  assignCashierQrOnServer,
   checkAdminMobileOnServer,
   createOwnerSession,
   createRazorpayCheckoutOnServer,
   exportTransactionsCsvFromServer,
+  fetchCashierAssignmentOnServer,
   fetchCurrentSubscriptionFromServer,
   fetchMerchantAndTransactions,
   fetchTransactionsPage,
@@ -140,6 +145,7 @@ const STORAGE_AUTH_KEY = 'soundbox.auth.v1';
 const STORAGE_PENDING_INGEST_KEY = 'soundbox.pendingIngest.v1';
 const STORAGE_INSTALLATION_ID_KEY = 'soundbox.installation_id.v1';
 const STORAGE_ORG_SUBSCRIPTIONS_KEY = '@soundbox/org_subscriptions_v1';
+const STORAGE_OWNER_TOKENS_KEY = '@soundbox/owner_tokens_v1';
 
 function isRealMerchantId(id?: string | null): boolean {
   const s = String(id || '').trim();
@@ -447,6 +453,11 @@ interface SoundboxContextValue {
     pairingCode: string;
   }) => Promise<MerchantProfile>;
   revokeRegisteredDevice: (deviceId: string) => Promise<void>;
+  assignCashierToQr: (
+    deviceId: string,
+    currentMerchantId: string,
+    targetQrId: string
+  ) => Promise<void>;
   refreshFromServer: () => Promise<void>;
   loadMoreTransactions: () => Promise<void>;
   syncReportHistory: () => Promise<void>;
@@ -518,6 +529,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   settingsRef.current = settings;
   const merchantRef = useRef(merchant);
   merchantRef.current = merchant;
+  const savedQrsRef = useRef(savedQrs);
+  savedQrsRef.current = savedQrs;
   const authRef = useRef(authSession);
   authRef.current = authSession;
   const transactionsRef = useRef(transactions);
@@ -540,6 +553,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const installationIdRef = useRef<string>('');
   const merchantMutationSeqRef = useRef(0);
   const orgSubscriptionsRef = useRef<Record<string, SubscriptionState>>({});
+  const ownerTokensRef = useRef<Record<string, { token: string; deviceId: string }>>({});
+  const [ownerTokensTick, setOwnerTokensTick] = useState(0);
   const resolveInFlightRef = useRef<
     Map<
       string,
@@ -584,7 +599,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        const [mRaw, sRaw, tRaw, aRaw, pRaw, savedInstallId, orgSubsRaw] = await Promise.all([
+        const [mRaw, sRaw, tRaw, aRaw, pRaw, savedInstallId, orgSubsRaw, ownerTokensRaw] = await Promise.all([
           AsyncStorage.getItem(STORAGE_MERCHANT_KEY),
           AsyncStorage.getItem(STORAGE_SETTINGS_KEY),
           AsyncStorage.getItem(STORAGE_TRANSACTIONS_KEY),
@@ -592,7 +607,35 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           AsyncStorage.getItem(STORAGE_PENDING_INGEST_KEY),
           AsyncStorage.getItem(STORAGE_INSTALLATION_ID_KEY),
           AsyncStorage.getItem(STORAGE_ORG_SUBSCRIPTIONS_KEY),
+          AsyncStorage.getItem(STORAGE_OWNER_TOKENS_KEY),
         ]);
+        if (ownerTokensRaw) {
+          try {
+            const parsedTokens = JSON.parse(ownerTokensRaw) as Record<
+              string,
+              { token: string; deviceId: string }
+            >;
+            const cleanTokens: Record<string, { token: string; deviceId: string }> = {};
+            if (parsedTokens && typeof parsedTokens === 'object') {
+              for (const [key, val] of Object.entries(parsedTokens)) {
+                if (
+                  isRealMerchantId(key) &&
+                  val &&
+                  typeof val.token === 'string' &&
+                  val.token.trim()
+                ) {
+                  cleanTokens[key] = {
+                    token: val.token.trim(),
+                    deviceId: String(val.deviceId || '').trim(),
+                  };
+                }
+              }
+            }
+            ownerTokensRef.current = cleanTokens;
+          } catch {
+            ownerTokensRef.current = {};
+          }
+        }
         if (orgSubsRaw) {
           try {
             const parsedOrgSubs = JSON.parse(orgSubsRaw) as Record<string, SubscriptionState>;
@@ -742,6 +785,19 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           const parsedAuth = JSON.parse(aRaw) as AuthSessionState;
           authRef.current = parsedAuth;
           setAuthSession(parsedAuth);
+          if (
+            isRealMerchantId(hydratedMerchantId) &&
+            parsedAuth?.token &&
+            (!sRaw || JSON.parse(sRaw)?.deviceRole !== 'cashier')
+          ) {
+            ownerTokensRef.current = {
+              ...ownerTokensRef.current,
+              [hydratedMerchantId]: {
+                token: parsedAuth.token,
+                deviceId: parsedAuth.deviceId || '',
+              },
+            };
+          }
         }
         if (pRaw && !migratedFromLegacyDemo) {
           const rawQueued = JSON.parse(pRaw) as PaymentTransaction[];
@@ -837,11 +893,110 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     [ensureInstallationId]
   );
 
-  const persistAuth = useCallback(async (next: AuthSessionState) => {
-    setAuthSession(next);
-    authRef.current = next;
-    await AsyncStorage.setItem(STORAGE_AUTH_KEY, JSON.stringify(next));
-  }, []);
+  const saveOwnerToken = useCallback(
+    (merchantId: string, token: string, deviceId?: string | null) => {
+      if (!isRealMerchantId(merchantId) || !token) return;
+      const cleanToken = token.trim();
+      const cleanDeviceId = String(deviceId || '').trim();
+      const prev = ownerTokensRef.current[merchantId];
+      if (prev && prev.token === cleanToken && prev.deviceId === cleanDeviceId) {
+        return;
+      }
+      ownerTokensRef.current = {
+        ...ownerTokensRef.current,
+        [merchantId]: {
+          token: cleanToken,
+          deviceId: cleanDeviceId,
+        },
+      };
+      setOwnerTokensTick((t) => t + 1);
+      AsyncStorage.setItem(
+        STORAGE_OWNER_TOKENS_KEY,
+        JSON.stringify(ownerTokensRef.current)
+      ).catch(() => { });
+    },
+    []
+  );
+
+  const persistAuth = useCallback(
+    async (next: AuthSessionState) => {
+      setAuthSession(next);
+      authRef.current = next;
+      await AsyncStorage.setItem(STORAGE_AUTH_KEY, JSON.stringify(next));
+      const activeId = merchantRef.current.merchantId;
+      if (
+        settingsRef.current.deviceRole !== 'cashier' &&
+        next.token &&
+        isRealMerchantId(activeId)
+      ) {
+        saveOwnerToken(activeId, next.token, next.deviceId);
+      }
+    },
+    [saveOwnerToken]
+  );
+
+  const ensureQrOwnerSession = useCallback(
+    async (qr: SavedShopQr): Promise<{
+      merchantId: string;
+      token: string;
+      deviceId: string;
+    }> => {
+      const existingId = String(qr.merchantId || '').trim();
+      if (isRealMerchantId(existingId) && ownerTokensRef.current[existingId]?.token) {
+        return {
+          merchantId: existingId,
+          token: ownerTokensRef.current[existingId].token,
+          deviceId: ownerTokensRef.current[existingId].deviceId,
+        };
+      }
+      const activeId = merchantRef.current.merchantId;
+      if (
+        isRealMerchantId(activeId) &&
+        authRef.current.token &&
+        qr.vpa.trim().toLowerCase() === (merchantRef.current.vpa || '').trim().toLowerCase()
+      ) {
+        saveOwnerToken(activeId, authRef.current.token, authRef.current.deviceId);
+        return {
+          merchantId: activeId,
+          token: authRef.current.token,
+          deviceId: authRef.current.deviceId || '',
+        };
+      }
+
+      const resolved = await resolveQrChannelSerialized(
+        settingsRef.current.backendUrl,
+        {
+          vpa: qr.vpa,
+          businessName: qr.businessName,
+          merchantCode: qr.merchantCode,
+          rawQrUri: qr.rawQrUri,
+          ...(qr.branchNote ? { branchNote: qr.branchNote } : {}),
+          deviceName: settingsRef.current.deviceName,
+        }
+      );
+      const mId = resolved.merchant.merchantId;
+      saveOwnerToken(mId, resolved.token, resolved.device.deviceId);
+      setSavedQrs((prev) => {
+        const idx = prev.findIndex(
+          (item) =>
+            item.id === qr.id ||
+            item.vpa.trim().toLowerCase() === qr.vpa.trim().toLowerCase()
+        );
+        if (idx === -1) return prev;
+        if (prev[idx].merchantId === mId) return prev;
+        const next = [...prev];
+        next[idx] = { ...next[idx], merchantId: mId };
+        AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+      return {
+        merchantId: mId,
+        token: resolved.token,
+        deviceId: resolved.device.deviceId,
+      };
+    },
+    [resolveQrChannelSerialized, saveOwnerToken]
+  );
 
   const flushPendingIngest = useCallback(async () => {
     if (flushInFlightRef.current) {
@@ -861,14 +1016,38 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             (p) => (item.utr && p.utr === item.utr) || isNearDuplicatePayment(p, item)
           );
           if (!alreadyQueued) {
+            const matchedQr = !isRealMerchantId(item.merchantId)
+              ? matchPaymentToSavedQr<QrRouteTarget>(
+                  {
+                    rawText: item.rawText,
+                    payerVpa: item.payerVpa,
+                    appName: item.appName,
+                  },
+                  savedQrsRef.current,
+                  {
+                    id: 'active',
+                    merchantId: merchantRef.current.merchantId,
+                    vpa: merchantRef.current.vpa,
+                    businessName: merchantRef.current.businessName,
+                    branchNote: merchantRef.current.branchNote,
+                  }
+                )
+              : null;
+            const targetMerchantId = isRealMerchantId(item.merchantId)
+              ? String(item.merchantId).trim()
+              : (matchedQr?.merchantId && isRealMerchantId(matchedQr.merchantId)
+                  ? matchedQr.merchantId
+                  : merchantRef.current.merchantId);
             const resolvedBranchNote = (
               item.branchNote ||
-              merchantRef.current.branchNote ||
+              (targetMerchantId === merchantRef.current.merchantId
+                ? merchantRef.current.branchNote
+                : matchedQr?.branchNote) ||
               ''
             ).trim();
             const nativeTx: PaymentTransaction = {
               id: `native_${item.utr}_${item.createdAt}`,
-              merchantId: merchantRef.current.merchantId,
+              merchantId: targetMerchantId,
               amount: item.amount,
               currency: 'INR',
               payerName: item.payerName || 'Customer',
@@ -918,6 +1097,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           activeMerchantId = resolved.merchant.merchantId;
           activeToken = resolved.token;
           pinBlockedVpaRef.current = '';
+          saveOwnerToken(activeMerchantId, resolved.token, resolved.device.deviceId);
           await persistAuth({ token: resolved.token, deviceId: resolved.device.deviceId });
           const mergedMerchant: MerchantProfile = {
             ...resolved.merchant,
@@ -980,10 +1160,40 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           continue;
         }
 
+        let targetMerchantIdForTx = isRealMerchantId(tx.merchantId)
+          ? tx.merchantId
+          : activeMerchantId;
+        let targetTokenForTx =
+          ownerTokensRef.current[targetMerchantIdForTx]?.token ||
+          (targetMerchantIdForTx === activeMerchantId ? activeToken : null);
+
+        if (!targetTokenForTx && targetMerchantIdForTx !== activeMerchantId) {
+          const matchingSaved = savedQrsRef.current.find(
+            (q) => q.merchantId === targetMerchantIdForTx
+          );
+          if (matchingSaved) {
+            try {
+              const ensured = await ensureQrOwnerSession(matchingSaved);
+              targetMerchantIdForTx = ensured.merchantId;
+              targetTokenForTx = ensured.token;
+            } catch {
+              targetMerchantIdForTx = activeMerchantId;
+              targetTokenForTx = activeToken;
+            }
+          } else {
+            targetMerchantIdForTx = activeMerchantId;
+            targetTokenForTx = activeToken;
+          }
+        }
+
         const buildPayload = (merchantIdForTx: string) => {
+          const savedTarget = savedQrsRef.current.find(
+            (q) => q.merchantId === merchantIdForTx
+          );
           const resolvedBranch = (
             tx.branchNote ||
-            merchantRef.current.branchNote ||
+            savedTarget?.branchNote ||
+            (merchantIdForTx === activeMerchantId ? merchantRef.current.branchNote : '') ||
             ''
           ).trim();
           return {
@@ -1002,8 +1212,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         try {
           await ingestAndroidTransaction(
             settingsRef.current.backendUrl,
-            buildPayload(activeMerchantId),
-            activeToken
+            buildPayload(targetMerchantIdForTx),
+            targetTokenForTx
           );
         } catch (err: any) {
           const status = Number(err?.status || 0);
@@ -1050,7 +1260,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
     flushInFlightRef.current = run;
     return run;
-  }, [persistAuth, resolveQrChannelSerialized]);
+  }, [ensureQrOwnerSession, persistAuth, resolveQrChannelSerialized, saveOwnerToken]);
 
   const queueAndroidIngest = useCallback(
     async (tx: PaymentTransaction) => {
@@ -1780,6 +1990,71 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     [ensureInstallationId, persistAuth, updateSettings]
   );
 
+  const applyCashierQrAssignment = useCallback(
+    async (assignment: {
+      merchant: MerchantProfile;
+      device: RegisteredDevice;
+      token: string;
+      subscription?: SubscriptionState | null;
+    }) => {
+      if (settingsRef.current.deviceRole !== 'cashier') return;
+      if (!assignment?.merchant?.merchantId) return;
+
+      const prevId = merchantRef.current.merchantId;
+      const nextId = assignment.merchant.merchantId;
+      const changedMerchant = prevId !== nextId;
+
+      merchantMutationSeqRef.current += 1;
+      const nextAuth: AuthSessionState = {
+        token: assignment.token || authRef.current.token,
+        deviceId: assignment.device?.deviceId || authRef.current.deviceId,
+      };
+      authRef.current = nextAuth;
+      setAuthSession(nextAuth);
+      await AsyncStorage.setItem(STORAGE_AUTH_KEY, JSON.stringify(nextAuth)).catch(() => { });
+
+      if (changedMerchant) {
+        hasLoadedInitialServerRef.current = false;
+        seenKeysRef.current.clear();
+        recentTxSignaturesRef.current = [];
+        transactionsRef.current = [];
+        setTransactions([]);
+        setLatestArrival(null);
+        await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
+      }
+
+      merchantRef.current = assignment.merchant;
+      setMerchant(assignment.merchant);
+      void syncBranchNoteToNative(assignment.merchant.branchNote);
+      await AsyncStorage.setItem(
+        STORAGE_MERCHANT_KEY,
+        JSON.stringify(assignment.merchant)
+      ).catch(() => { });
+
+      if (assignment.subscription) {
+        const reconciled = reconcileSubscriptionState(
+          { ...assignment.subscription, merchantId: nextId },
+          new Date()
+        );
+        setSubscriptionClockMs(Date.now());
+        await persistOrgSubscription(reconciled, nextId);
+      } else if (changedMerchant) {
+        const fallbackSub = resolveScopedOrgSubscription(nextId);
+        setSubscriptionClockMs(Date.now());
+        await persistOrgSubscription(fallbackSub, nextId);
+      }
+
+      if (changedMerchant) {
+        const label =
+          assignment.merchant.branchNote ||
+          assignment.merchant.vpa ||
+          assignment.merchant.businessName;
+        showToast(`Assigned QR updated: ${label}`, 'info');
+      }
+    },
+    [persistOrgSubscription, resolveScopedOrgSubscription, showToast]
+  );
+
   const refreshFromServer = useCallback(async () => {
     const currentSettings = settingsRef.current;
     const currentMerchant = merchantRef.current;
@@ -1795,6 +2070,35 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       let token = authRef.current.token;
+      if (currentSettings.deviceRole === 'cashier' && (token || authRef.current.deviceId)) {
+        try {
+          const assigned = await fetchCashierAssignmentOnServer(
+            currentSettings.backendUrl,
+            token,
+            authRef.current.deviceId
+          );
+          if (assigned?.merchant?.merchantId) {
+            if (assigned.merchant.merchantId !== currentMerchant.merchantId) {
+              await applyCashierQrAssignment(assigned);
+              return;
+            }
+            if (assigned.token && assigned.token !== token) {
+              token = assigned.token;
+              await persistAuth({
+                token: assigned.token,
+                deviceId: assigned.device?.deviceId || authRef.current.deviceId,
+              });
+            }
+          }
+        } catch (assignErr: any) {
+          if (Number(assignErr?.status) === 401) {
+            await persistAuth({ token: null, deviceId: authRef.current.deviceId });
+            setSyncError('This device access was revoked by the shop owner.');
+            return;
+          }
+        }
+      }
+
       if (!token && currentSettings.deviceRole === 'owner') {
         try {
           const installationId = await ensureInstallationId();
@@ -1839,8 +2143,95 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       }
       const wasHydratedFromServer = hasLoadedInitialServerRef.current;
       hasLoadedInitialServerRef.current = true;
-      setConnectedDevices(data.connectedDevices);
-      setRegisteredDevices(data.registeredDevices);
+
+      let combinedConnectedDevices = [...data.connectedDevices];
+      let combinedRegisteredDevices = [...data.registeredDevices];
+      let combinedServerTransactions = [...(data.transactions || [])];
+
+      if (currentSettings.deviceRole === 'owner') {
+        const extraTargets = savedQrsRef.current
+          .filter(
+            (q) =>
+              q.merchantId &&
+              isRealMerchantId(q.merchantId) &&
+              q.merchantId !== currentMerchant.merchantId &&
+              Boolean(ownerTokensRef.current[q.merchantId]?.token)
+          );
+        if (extraTargets.length > 0) {
+          const extraResults = await Promise.allSettled(
+            extraTargets.map((q) =>
+              fetchMerchantAndTransactions(
+                currentSettings.backendUrl,
+                q.merchantId!,
+                ownerTokensRef.current[q.merchantId!]!.token
+              )
+            )
+          );
+          const connectedById = new Map<string, ConnectedDevice>();
+          for (const c of combinedConnectedDevices) {
+            connectedById.set(c.deviceId || c.id, c);
+          }
+          const registeredById = new Map<string, RegisteredDevice>();
+          for (const r of combinedRegisteredDevices) {
+            registeredById.set(r.deviceId, r);
+          }
+          const extraMerchantsById = new Map<string, MerchantProfile>();
+
+          for (const res of extraResults) {
+            if (res.status !== 'fulfilled') continue;
+            const extra = res.value;
+            if (extra.merchant?.merchantId) {
+              extraMerchantsById.set(extra.merchant.merchantId, extra.merchant);
+            }
+            for (const c of extra.connectedDevices || []) {
+              const key = c.deviceId || c.id;
+              if (!connectedById.has(key)) connectedById.set(key, c);
+            }
+            for (const r of extra.registeredDevices || []) {
+              if (!registeredById.has(r.deviceId)) registeredById.set(r.deviceId, r);
+            }
+            if (Array.isArray(extra.transactions) && extra.transactions.length > 0) {
+              combinedServerTransactions.push(...extra.transactions);
+            }
+          }
+
+          combinedConnectedDevices = Array.from(connectedById.values());
+          combinedRegisteredDevices = Array.from(registeredById.values()).sort(
+            (a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt)
+          );
+
+          if (extraMerchantsById.size > 0) {
+            setSavedQrs((prev) => {
+              let changed = false;
+              const next = prev.map((item) => {
+                if (!item.merchantId) return item;
+                const fresh = extraMerchantsById.get(item.merchantId);
+                if (!fresh) return item;
+                const nextNote = fresh.branchNote || '';
+                const nextBiz = fresh.businessName || item.businessName;
+                if (
+                  (item.branchNote || '') === nextNote &&
+                  item.businessName === nextBiz
+                ) {
+                  return item;
+                }
+                changed = true;
+                return {
+                  ...item,
+                  businessName: nextBiz,
+                  branchNote: nextNote,
+                };
+              });
+              if (!changed) return prev;
+              AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
+              return next;
+            });
+          }
+        }
+      }
+
+      setConnectedDevices(combinedConnectedDevices);
+      setRegisteredDevices(combinedRegisteredDevices);
 
       if (currentSettings.deviceRole === 'owner' || currentSettings.deviceRole === 'cashier') {
         const targetMerchantId = currentMerchant.merchantId;
@@ -1877,8 +2268,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           // Ignore transient subscription fetch error offline
         }
       }
-      if (Array.isArray(data.transactions) && data.transactions.length > 0) {
-        const normalizedServerTxs = data.transactions.map((item) => ({
+      if (combinedServerTransactions.length > 0) {
+        const normalizedServerTxs = combinedServerTransactions.map((item) => ({
           ...item,
           payerName: resolveSenderDisplayName(item),
         }));
@@ -1940,7 +2331,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsSyncingInitial(false);
     }
-  }, [persistAuth, flushPendingIngest, handleIncomingTransaction, ensureInstallationId]);
+  }, [applyCashierQrAssignment, persistAuth, persistOrgSubscription, resolveScopedOrgSubscription, flushPendingIngest, handleIncomingTransaction, ensureInstallationId]);
 
   const loadMoreTransactions = useCallback(async () => {
     if (!nextCursor) return;
@@ -2150,6 +2541,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             utr: String(remoteTx.utr || ''),
             status: 'SUCCESS',
             rawText: String(remoteTx.rawText || ''),
+            ...(remoteTx.branchNote ? { branchNote: String(remoteTx.branchNote) } : {}),
             createdAt: String(remoteTx.createdAt || new Date().toISOString()),
           };
           if (Number.isFinite(tx.amount) && tx.amount > 0) {
@@ -2163,6 +2555,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         onDeviceRevoked: () => {
           void persistAuth({ token: null, deviceId: authRef.current.deviceId });
           setSyncError('This device access was revoked by the shop owner.');
+        },
+        onDeviceAssignedQr: (payload) => {
+          if (payload?.merchant?.merchantId) {
+            void applyCashierQrAssignment(payload);
+          }
         },
       });
 
@@ -2227,6 +2624,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           } else if (msg.type === 'DEVICE_REVOKED') {
             void persistAuth({ token: null, deviceId: authRef.current.deviceId });
             setSyncError('This device access was revoked by the shop owner.');
+          } else if (msg.type === 'DEVICE_ASSIGNED_QR' && msg.merchant?.merchantId) {
+            void applyCashierQrAssignment(msg);
           }
         } catch {
           // Ignore invalid JSON frames
@@ -2338,7 +2737,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             activeId,
             deviceTokenResp.data,
             `${settingsRef.current.deviceName} (FCM)`,
-            authRef.current.token
+            authRef.current.token,
+            authRef.current.deviceId
           ).catch(() => { });
         }
 
@@ -2349,7 +2749,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             activeId,
             expoTokenResp.data,
             settingsRef.current.deviceName,
-            authRef.current.token
+            authRef.current.token,
+            authRef.current.deviceId
           ).catch(() => { });
         }
       } catch {
@@ -2364,6 +2765,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     hydrated,
     merchant.merchantId,
     authSession.token,
+    authSession.deviceId,
     settings.deviceName,
     handleIncomingTransaction,
   ]);
@@ -2396,9 +2798,38 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
     const pending = await drainPendingNativeTransactions();
     for (const item of pending) {
+      const matchedQr = !isRealMerchantId(item.merchantId)
+        ? matchPaymentToSavedQr<QrRouteTarget>(
+            {
+              rawText: item.rawText,
+              payerVpa: item.payerVpa,
+              appName: item.appName,
+            },
+            savedQrsRef.current,
+            {
+              id: 'active',
+              merchantId: merchantRef.current.merchantId,
+              vpa: merchantRef.current.vpa,
+              businessName: merchantRef.current.businessName,
+              branchNote: merchantRef.current.branchNote,
+            }
+          )
+        : null;
+      const targetMerchantId = isRealMerchantId(item.merchantId)
+        ? String(item.merchantId).trim()
+        : (matchedQr?.merchantId && isRealMerchantId(matchedQr.merchantId)
+            ? matchedQr.merchantId
+            : merchantRef.current.merchantId);
+      const resolvedBranchNote = (
+        item.branchNote ||
+        (targetMerchantId === merchantRef.current.merchantId
+          ? merchantRef.current.branchNote
+          : matchedQr?.branchNote) ||
+        ''
+      ).trim();
       const tx: PaymentTransaction = {
         id: `native_${item.utr}_${item.createdAt}`,
-        merchantId: merchantRef.current.merchantId,
+        merchantId: targetMerchantId,
         amount: item.amount,
         currency: 'INR',
         payerName: item.payerName || 'Customer',
@@ -2408,6 +2839,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         utr: item.utr,
         status: 'SUCCESS',
         rawText: item.rawText,
+        ...(resolvedBranchNote ? { branchNote: resolvedBranchNote } : {}),
         createdAt: new Date(item.createdAt || Date.now()).toISOString(),
       };
       await handleIncomingTransaction(tx, false);
@@ -2502,10 +2934,34 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const unsub = subscribeToAndroidUpiNotifications(
       settings.watchedPackages || [],
       (parsed, alreadyAnnounced, _packageName, nativeUploading) => {
-        const activeBranchNote = (merchantRef.current.branchNote || '').trim();
+        const matchedQr = matchPaymentToSavedQr<QrRouteTarget>(
+          {
+            packageName: _packageName,
+            rawText: parsed.rawText,
+            payerVpa: parsed.payerVpa,
+            appName: parsed.appName,
+          },
+          savedQrsRef.current,
+          {
+            id: 'active',
+            merchantId: merchantRef.current.merchantId,
+            vpa: merchantRef.current.vpa,
+            businessName: merchantRef.current.businessName,
+            branchNote: merchantRef.current.branchNote,
+          }
+        );
+        const targetMerchantId =
+          (matchedQr?.merchantId && isRealMerchantId(matchedQr.merchantId)
+            ? matchedQr.merchantId
+            : undefined) || merchantRef.current.merchantId;
+        const resolvedBranchNote = (
+          (matchedQr
+            ? matchedQr.branchNote
+            : merchantRef.current.branchNote) || ''
+        ).trim();
         const tx: PaymentTransaction = {
           id: `ntf_${parsed.utr || Date.now()}`,
-          merchantId: merchantRef.current.merchantId,
+          merchantId: targetMerchantId,
           amount: parsed.amount,
           currency: 'INR',
           payerName: parsed.payerName,
@@ -2515,11 +2971,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           utr: parsed.utr,
           status: 'SUCCESS',
           rawText: parsed.rawText,
-          ...(activeBranchNote ? { branchNote: activeBranchNote } : {}),
+          ...(resolvedBranchNote ? { branchNote: resolvedBranchNote } : {}),
           createdAt: new Date().toISOString(),
         };
         void handleIncomingTransaction(tx, true, alreadyAnnounced);
-        if (!nativeUploading || authRef.current.token) {
+        if (!nativeUploading || authRef.current.token || ownerTokensRef.current[targetMerchantId]?.token) {
           void queueAndroidIngest(tx);
         }
         void refreshDiagnosticLog();
@@ -2984,6 +3440,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     transactionsRef.current = [];
     pendingIngestRef.current = [];
     orgSubscriptionsRef.current = {};
+    ownerTokensRef.current = {};
+    setOwnerTokensTick((t) => t + 1);
     merchantRef.current = EMPTY_MERCHANT;
     setPendingSyncCount(0);
     setSocketState('disconnected');
@@ -2996,6 +3454,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     setSyncError(null);
     setSavedQrs([]);
     setMerchant(EMPTY_MERCHANT);
+    void syncQrRosterToNative([]);
     await persistAuth({ token: null, deviceId: null });
     await Promise.all([
       AsyncStorage.removeItem(STORAGE_MERCHANT_KEY),
@@ -3004,6 +3463,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.removeItem(STORAGE_PENDING_INGEST_KEY),
       AsyncStorage.removeItem('@soundbox/saved_qrs_v1'),
       AsyncStorage.removeItem(STORAGE_ORG_SUBSCRIPTIONS_KEY),
+      AsyncStorage.removeItem(STORAGE_OWNER_TOKENS_KEY),
     ]).catch(() => { });
     settingsRef.current = {
       ...settingsRef.current,
@@ -3038,23 +3498,26 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setSyncError(null);
       setNativeServiceFailed(false);
 
+      const targetMerchantId = session.merchant.merchantId;
+      merchantRef.current = session.merchant;
+      setMerchant(session.merchant);
+      await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
+
       const nextAuth: AuthSessionState = {
         token: session.token,
         deviceId: session.device.deviceId,
       };
       authRef.current = nextAuth;
       await persistAuth(nextAuth);
+      if (role === 'owner' && session.token && isRealMerchantId(targetMerchantId)) {
+        saveOwnerToken(targetMerchantId, session.token, session.device.deviceId);
+      }
 
       seenKeysRef.current.clear();
       recentTxSignaturesRef.current = [];
       transactionsRef.current = [];
       setTransactions([]);
       await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
-
-      const targetMerchantId = session.merchant.merchantId;
-      merchantRef.current = session.merchant;
-      setMerchant(session.merchant);
-      await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(session.merchant));
 
       const nextLang = preferredLanguage || session.merchant.language || settingsRef.current.language;
       const serverSessionSub =
@@ -3224,15 +3687,52 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
   const revokeRegisteredDevice = useCallback(
     async (deviceId: string) => {
+      const targetDev = registeredDevices.find((d) => d.deviceId === deviceId);
+      const targetMerchantId = targetDev?.merchantId || merchantRef.current.merchantId;
+      const targetToken =
+        ownerTokensRef.current[targetMerchantId]?.token || authRef.current.token;
       await revokeDeviceOnServer(
         settingsRef.current.backendUrl,
-        merchantRef.current.merchantId,
+        targetMerchantId,
         deviceId,
-        authRef.current.token
+        targetToken
       );
       await refreshFromServer();
     },
-    [refreshFromServer]
+    [refreshFromServer, registeredDevices]
+  );
+
+  const assignCashierToQr = useCallback(
+    async (deviceId: string, currentMerchantId: string, targetQrId: string) => {
+      const targetQr = savedQrsRef.current.find((q) => q.id === targetQrId);
+      if (!targetQr) {
+        throw new Error('Selected QR not found');
+      }
+
+      let currentToken =
+        ownerTokensRef.current[currentMerchantId]?.token ||
+        (currentMerchantId === merchantRef.current.merchantId ? authRef.current.token : null);
+      if (!currentToken) {
+        const currentQr = savedQrsRef.current.find(
+          (q) => q.merchantId === currentMerchantId
+        );
+        if (currentQr) {
+          const resolvedCur = await ensureQrOwnerSession(currentQr);
+          currentToken = resolvedCur.token;
+        }
+      }
+
+      const targetSession = await ensureQrOwnerSession(targetQr);
+      await assignCashierQrOnServer(settingsRef.current.backendUrl, {
+        deviceId,
+        currentMerchantId,
+        targetMerchantId: targetSession.merchantId,
+        currentAuthToken: currentToken,
+        targetAuthToken: targetSession.token,
+      });
+      await refreshFromServer();
+    },
+    [ensureQrOwnerSession, refreshFromServer]
   );
 
   const simulatePayment = useCallback(
@@ -3406,10 +3906,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     setSavedQrs((prev) => {
       const idx = prev.findIndex((q) => q.vpa.trim().toLowerCase() === cleanVpa);
       let next: SavedShopQr[];
+      const activeMerchantId = isRealMerchantId(merchant.merchantId)
+        ? merchant.merchantId
+        : undefined;
       if (idx >= 0) {
         const existing = prev[idx];
         const nextNote = merchant.branchNote || '';
+        const nextMerchantId = activeMerchantId || existing.merchantId;
         if (
+          existing.merchantId === nextMerchantId &&
           existing.businessName === (merchant.businessName || 'Shop QR') &&
           existing.rawQrUri === merchant.rawQrUri &&
           existing.merchantCode === merchant.merchantCode &&
@@ -3420,6 +3925,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         next = [...prev];
         next[idx] = {
           ...existing,
+          ...(nextMerchantId ? { merchantId: nextMerchantId } : {}),
           businessName: merchant.businessName || existing.businessName,
           rawQrUri: merchant.rawQrUri ?? existing.rawQrUri,
           merchantCode: merchant.merchantCode ?? existing.merchantCode,
@@ -3429,6 +3935,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         next = [
           {
             id: `qr_${Date.now()}`,
+            ...(activeMerchantId ? { merchantId: activeMerchantId } : {}),
             vpa: merchant.vpa.trim(),
             businessName: merchant.businessName || 'Shop QR',
             merchantCode: merchant.merchantCode || '',
@@ -3442,7 +3949,64 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
       return next;
     });
-  }, [hydrated, merchant.vpa, merchant.businessName, merchant.rawQrUri, merchant.merchantCode, merchant.branchNote]);
+  }, [hydrated, merchant.merchantId, merchant.vpa, merchant.businessName, merchant.rawQrUri, merchant.merchantCode, merchant.branchNote]);
+
+  // Backfill backend merchantIds + ownerTokens for saved QRs so Admin multi-QR routing & assignment are always ready
+  useEffect(() => {
+    if (!hydrated || settings.deviceRole !== 'owner') return;
+    const missing = savedQrs.filter(
+      (q) =>
+        q.vpa.includes('@') &&
+        (!q.merchantId ||
+          !isRealMerchantId(q.merchantId) ||
+          !ownerTokensRef.current[q.merchantId]?.token)
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const qr of missing) {
+        if (cancelled) break;
+        try {
+          await ensureQrOwnerSession(qr);
+        } catch {
+          // Ignore transient offline or PIN-protected QR during silent backfill
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, settings.deviceRole, savedQrs, settings.backendUrl, ensureQrOwnerSession]);
+
+  // Sync Admin Saved QR roster to Android native listener so background alerts route to the right QR
+  useEffect(() => {
+    if (!hydrated || !isNativeAndroidListenerAvailable()) return;
+    if (settings.deviceRole !== 'owner') {
+      void syncQrRosterToNative([]);
+      return;
+    }
+    const entries = savedQrs
+      .map((q) => {
+        const isCurrent =
+          q.vpa.trim().toLowerCase() === (merchant.vpa || '').trim().toLowerCase();
+        const mId =
+          (isRealMerchantId(q.merchantId) ? q.merchantId : '') ||
+          (isCurrent && isRealMerchantId(merchant.merchantId) ? merchant.merchantId : '');
+        const token =
+          (mId && ownerTokensRef.current[mId]?.token) ||
+          (isCurrent ? authSession.token || '' : '');
+        return {
+          merchantId: mId,
+          vpa: q.vpa,
+          businessName: q.businessName || '',
+          branchNote: q.branchNote || '',
+          authToken: token,
+        };
+      })
+      .filter((e) => e.vpa.includes('@'));
+    void syncQrRosterToNative(entries);
+  }, [hydrated, settings.deviceRole, savedQrs, merchant.merchantId, merchant.vpa, authSession.token, ownerTokensTick]);
 
   const addSavedQr = useCallback(
     async (input: {
@@ -3556,6 +4120,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     pairWithMerchantMobile,
     pairCashier,
     revokeRegisteredDevice,
+    assignCashierToQr,
     refreshFromServer,
     loadMoreTransactions,
     syncReportHistory,

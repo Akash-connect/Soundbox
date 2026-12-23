@@ -1375,3 +1375,167 @@ export function dedupeTransactionsList<T extends DedupCandidate>(items: T[]): T[
   }
   return result;
 }
+
+export interface QrRouteTarget {
+  id?: string;
+  merchantId?: string;
+  vpa: string;
+  businessName?: string;
+  branchNote?: string;
+}
+
+const RECEIVER_PACKAGE_PROVIDER_BUCKETS: Record<string, string> = {
+  'com.phonepe.app.business': 'phonepe',
+  'com.phonepe.app': 'phonepe',
+  'com.paytm.business': 'paytm',
+  'net.one97.paytm': 'paytm',
+  'com.google.android.apps.nbu.paisa.merchant': 'gpay',
+  'com.google.android.apps.nbu.paisa.user': 'gpay',
+  'com.bharatpe.merchant': 'bharatpe',
+  'com.bharatpe.app': 'bharatpe',
+  'com.postpe.app': 'bharatpe',
+  'in.org.npci.upiapp': 'bhim',
+  'in.amazon.mShop.android.shopping': 'amazon',
+  'com.amazon.mShop.android.shopping': 'amazon',
+};
+
+const VPA_HANDLE_PROVIDER_BUCKETS: Record<string, string> = {
+  ybl: 'phonepe',
+  ibl: 'phonepe',
+  axl: 'phonepe',
+  paytm: 'paytm',
+  ptyes: 'paytm',
+  ptaxis: 'paytm',
+  pthdfc: 'paytm',
+  ptsbi: 'paytm',
+  pticici: 'paytm',
+  okaxis: 'gpay',
+  okhdfcbank: 'gpay',
+  okicici: 'gpay',
+  oksbi: 'gpay',
+  yespay: 'bharatpe',
+  bharatpe: 'bharatpe',
+  postpe: 'bharatpe',
+  upi: 'bhim',
+  apl: 'amazon',
+  yapl: 'amazon',
+  rapl: 'amazon',
+  kotak: 'kotak',
+  kaypay: 'kotak',
+  kmb: 'kotak',
+  hdfcbank: 'hdfc',
+  icici: 'icici',
+  sbi: 'sbi',
+  axisbank: 'axis',
+  axis: 'axis',
+};
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsWholePhrase(haystackLower: string, needleLower: string): boolean {
+  if (!haystackLower || !needleLower) return false;
+  const re = new RegExp(
+    `(?:^|[^a-z0-9])${escapeRegExpLiteral(needleLower)}(?:$|[^a-z0-9])`,
+    'i'
+  );
+  return re.test(haystackLower);
+}
+
+function inferReceiverProviderBucket(
+  packageName?: string,
+  appName?: string,
+  rawLower?: string
+): string | null {
+  const pkg = String(packageName || '').trim().toLowerCase();
+  if (pkg && RECEIVER_PACKAGE_PROVIDER_BUCKETS[pkg]) {
+    return RECEIVER_PACKAGE_PROVIDER_BUCKETS[pkg];
+  }
+  const appLower = String(appName || '').trim().toLowerCase();
+  const text = `${appLower} ${rawLower || ''}`;
+  if (pkg === 'sms.bank' || appLower === 'bank sms' || appLower.endsWith(' bank') || appLower === 'sbi') {
+    if (/\bkotak(?:811|b|\s+mahindra|\s+bank)?\b|\bkbank\b/.test(text)) return 'kotak';
+    if (/\bhdfc(?:\s+bank)?\b/.test(text)) return 'hdfc';
+    if (/\bicici(?:\s+bank)?\b/.test(text)) return 'icici';
+    if (/\b(?:sbi|state\s+bank(?:\s+of\s+india)?)\b/.test(text)) return 'sbi';
+    if (/\baxis(?:\s+bank)?\b/.test(text)) return 'axis';
+  }
+  return null;
+}
+
+export function matchPaymentToSavedQr<T extends QrRouteTarget>(
+  signal: {
+    packageName?: string;
+    rawText?: string;
+    payerVpa?: string;
+    appName?: string;
+  },
+  savedQrs: T[],
+  fallback?: T | null
+): T | null {
+  const candidates = savedQrs.filter((q) => (q.vpa || '').trim().includes('@'));
+  if (candidates.length === 0) return fallback || null;
+  if (candidates.length === 1) return fallback || candidates[0];
+
+  const rawLower = String(signal.rawText || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  const payerVpaLower = String(signal.payerVpa || '').trim().toLowerCase();
+
+  // 1. Exact receiver VPA match inside notification/SMS text (excluding sender VPA)
+  if (rawLower) {
+    for (const qr of candidates) {
+      const qrVpa = qr.vpa.trim().toLowerCase();
+      if (!qrVpa || qrVpa === payerVpaLower) continue;
+      if (containsWholePhrase(rawLower, qrVpa)) {
+        return qr;
+      }
+    }
+  }
+
+  // 2. Branch / Counter Note phrase match (longest first so "Counter 12" wins over "Counter 1")
+  if (rawLower) {
+    const withNotes = candidates
+      .map((qr) => ({
+        qr,
+        noteLower: String(qr.branchNote || '').replace(/\s+/g, ' ').trim().toLowerCase(),
+      }))
+      .filter((item) => item.noteLower.length >= 2)
+      .sort((a, b) => b.noteLower.length - a.noteLower.length);
+
+    for (const item of withNotes) {
+      if (containsWholePhrase(rawLower, item.noteLower)) {
+        return item.qr;
+      }
+    }
+  }
+
+  // 3. Unique shop / business name mention in notification text
+  if (rawLower) {
+    const genericNames = new Set(['shop qr', 'soundbox shop', 'merchant', 'store', 'my shop']);
+    const nameMatches = candidates.filter((qr) => {
+      const nameLower = String(qr.businessName || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (nameLower.length < 3 || genericNames.has(nameLower)) return false;
+      return containsWholePhrase(rawLower, nameLower);
+    });
+    if (nameMatches.length === 1) {
+      return nameMatches[0];
+    }
+  }
+
+  // 4. Unique business receiver app / bank handle match
+  const bucket = inferReceiverProviderBucket(signal.packageName, signal.appName, rawLower);
+  if (bucket) {
+    const bucketMatches = candidates.filter((qr) => {
+      const handle = qr.vpa.trim().toLowerCase().split('@')[1] || '';
+      return VPA_HANDLE_PROVIDER_BUCKETS[handle] === bucket;
+    });
+    if (bucketMatches.length === 1) {
+      return bucketMatches[0];
+    }
+  }
+
+  return fallback || candidates[0] || null;
+}

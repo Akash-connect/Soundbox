@@ -9,6 +9,7 @@ const dbUrl = process.env.DATABASE_URL;
 test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { skip: !dbUrl }, async () => {
   const store = new PostgresSoundboxStore(dbUrl);
   const testMerchantId = `test-pg-${crypto.randomUUID().slice(0, 8)}`;
+  const targetMerchantId = `test-pg-t-${crypto.randomUUID().slice(0, 8)}`;
 
   try {
     await store.migrate();
@@ -110,9 +111,42 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
     const foundByPhone = await store.findMerchantByPhone(regPhone);
     assert.equal(foundByPhone.merchantId, registered.merchantId);
     await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [registered.merchantId]);
+
+    // Cashier QR assignment + push_tokens atomic migration on Neon PostgreSQL
+    await store.updateMerchant(targetMerchantId, {
+      businessName: 'Counter Two PG',
+      vpa: 'countertwo@ptyes',
+      branchNote: 'Counter 2',
+    });
+    const cashierDev = await store.registerDevice({
+      merchantId: testMerchantId,
+      deviceName: 'Cashier 1 PG',
+      role: 'cashier',
+      cashierPhone: '+919800001122',
+    });
+    await store.registerPushToken(
+      testMerchantId,
+      'ExponentPushToken[pg_assign_test]',
+      'Cashier 1 PG',
+      cashierDev.deviceId
+    );
+    const assigned = await store.assignDeviceMerchant({
+      deviceId: cashierDev.deviceId,
+      currentMerchantId: testMerchantId,
+      targetMerchantId,
+    });
+    assert.equal(assigned.merchantId, targetMerchantId);
+    const liveDev = await store.getDeviceById(cashierDev.deviceId);
+    assert.equal(liveDev.merchantId, targetMerchantId);
+    const oldTokens = await store.getPushTokens(testMerchantId);
+    assert.equal(oldTokens.length, 0);
+    const newTokens = await store.getPushTokens(targetMerchantId);
+    assert.equal(newTokens.length, 1);
+    assert.equal(newTokens[0].token, 'ExponentPushToken[pg_assign_test]');
   } finally {
-    // Clean up test merchant (CASCADE deletes transactions & devices)
+    // Clean up test merchants (CASCADE deletes transactions & devices & push tokens)
     await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [testMerchantId]);
+    await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [targetMerchantId]);
     await store.close();
   }
 });

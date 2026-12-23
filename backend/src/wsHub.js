@@ -30,6 +30,8 @@ export class SoundboxWsHub {
           this._deliverLocalPayment(event.merchantId, event.transaction);
         } else if (event.type === 'DEVICE_REVOKED') {
           this._disconnectLocalDevice(event.deviceId);
+        } else if (event.type === 'DEVICE_ASSIGNED_QR') {
+          this._deliverLocalQrAssigned(event.deviceId, event.payload);
         }
       } catch (err) {
         logger.warn({ err: err.message }, 'Malformed Redis Pub/Sub payload');
@@ -181,6 +183,37 @@ export class SoundboxWsHub {
       );
     } else {
       this._disconnectLocalDevice(deviceId);
+    }
+  }
+
+  _deliverLocalQrAssigned(deviceId, payload) {
+    if (!deviceId || !payload?.merchant?.merchantId) return;
+    const nextMerchantId = payload.merchant.merchantId;
+    for (const info of this.clients.values()) {
+      if (info.deviceId === deviceId) {
+        const prevMerchantId = info.merchantId;
+        this._send(info.ws, {
+          type: 'DEVICE_ASSIGNED_QR',
+          ...payload,
+        });
+        info.merchantId = nextMerchantId;
+        if (prevMerchantId && prevMerchantId !== nextMerchantId) {
+          this.broadcastPresence(prevMerchantId);
+        }
+        this.broadcastPresence(nextMerchantId);
+      }
+    }
+  }
+
+  notifyDeviceQrAssigned(deviceId, payload) {
+    if (!deviceId || !payload?.merchant?.merchantId) return;
+    if (this.pub) {
+      void this.pub.publish(
+        REDIS_CHANNEL,
+        JSON.stringify({ type: 'DEVICE_ASSIGNED_QR', deviceId, payload })
+      );
+    } else {
+      this._deliverLocalQrAssigned(deviceId, payload);
     }
   }
 

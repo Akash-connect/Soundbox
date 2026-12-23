@@ -33,7 +33,11 @@ import {
   InstalledPaymentApp,
   getInstalledPaymentApps,
 } from '@/src/services/androidNotificationListener';
-import { ThemePreference, VoiceLanguageCode } from '@/src/types/soundbox';
+import {
+  RegisteredDevice,
+  ThemePreference,
+  VoiceLanguageCode,
+} from '@/src/types/soundbox';
 import { SubscriptionSheetModal } from '@/src/components/settings/SubscriptionSheetModal';
 
 type ActiveSheet =
@@ -50,6 +54,7 @@ export default function SettingsScreen() {
     theme,
     isDark,
     merchant,
+    savedQrs,
     settings,
     authSession,
     connectedDevices,
@@ -66,6 +71,7 @@ export default function SettingsScreen() {
     signOut,
     pairCashier,
     revokeRegisteredDevice,
+    assignCashierToQr,
     refreshFromServer,
     testSampleAnnouncement,
     testCashierRing,
@@ -84,6 +90,8 @@ export default function SettingsScreen() {
   const [pairingInput, setPairingInput] = useState('');
   const pairingCodeInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
+  const [assigningCashier, setAssigningCashier] = useState<RegisteredDevice | null>(null);
+  const [assigningQrId, setAssigningQrId] = useState<string | null>(null);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [testingCashierRing, setTestingCashierRing] = useState(false);
   const [deviceVoices, setDeviceVoices] = useState<DeviceVoiceOption[]>([]);
@@ -162,8 +170,35 @@ export default function SettingsScreen() {
     if (activeSheet === 'devices') {
       setRefreshingDevices(true);
       void refreshFromServer().finally(() => setRefreshingDevices(false));
+    } else {
+      setAssigningCashier(null);
+      setAssigningQrId(null);
     }
   }, [activeSheet, refreshFromServer]);
+
+  const handleAssignQrPick = async (qrId: string) => {
+    if (!assigningCashier || assigningQrId) return;
+    const targetQr = savedQrs.find((q) => q.id === qrId);
+    if (!targetQr) return;
+    void Haptics.selectionAsync().catch(() => { });
+    setAssigningQrId(qrId);
+    try {
+      await assignCashierToQr(
+        assigningCashier.deviceId,
+        assigningCashier.merchantId,
+        qrId
+      );
+      showToast(
+        `Assigned ${assigningCashier.deviceName || 'Cashier'} to ${targetQr.branchNote || targetQr.vpa}`,
+        'success'
+      );
+      setAssigningCashier(null);
+    } catch (err: any) {
+      showToast(err?.message || 'Could not assign QR to cashier', 'error');
+    } finally {
+      setAssigningQrId(null);
+    }
+  };
 
   const handleRevokeCashier = (deviceId: string, deviceName: string) => {
     const performRevoke = async () => {
@@ -407,101 +442,6 @@ export default function SettingsScreen() {
         </Pressable>
       ) : null}
 
-      {/* Clean Minimal Subscription & Plan Card */}
-      {!isCashier ? (
-        <Pressable
-          onPress={() => {
-            void Haptics.selectionAsync().catch(() => { });
-            setActiveSheet('subscription');
-          }}
-          style={({ pressed }) => [
-            styles.subSummaryCard,
-            cardShadowStyle,
-            {
-              backgroundColor: theme.surface,
-              borderColor: theme.hairline,
-              borderWidth: StyleSheet.hairlineWidth,
-            },
-            pressed && { opacity: 0.9 },
-          ]}
-        >
-          <View
-            style={[
-              styles.subSummaryIcon,
-              {
-                backgroundColor:
-                  subscriptionSnapshot.status === 'expired'
-                    ? theme.dangerLight
-                    : theme.primaryLight,
-              },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name="crown-outline"
-              size={19}
-              color={
-                subscriptionSnapshot.status === 'expired'
-                  ? theme.danger
-                  : theme.primaryAccent
-              }
-            />
-          </View>
-
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.subSummaryPlan, { color: theme.text }]} numberOfLines={1}>
-              Subscription &amp; Plan
-            </Text>
-            <Text style={[styles.subSummaryMeta, { color: theme.textMuted }]} numberOfLines={1}>
-              {subscriptionSnapshot.plan.name} · {subscriptionSnapshot.countdownHeadline}
-            </Text>
-          </View>
-
-          <View
-            style={[
-              styles.subSummaryPill,
-              {
-                backgroundColor:
-                  subscriptionSnapshot.statusTone === 'success'
-                    ? theme.successLight
-                    : subscriptionSnapshot.statusTone === 'warning'
-                      ? theme.warningLight
-                      : subscriptionSnapshot.statusTone === 'danger'
-                        ? theme.dangerLight
-                        : theme.primaryLight,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.subSummaryPillText,
-                {
-                  color:
-                    subscriptionSnapshot.statusTone === 'success'
-                      ? theme.success
-                      : subscriptionSnapshot.statusTone === 'warning'
-                        ? theme.warning
-                        : subscriptionSnapshot.statusTone === 'danger'
-                          ? theme.danger
-                          : theme.primaryAccent,
-                },
-              ]}
-            >
-              {subscriptionSnapshot.status === 'expired'
-                ? 'Renew'
-                : subscriptionSnapshot.status === 'trial'
-                  ? 'Trial'
-                  : 'Active'}
-            </Text>
-          </View>
-
-          <MaterialCommunityIcons
-            name="chevron-right"
-            size={20}
-            color={theme.textMuted}
-          />
-        </Pressable>
-      ) : null}
-
       {/* Main Clean Grouped Settings List */}
       <View
         style={[
@@ -514,6 +454,39 @@ export default function SettingsScreen() {
           },
         ]}
       >
+        {!isCashier ? (() => {
+          const isExpired = subscriptionSnapshot.status === 'expired';
+          const statusColorMap = {
+            success: { bg: theme.successLight, fg: theme.success },
+            warning: { bg: theme.warningLight, fg: theme.warning },
+            danger: { bg: theme.dangerLight, fg: theme.danger },
+            primary: { bg: theme.primaryLight, fg: theme.primaryAccent },
+          } as const;
+          const badgeColors = statusColorMap[subscriptionSnapshot.statusTone];
+          const badgeLabel = isExpired
+            ? 'Renew'
+            : subscriptionSnapshot.status === 'trial'
+              ? 'Trial'
+              : 'Active';
+          return (
+            <MenuRow
+              theme={theme}
+              icon="crown-outline"
+              iconBg={isExpired ? theme.dangerLight : theme.primaryLight}
+              iconColor={isExpired ? theme.danger : theme.primaryAccent}
+              title="Subscription & Plan"
+              subtitle={`${subscriptionSnapshot.plan.name} · ${subscriptionSnapshot.countdownHeadline}`}
+              badge={badgeLabel}
+              badgeBg={badgeColors.bg}
+              badgeColor={badgeColors.fg}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => { });
+                setActiveSheet('subscription');
+              }}
+              showDivider
+            />
+          );
+        })() : null}
         <MenuRow
           theme={theme}
           icon="translate"
@@ -1070,6 +1043,166 @@ export default function SettingsScreen() {
                 </>
               ) : (
                 <>
+                  {assigningCashier ? (
+                    <View style={styles.assignPickerWrap}>
+                      <View style={styles.assignPickerHeader}>
+                        <Pressable
+                          onPress={() => {
+                            if (!assigningQrId) setAssigningCashier(null);
+                          }}
+                          hitSlop={8}
+                          style={[
+                            styles.assignBackBtn,
+                            { backgroundColor: theme.background },
+                          ]}
+                        >
+                          <MaterialCommunityIcons
+                            name="arrow-left"
+                            size={18}
+                            color={theme.text}
+                          />
+                        </Pressable>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[styles.assignPickerTitle, { color: theme.text }]}
+                            numberOfLines={1}
+                          >
+                            Assign QR to {assigningCashier.deviceName || 'Cashier'}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.assignPickerSub,
+                              { color: theme.textMuted },
+                            ]}
+                            numberOfLines={2}
+                          >
+                            Selected cashier will see and hear alerts only for this QR.
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View
+                        style={[
+                          styles.assignListCard,
+                          {
+                            backgroundColor: theme.background,
+                            borderColor: theme.hairline,
+                          },
+                        ]}
+                      >
+                        {savedQrs.length === 0 ? (
+                          <Text
+                            style={[
+                              styles.emptyDevicesText,
+                              { color: theme.textMuted, padding: 14 },
+                            ]}
+                          >
+                            No saved QRs available. Add a QR from the My QR tab first.
+                          </Text>
+                        ) : (
+                          savedQrs.map((qr, idx) => {
+                            const isAssigned =
+                              (qr.merchantId && qr.merchantId === assigningCashier.merchantId) ||
+                              (!qr.merchantId &&
+                                assigningCashier.merchantId === merchant.merchantId &&
+                                qr.vpa.trim().toLowerCase() ===
+                                  (merchant.vpa || '').trim().toLowerCase());
+                            const isSavingThis = assigningQrId === qr.id;
+                            return (
+                              <Pressable
+                                key={qr.id}
+                                onPress={() => void handleAssignQrPick(qr.id)}
+                                disabled={Boolean(assigningQrId)}
+                                style={({ pressed }) => [
+                                  styles.assignQrRow,
+                                  idx < savedQrs.length - 1 && {
+                                    borderBottomWidth: StyleSheet.hairlineWidth,
+                                    borderBottomColor: theme.hairline,
+                                  },
+                                  pressed && { backgroundColor: theme.surfaceAlt },
+                                ]}
+                              >
+                                <View
+                                  style={[
+                                    styles.assignQrIcon,
+                                    {
+                                      backgroundColor: isAssigned
+                                        ? theme.primaryLight
+                                        : theme.surface,
+                                    },
+                                  ]}
+                                >
+                                  <MaterialCommunityIcons
+                                    name="qrcode"
+                                    size={18}
+                                    color={
+                                      isAssigned
+                                        ? theme.primaryAccent
+                                        : theme.textSecondary
+                                    }
+                                  />
+                                </View>
+                                <View style={{ flex: 1, marginRight: 8 }}>
+                                  <Text
+                                    style={[
+                                      styles.assignQrTitle,
+                                      { color: theme.text },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {qr.branchNote || qr.businessName || 'Shop QR'}
+                                  </Text>
+                                  <Text
+                                    style={[
+                                      styles.assignQrVpa,
+                                      { color: theme.textMuted },
+                                    ]}
+                                    numberOfLines={1}
+                                  >
+                                    {qr.vpa}
+                                  </Text>
+                                </View>
+                                {isSavingThis ? (
+                                  <ActivityIndicator
+                                    size="small"
+                                    color={theme.primaryAccent}
+                                  />
+                                ) : isAssigned ? (
+                                  <View
+                                    style={[
+                                      styles.assignActivePill,
+                                      { backgroundColor: theme.primaryLight },
+                                    ]}
+                                  >
+                                    <MaterialCommunityIcons
+                                      name="check"
+                                      size={13}
+                                      color={theme.primaryAccent}
+                                    />
+                                    <Text
+                                      style={[
+                                        styles.assignActivePillText,
+                                        { color: theme.primaryAccent },
+                                      ]}
+                                    >
+                                      Assigned
+                                    </Text>
+                                  </View>
+                                ) : (
+                                  <MaterialCommunityIcons
+                                    name="chevron-right"
+                                    size={18}
+                                    color={theme.textMuted}
+                                  />
+                                )}
+                              </Pressable>
+                            );
+                          })
+                        )}
+                      </View>
+                    </View>
+                  ) : (
+                    <>
                   <View
                     style={[
                       styles.pairingBox,
@@ -1107,7 +1240,7 @@ export default function SettingsScreen() {
 
                   <View style={styles.devicesSectionHeader}>
                     <Text style={[styles.sectionLabel, { color: theme.textMuted, marginTop: 0, marginBottom: 0 }]}>
-                      Connected Cashier Devices ({registeredDevices.filter((d) => !d.revoked && d.deviceId !== authSession.deviceId).length})
+                      Connected Cashier Devices ({registeredDevices.filter((d) => !d.revoked && d.role === 'cashier' && d.deviceId !== authSession.deviceId).length})
                     </Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       <Pressable
@@ -1160,7 +1293,7 @@ export default function SettingsScreen() {
 
                   {(() => {
                     const activeCashiers = registeredDevices.filter(
-                      (d) => !d.revoked && d.deviceId !== authSession.deviceId
+                      (d) => !d.revoked && d.role === 'cashier' && d.deviceId !== authSession.deviceId
                     );
                     if (activeCashiers.length === 0) {
                       return (
@@ -1184,6 +1317,22 @@ export default function SettingsScreen() {
                     return activeCashiers.map((d) => {
                       const isLiveOnline = connectedDevices.some((c) => c.deviceId === d.deviceId);
                       const isRemoving = revokingDeviceId === d.deviceId;
+                      const assignedQr = savedQrs.find(
+                        (q) =>
+                          q.merchantId === d.merchantId ||
+                          (!q.merchantId &&
+                            d.merchantId === merchant.merchantId &&
+                            q.vpa.trim().toLowerCase() ===
+                              (merchant.vpa || '').trim().toLowerCase())
+                      );
+                      const assignedLabel = assignedQr?.branchNote
+                        ? `${assignedQr.branchNote} · ${assignedQr.vpa}`
+                        : assignedQr?.vpa ||
+                          (d.merchantId === merchant.merchantId
+                            ? merchant.branchNote
+                              ? `${merchant.branchNote} · ${merchant.vpa}`
+                              : merchant.vpa
+                            : d.merchantId);
                       return (
                         <View
                           key={d.deviceId}
@@ -1218,25 +1367,87 @@ export default function SettingsScreen() {
                                 {isLiveOnline ? 'Online • Live sync' : 'Offline'}
                               </Text>
                             </View>
+                            {assignedLabel ? (
+                              <View
+                                style={[
+                                  styles.assignedQrLine,
+                                  {
+                                    backgroundColor: theme.background,
+                                    borderColor: theme.hairline,
+                                  },
+                                ]}
+                              >
+                                <MaterialCommunityIcons
+                                  name="qrcode"
+                                  size={11}
+                                  color={theme.primaryAccent}
+                                />
+                                <Text
+                                  style={[
+                                    styles.assignedQrLineText,
+                                    { color: theme.textSecondary },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {assignedLabel}
+                                </Text>
+                              </View>
+                            ) : null}
                           </View>
-                          <Pressable
-                            onPress={() => handleRevokeCashier(d.deviceId, d.deviceName || 'Cashier Device')}
-                            disabled={isRemoving}
-                            style={[
-                              styles.revokeBtn,
-                              { backgroundColor: theme.dangerLight },
-                              isRemoving && { opacity: 0.6 },
-                            ]}
-                          >
-                            <Text style={[styles.revokeBtnText, { color: theme.danger }]}>
-                              {isRemoving ? 'Removing...' : 'Remove'}
-                            </Text>
-                          </Pressable>
+                          <View style={styles.deviceActionBtns}>
+                            {savedQrs.length > 0 ? (
+                              <Pressable
+                                onPress={() => {
+                                  void Haptics.selectionAsync().catch(() => { });
+                                  setAssigningCashier(d);
+                                }}
+                                style={[
+                                  styles.assignQrBtn,
+                                  { backgroundColor: theme.primaryLight },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.assignQrBtnText,
+                                    { color: theme.primaryAccent },
+                                  ]}
+                                >
+                                  Assign QR
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                            <Pressable
+                              onPress={() => handleRevokeCashier(d.deviceId, d.deviceName || 'Cashier Device')}
+                              disabled={isRemoving}
+                              style={[
+                                styles.revokeBtn,
+                                { backgroundColor: theme.dangerLight },
+                                isRemoving && { opacity: 0.6 },
+                              ]}
+                            >
+                              <Text style={[styles.revokeBtnText, { color: theme.danger }]}>
+                                {isRemoving ? '...' : 'Remove'}
+                              </Text>
+                            </Pressable>
+                          </View>
                         </View>
                       );
                     });
                   })()}
 
+                  {savedQrs.length > 1 ? (
+                    <Text
+                      style={[
+                        styles.assignRoutingNote,
+                        { color: theme.textMuted },
+                      ]}
+                    >
+                      All incoming payments ring on this Admin phone and automatically route to the cashier assigned to the matching QR.
+                    </Text>
+                  ) : null}
+
+                    </>
+                  )}
                 </>
               )}
             </ScrollView>
@@ -1589,17 +1800,25 @@ export default function SettingsScreen() {
 function MenuRow({
   theme,
   icon,
+  iconBg,
+  iconColor,
   title,
   subtitle,
   badge,
+  badgeBg,
+  badgeColor,
   onPress,
   showDivider = false,
 }: {
   theme: ThemePalette;
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
+  iconBg?: string;
+  iconColor?: string;
   title: string;
   subtitle: string;
   badge?: string;
+  badgeBg?: string;
+  badgeColor?: string;
   onPress: () => void;
   showDivider?: boolean;
 }) {
@@ -1618,12 +1837,15 @@ function MenuRow({
       ]}
     >
       <View
-        style={[styles.menuIconWrap, { backgroundColor: theme.primaryLight }]}
+        style={[
+          styles.menuIconWrap,
+          { backgroundColor: iconBg || theme.primaryLight },
+        ]}
       >
         <MaterialCommunityIcons
           name={icon}
           size={20}
-          color={theme.primaryAccent}
+          color={iconColor || theme.primaryAccent}
         />
       </View>
       <View style={{ flex: 1 }}>
@@ -1634,9 +1856,17 @@ function MenuRow({
       </View>
       {badge ? (
         <View
-          style={[styles.badgePill, { backgroundColor: theme.warningLight }]}
+          style={[
+            styles.badgePill,
+            { backgroundColor: badgeBg || theme.warningLight },
+          ]}
         >
-          <Text style={[styles.badgePillText, { color: theme.warning }]}>
+          <Text
+            style={[
+              styles.badgePillText,
+              { color: badgeColor || theme.warning },
+            ]}
+          >
             {badge}
           </Text>
         </View>
@@ -2220,20 +2450,120 @@ const styles = StyleSheet.create({
   deviceRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 8,
-    gap: 8,
+    paddingVertical: 11,
+    gap: 10,
   },
   deviceName: {
-    flex: 1,
-    fontSize: 13,
+    fontSize: 13.5,
     fontFamily: FontFamily.semiBold,
+  },
+  assignedQrLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginTop: 5,
+    maxWidth: '100%',
+  },
+  assignedQrLineText: {
+    fontSize: 11,
+    fontFamily: FontFamily.medium,
+  },
+  deviceActionBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  assignQrBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  assignQrBtnText: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
   },
   revokeBtn: {
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 999,
   },
   revokeBtnText: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+  },
+  assignRoutingNote: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.regular,
+    lineHeight: 16,
+    marginTop: 12,
+  },
+  assignPickerWrap: {
+    paddingBottom: 6,
+  },
+  assignPickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 14,
+  },
+  assignBackBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  assignPickerTitle: {
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
+  assignPickerSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    marginTop: 2,
+  },
+  assignListCard: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  assignQrRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  assignQrIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  assignQrTitle: {
+    fontSize: 13.5,
+    fontFamily: FontFamily.semiBold,
+  },
+  assignQrVpa: {
+    fontSize: 11.5,
+    fontFamily: FontFamily.regular,
+    marginTop: 1,
+  },
+  assignActivePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  assignActivePillText: {
     fontSize: 11,
     fontFamily: FontFamily.bold,
   },
@@ -2438,39 +2768,5 @@ const styles = StyleSheet.create({
   langSquareSub: {
     fontSize: 10.5,
     fontFamily: FontFamily.medium,
-  },
-  subSummaryCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 11,
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    marginBottom: 14,
-  },
-  subSummaryIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  subSummaryPlan: {
-    fontSize: 14.5,
-    fontFamily: FontFamily.bold,
-  },
-  subSummaryMeta: {
-    fontSize: 12,
-    fontFamily: FontFamily.regular,
-    marginTop: 2,
-  },
-  subSummaryPill: {
-    paddingHorizontal: 9,
-    paddingVertical: 3.5,
-    borderRadius: 999,
-  },
-  subSummaryPillText: {
-    fontSize: 11,
-    fontFamily: FontFamily.bold,
   },
 });

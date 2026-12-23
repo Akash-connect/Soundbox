@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -27,18 +28,6 @@ import { SkeletonList } from '@/src/components/SkeletonList';
 import { VOICE_LANGUAGES } from '@/src/utils/voiceTemplates';
 import { PaymentTransaction } from '@/src/types/soundbox';
 
-interface PriorityAlertConfig {
-  tone: 'warning' | 'primary';
-  icon: keyof typeof MaterialCommunityIcons.glyphMap;
-  title: string;
-  subtitle: string;
-  actionLabel: string;
-  onAction: () => void;
-  actionDisabled?: boolean;
-  secondaryLabel?: string;
-  onSecondary?: () => void;
-}
-
 export default function SoundboxHomeScreen() {
   const router = useRouter();
   const {
@@ -56,6 +45,7 @@ export default function SoundboxHomeScreen() {
     ttsLanguageAvailable,
     isSpeaking,
     speakingQueueCount,
+    lastSpokenText,
     syncError,
     pendingSyncCount,
     updateSettings,
@@ -122,148 +112,14 @@ export default function SoundboxHomeScreen() {
     }));
   }, [summary.byApp]);
 
-  const statusIndicator = useMemo(() => {
-    if (!isSignedIn) {
-      return { dot: theme.textMuted, label: 'Sign in with Shop QR' };
-    }
-    if (!settings.isSoundboxActive) {
-      return { dot: theme.textMuted, label: 'Soundbox Muted' };
-    }
-    if (isCashier) {
-      return {
-        dot: socketState === 'connected' ? theme.success : theme.warning,
-        label:
-          socketState === 'connected' ? 'Cashier · Live Alerts' : 'Cashier · Syncing',
-      };
-    }
-    if (needsAndroidPermission) {
-      return { dot: theme.warning, label: 'Notification Access Needed' };
-    }
-    if (isListening) {
-      return {
-        dot: theme.success,
-        label:
-          connectedDevices.length > 1
-            ? `Listening · ${connectedDevices.length} Live`
-            : 'Listening for Payments',
-      };
-    }
-    return { dot: theme.warning, label: 'Ready' };
-  }, [
-    isSignedIn,
-    settings.isSoundboxActive,
-    isCashier,
-    socketState,
-    needsAndroidPermission,
-    isListening,
-    connectedDevices.length,
-    theme.textMuted,
-    theme.success,
-    theme.warning,
-  ]);
-
-  // Surface at most one actionable status notice at a time in priority order.
-  const priorityAlert: PriorityAlertConfig | null = useMemo(() => {
-    if (!isSignedIn) {
-      return {
-        tone: 'primary',
-        icon: 'login',
-        title: 'Sign in to activate alerts',
-        subtitle: 'Add your Shop QR to start instant voice announcements.',
-        actionLabel: 'Sign In',
-        onAction: () => void updateSettings({ hasCompletedOnboarding: false }),
-      };
-    }
-    if (needsAndroidPermission) {
-      return {
-        tone: 'warning',
-        icon: 'bell-alert-outline',
-        title: 'Notification access needed',
-        subtitle:
-          'Allow Notification Access (for APKs, enable Restricted Settings in App Info first).',
-        actionLabel: 'Allow',
-        onAction: () => void openAndroidNotificationSettings(),
-        secondaryLabel: 'App Info',
-        onSecondary: () => void openAppInfoSettings(),
-      };
-    }
-    if (needsListenerRebind) {
-      return {
-        tone: 'warning',
-        icon: 'sync-alert',
-        title: 'Listener paused by Android',
-        subtitle: 'Tap Reconnect to resume background UPI voice alerts.',
-        actionLabel: 'Reconnect',
-        onAction: () => void rebindAndroidListener(),
-      };
-    }
-    if (syncError) {
-      return {
-        tone: 'warning',
-        icon: 'cloud-alert',
-        title: 'QR sync issue',
-        subtitle: syncError,
-        actionLabel: 'Fix QR',
-        onAction: () => router.push('/qr'),
-      };
-    }
-    if (pendingSyncCount > 0) {
-      return {
-        tone: 'warning',
-        icon: 'cloud-upload-outline',
-        title: `${pendingSyncCount} payment${pendingSyncCount === 1 ? '' : 's'} waiting to sync`,
-        subtitle: 'Saved safely on this phone until cloud connection returns.',
-        actionLabel: retryingSync ? 'Syncing...' : 'Retry',
-        onAction: () => void handleRetrySync(),
-        actionDisabled: retryingSync,
-      };
-    }
-    if (!ttsLanguageAvailable) {
-      return {
-        tone: 'primary',
-        icon: 'translate',
-        title: `${currentLang} voice pack missing`,
-        subtitle: 'Speaking English fallback. Install offline voice pack.',
-        actionLabel: 'Install',
-        onAction: () => void openTtsVoiceInstall(),
-      };
-    }
-    return null;
-  }, [
-    isSignedIn,
-    needsAndroidPermission,
-    needsListenerRebind,
-    syncError,
-    pendingSyncCount,
-    retryingSync,
-    ttsLanguageAvailable,
-    currentLang,
-    router,
-    updateSettings,
-    openAndroidNotificationSettings,
-    openAppInfoSettings,
-    rebindAndroidListener,
-    openTtsVoiceInstall,
-  ]);
-
-  const handleToggleSoundbox = (val: boolean) => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    void updateSettings({ isSoundboxActive: val });
-  };
-
-  const shopDisplayName =
-    merchant.businessName ||
-    (merchant.vpa ? merchant.vpa.split('@')[0] : 'BOL PAISA');
-
   return (
     <SafeAreaView
-      style={[styles.safeArea, { backgroundColor: theme.background }]}
+      style={[styles.safeArea, { backgroundColor: theme.primary }]}
       edges={['top']}
     >
       <ScrollView
         style={[styles.container, { backgroundColor: theme.background }]}
         contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -272,94 +128,97 @@ export default function SoundboxHomeScreen() {
           />
         }
       >
-        {/* Minimal Airy Top Bar */}
-        <View style={styles.topBar}>
-          <View style={styles.brandCol}>
-            <Text
-              style={[styles.shopName, { color: theme.text }]}
-              numberOfLines={1}
-            >
-              {shopDisplayName}
-            </Text>
-            <View style={styles.statusLine}>
-              <View
-                style={[styles.statusDot, { backgroundColor: statusIndicator.dot }]}
+        {/* Deep Teal Header */}
+        <View style={[styles.header, { backgroundColor: theme.primary }]}>
+          <View style={styles.headerRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.shopName} numberOfLines={1}>
+                {merchant.businessName || (merchant.vpa ? merchant.vpa.split('@')[0] : 'BOL PAISA')}
+              </Text>
+              <View style={styles.statusLine}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    {
+                      backgroundColor: !isSignedIn
+                        ? '#9CA3AF'
+                        : !settings.isSoundboxActive
+                          ? '#9CA3AF'
+                          : needsAndroidPermission
+                            ? '#F87171'
+                            : isListening
+                              ? '#34D399'
+                              : '#FBBF24',
+                    },
+                  ]}
+                />
+                <Text style={styles.statusText}>
+                  {!isSignedIn
+                    ? 'Sign in with your Shop QR'
+                    : !settings.isSoundboxActive
+                      ? 'Soundbox Muted'
+                      : isCashier
+                        ? `Cashier • ${
+                            socketState === 'connected' ? 'Live Alerts' : 'Syncing'
+                          }`
+                        : needsAndroidPermission
+                          ? 'Notification Access Needed'
+                          : isListening
+                            ? connectedDevices.length > 1
+                              ? `Listening • ${connectedDevices.length} Live`
+                              : 'Listening for Payments'
+                            : 'Ready'}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+
+        {/* Hero Collection + Soundbox Card */}
+        <View
+          style={[
+            styles.heroCard,
+            cardShadowStyle,
+            { backgroundColor: theme.surface },
+          ]}
+        >
+          <View style={styles.heroTopRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.kicker, { color: theme.textMuted }]}>
+                TODAY&apos;S COLLECTION
+              </Text>
+              <Text style={[styles.todayAmount, tabularNumsStyle, { color: theme.text }]}>
+                {formatINR(summary.todayTotal)}
+              </Text>
+              <Text style={[styles.todaySub, { color: theme.textSecondary }]}>
+                {summary.todayCount} payment{summary.todayCount === 1 ? '' : 's'} •{' '}
+                {currentLang} voice
+              </Text>
+            </View>
+
+            <View style={styles.toggleWrap}>
+              <Switch
+                value={settings.isSoundboxActive}
+                accessibilityLabel="Toggle Soundbox voice alerts"
+                onValueChange={(val) => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+                    () => {}
+                  );
+                  void updateSettings({ isSoundboxActive: val });
+                }}
+                trackColor={{ false: theme.border, true: theme.primaryMuted }}
+                thumbColor={
+                  settings.isSoundboxActive ? theme.primaryAccent : '#FFFFFF'
+                }
               />
-              <Text
-                style={[styles.statusText, { color: theme.textSecondary }]}
-                numberOfLines={1}
-              >
-                {statusIndicator.label}
+              <Text style={[styles.toggleCaption, { color: theme.textMuted }]}>
+                {settings.isSoundboxActive ? 'Active' : 'Muted'}
               </Text>
             </View>
           </View>
 
-          <View style={styles.toggleWrap}>
-            <Switch
-              value={settings.isSoundboxActive}
-              accessibilityLabel="Toggle Soundbox voice alerts"
-              onValueChange={handleToggleSoundbox}
-              trackColor={{ false: theme.border, true: theme.primaryMuted }}
-              thumbColor={
-                settings.isSoundboxActive ? theme.primaryAccent : '#FFFFFF'
-              }
-            />
-            <Text style={[styles.toggleCaption, { color: theme.textMuted }]}>
-              {settings.isSoundboxActive ? 'Active' : 'Muted'}
-            </Text>
-          </View>
-        </View>
-
-        {/* Calm Hero Collection Card */}
-        <View
-          style={[
-            styles.heroCard,
-            !theme.isDark && cardShadowStyle,
-            {
-              backgroundColor: theme.surface,
-              borderColor: theme.hairline,
-            },
-          ]}
-        >
-          <View style={styles.heroKickerRow}>
-            <Text style={[styles.kicker, { color: theme.textMuted }]}>
-              TODAY&apos;S COLLECTION
-            </Text>
-            <Pressable
-              onPress={() => router.push('/settings')}
-              hitSlop={6}
-              style={[
-                styles.langBadge,
-                {
-                  backgroundColor: theme.surfaceAlt,
-                  borderColor: theme.hairline,
-                },
-              ]}
-            >
-              <Text style={[styles.langBadgeText, { color: theme.textSecondary }]}>
-                {currentLang}
-              </Text>
-            </Pressable>
-          </View>
-
-          <Text
-            style={[
-              styles.todayAmount,
-              tabularNumsStyle,
-              { color: theme.text },
-            ]}
-          >
-            {formatINR(summary.todayTotal)}
-          </Text>
-
-          <Text style={[styles.todaySub, { color: theme.textSecondary }]}>
-            {summary.todayCount === 0
-              ? 'No payments received yet today'
-              : `${summary.todayCount} payment${summary.todayCount === 1 ? '' : 's'} received today`}
-          </Text>
-
-          {/* Multi-App Breakdown (shown cleanly when 2+ apps used today) */}
-          {appBreakdownEntries.length > 1 ? (
+          {/* Proportional App Breakdown Bar */}
+          {appBreakdownEntries.length > 0 ? (
             <View style={styles.breakdownWrap}>
               <View style={styles.segmentedBar}>
                 {appBreakdownEntries.map((item) => (
@@ -378,13 +237,7 @@ export default function SoundboxHomeScreen() {
                     <View
                       style={[styles.legendDot, { backgroundColor: item.color }]}
                     />
-                    <Text
-                      style={[
-                        styles.legendText,
-                        tabularNumsStyle,
-                        { color: theme.textSecondary },
-                      ]}
-                    >
+                    <Text style={[styles.legendText, { color: theme.textSecondary }]}>
                       {item.app} {formatINR(item.amt)}
                     </Text>
                   </View>
@@ -393,7 +246,7 @@ export default function SoundboxHomeScreen() {
             </View>
           ) : null}
 
-          {/* Active Speaking Strip (shown only during live playback) */}
+          {/* Active Speaking Status & Stop Pill */}
           {isSpeaking ? (
             <View
               style={[
@@ -410,7 +263,7 @@ export default function SoundboxHomeScreen() {
                 style={[styles.speakingText, { color: theme.primaryAccent }]}
                 numberOfLines={1}
               >
-                Announcing payment
+                Speaking now
                 {speakingQueueCount > 0 ? ` (+${speakingQueueCount} queued)` : ''}...
               </Text>
               <Pressable
@@ -422,6 +275,25 @@ export default function SoundboxHomeScreen() {
                 <Text style={styles.stopPillText}>Stop</Text>
               </Pressable>
             </View>
+          ) : lastSpokenText ? (
+            <View
+              style={[
+                styles.lastSpokenRow,
+                { backgroundColor: theme.primaryLight },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="waveform"
+                size={15}
+                color={theme.primaryAccent}
+              />
+              <Text
+                style={[styles.lastSpokenText, { color: theme.primaryAccent }]}
+                numberOfLines={1}
+              >
+                “{lastSpokenText}”
+              </Text>
+            </View>
           ) : null}
 
           <View style={styles.actionsRow}>
@@ -431,166 +303,208 @@ export default function SoundboxHomeScreen() {
                 testSampleAnnouncement();
               }}
               style={({ pressed }) => [
-                styles.primaryBtn,
-                { backgroundColor: theme.primary, opacity: pressed ? 0.88 : 1 },
+                styles.primaryPill,
+                { backgroundColor: theme.primary },
+                pressed && { opacity: 0.85 },
               ]}
             >
-              <MaterialCommunityIcons
-                name="volume-high"
-                size={17}
-                color="#FFFFFF"
-              />
-              <Text style={styles.primaryBtnText}>Test Voice</Text>
+              <MaterialCommunityIcons name="volume-high" size={16} color="#FFFFFF" />
+              <Text style={styles.primaryPillText}>Test Voice</Text>
             </Pressable>
 
             <Pressable
-              onPress={() => {
-                void Haptics.selectionAsync().catch(() => {});
-                router.push('/qr');
-              }}
+              onPress={() => router.push('/qr')}
               style={({ pressed }) => [
-                styles.secondaryBtn,
-                {
-                  backgroundColor: theme.surfaceAlt,
-                  borderColor: theme.border,
-                  opacity: pressed ? 0.8 : 1,
-                },
+                styles.secondaryPill,
+                { backgroundColor: theme.primaryLight },
+                pressed && { opacity: 0.75 },
               ]}
             >
               <MaterialCommunityIcons
                 name="qrcode-scan"
                 size={16}
-                color={theme.text}
+                color={theme.primaryAccent}
               />
-              <Text style={[styles.secondaryBtnText, { color: theme.text }]}>
+              <Text
+                style={[styles.secondaryPillText, { color: theme.primaryAccent }]}
+              >
                 Show QR
               </Text>
             </Pressable>
           </View>
         </View>
 
-        {/* Single Priority Notice Banner */}
-        {priorityAlert ? (
+        {/* Android Notification Access & APK Restricted Settings Guard */}
+        {needsAndroidPermission ? (
           <View
             style={[
-              styles.alertCard,
-              {
-                backgroundColor: theme.surface,
-                borderColor: theme.hairline,
-              },
+              styles.permGuardCard,
+              cardShadowStyle,
+              { backgroundColor: theme.warningLight },
             ]}
           >
-            <View
-              style={[
-                styles.alertIconWrap,
-                {
-                  backgroundColor:
-                    priorityAlert.tone === 'warning'
-                      ? theme.warningLight
-                      : theme.primaryLight,
-                },
-              ]}
-            >
+            <View style={styles.permGuardTop}>
               <MaterialCommunityIcons
-                name={priorityAlert.icon}
-                size={18}
-                color={
-                  priorityAlert.tone === 'warning'
-                    ? theme.warning
-                    : theme.primaryAccent
-                }
+                name="bell-alert-outline"
+                size={20}
+                color={theme.warning}
               />
-            </View>
-
-            <View style={styles.alertBody}>
-              <Text style={[styles.alertTitle, { color: theme.text }]}>
-                {priorityAlert.title}
+              <Text style={[styles.permGuardTitle, { color: theme.warning }]}>
+                Enable Notification Access for Real UPI Alerts
               </Text>
-              <Text
-                style={[styles.alertSub, { color: theme.textSecondary }]}
-                numberOfLines={2}
-              >
-                {priorityAlert.subtitle}
-              </Text>
-
-              {priorityAlert.secondaryLabel && priorityAlert.onSecondary ? (
-                <View style={styles.alertInlineActions}>
-                  <Pressable
-                    onPress={priorityAlert.onSecondary}
-                    style={[
-                      styles.alertSecondaryPill,
-                      {
-                        backgroundColor: theme.surfaceAlt,
-                        borderColor: theme.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.alertSecondaryPillText,
-                        { color: theme.text },
-                      ]}
-                    >
-                      {priorityAlert.secondaryLabel}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={priorityAlert.onAction}
-                    disabled={priorityAlert.actionDisabled}
-                    style={[
-                      styles.alertPrimaryPill,
-                      {
-                        backgroundColor: theme.primary,
-                        opacity: priorityAlert.actionDisabled ? 0.65 : 1,
-                      },
-                    ]}
-                  >
-                    <Text style={styles.alertPrimaryPillText}>
-                      {priorityAlert.actionLabel}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
             </View>
-
-            {!priorityAlert.secondaryLabel ? (
+            <Text style={[styles.permGuardSub, { color: theme.textSecondary }]}>
+              Required to speak real payments on your QR. For APK installs (Android 13+), first tap App Info → ⋮ (top right) → Allow restricted settings, then enable Notification Access.
+            </Text>
+            <View style={styles.permGuardBtns}>
               <Pressable
-                onPress={priorityAlert.onAction}
-                disabled={priorityAlert.actionDisabled}
-                style={[
-                  styles.alertActionPill,
-                  {
-                    backgroundColor: theme.primary,
-                    opacity: priorityAlert.actionDisabled ? 0.65 : 1,
-                  },
-                ]}
+                onPress={() => void openAppInfoSettings()}
+                style={[styles.permGuardSecondaryBtn, { backgroundColor: theme.surface }]}
               >
-                <Text style={styles.alertPrimaryPillText}>
-                  {priorityAlert.actionLabel}
+                <Text style={[styles.permGuardSecondaryText, { color: theme.text }]}>
+                  1. App Info
                 </Text>
               </Pressable>
-            ) : null}
+              <Pressable
+                onPress={() => void openAndroidNotificationSettings()}
+                style={[styles.permGuardPrimaryBtn, { backgroundColor: theme.primary }]}
+              >
+                <Text style={styles.permGuardPrimaryText}>
+                  2. Notification Access
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : needsListenerRebind ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="sync-alert"
+              size={18}
+              color={theme.warning}
+            />
+            <Text style={[styles.alertText, { color: theme.warning }]}>
+              Android paused the background UPI listener service.
+            </Text>
+            <Pressable
+              onPress={() => void rebindAndroidListener()}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Reconnect</Text>
+            </Pressable>
           </View>
         ) : null}
 
-        {/* Recent Payments */}
+        {!isSignedIn ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="login"
+              size={18}
+              color={theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.primaryAccent }]}>
+              Not signed in. Add your Shop QR to start voice alerts.
+            </Text>
+            <Pressable
+              onPress={() => void updateSettings({ hasCompletedOnboarding: false })}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Sign In</Text>
+            </Pressable>
+          </View>
+        ) : syncError ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-alert"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {syncError}
+            </Text>
+            <Pressable
+              onPress={() => router.push('/qr')}
+              style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
+            >
+              <Text style={styles.chimeCheckText}>Fix QR</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Voice Pack Notice (with auto English fallback) */}
+        {!ttsLanguageAvailable ? (
+          <Pressable
+            onPress={() => void openTtsVoiceInstall()}
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="translate"
+              size={18}
+              color={theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.primaryAccent }]}>
+              {currentLang} offline voice missing (speaking English fallback). Tap to install.
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {/* Offline / Pending Cloud Sync Banner */}
+        {isSignedIn && pendingSyncCount > 0 ? (
+          <View
+            style={[
+              styles.alertStrip,
+              { backgroundColor: theme.warningLight || theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="cloud-upload-outline"
+              size={18}
+              color={theme.warning || theme.primaryAccent}
+            />
+            <Text style={[styles.alertText, { color: theme.warning || theme.primaryAccent }]}>
+              {pendingSyncCount} payment{pendingSyncCount === 1 ? '' : 's'} waiting to sync to cloud
+            </Text>
+            <Pressable
+              onPress={() => void handleRetrySync()}
+              disabled={retryingSync}
+              style={[
+                styles.chimeCheckBtn,
+                { backgroundColor: theme.primary, opacity: retryingSync ? 0.65 : 1 },
+              ]}
+            >
+              <Text style={styles.chimeCheckText}>
+                {retryingSync ? 'Syncing...' : 'Retry'}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* Recent Payments Grouped Card */}
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: theme.text }]}>
             Recent Payments
           </Text>
-          <Pressable
-            onPress={() => router.push('/history')}
-            hitSlop={8}
-            style={styles.sectionLinkRow}
-          >
+          <Pressable onPress={() => router.push('/history')}>
             <Text style={[styles.sectionLink, { color: theme.primaryAccent }]}>
               See all
             </Text>
-            <MaterialCommunityIcons
-              name="chevron-right"
-              size={16}
-              color={theme.primaryAccent}
-            />
           </Pressable>
         </View>
 
@@ -600,11 +514,8 @@ export default function SoundboxHomeScreen() {
           <View
             style={[
               styles.emptyCard,
-              !theme.isDark && cardShadowStyle,
-              {
-                backgroundColor: theme.surface,
-                borderColor: theme.hairline,
-              },
+              cardShadowStyle,
+              { backgroundColor: theme.surface },
             ]}
           >
             <View
@@ -615,7 +526,7 @@ export default function SoundboxHomeScreen() {
             >
               <MaterialCommunityIcons
                 name="qrcode-scan"
-                size={24}
+                size={28}
                 color={theme.primaryAccent}
               />
             </View>
@@ -623,32 +534,15 @@ export default function SoundboxHomeScreen() {
               Ready for payments
             </Text>
             <Text style={[styles.emptySub, { color: theme.textSecondary }]}>
-              Share or display your Shop QR to start receiving live UPI voice alerts.
+              Display your Shop QR sticker to receive instant UPI voice alerts across any app.
             </Text>
-            <Pressable
-              onPress={() => router.push('/qr')}
-              style={[
-                styles.emptyBtn,
-                {
-                  backgroundColor: theme.surfaceAlt,
-                  borderColor: theme.border,
-                },
-              ]}
-            >
-              <Text style={[styles.emptyBtnText, { color: theme.text }]}>
-                View My QR
-              </Text>
-            </Pressable>
           </View>
         ) : (
           <View
             style={[
               styles.listCard,
-              !theme.isDark && cardShadowStyle,
-              {
-                backgroundColor: theme.surface,
-                borderColor: theme.hairline,
-              },
+              cardShadowStyle,
+              { backgroundColor: theme.surface },
             ]}
           >
             {transactions.slice(0, 8).map((tx, idx, arr) => (
@@ -684,28 +578,27 @@ const styles = StyleSheet.create({
   content: {
     paddingBottom: 28,
   },
-  topBar: {
+  header: {
+    paddingHorizontal: 18,
+    paddingTop: 8,
+    paddingBottom: 28,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 14,
-  },
-  brandCol: {
-    flex: 1,
-    marginRight: 12,
   },
   shopName: {
-    fontSize: 20,
-    lineHeight: 26,
+    fontSize: 19,
     fontFamily: FontFamily.bold,
-    letterSpacing: -0.3,
+    color: '#FFFFFF',
   },
   statusLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 3,
+    marginTop: 4,
     gap: 6,
   },
   statusDot: {
@@ -714,9 +607,44 @@ const styles = StyleSheet.create({
     borderRadius: 99,
   },
   statusText: {
-    fontSize: 12.5,
-    lineHeight: 16,
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+    color: 'rgba(255,255,255,0.88)',
+  },
+  qrIconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 12,
+  },
+  heroCard: {
+    marginHorizontal: 16,
+    marginTop: -16,
+    borderRadius: 22,
+    padding: 18,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+  },
+  kicker: {
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+    letterSpacing: 0.8,
+  },
+  todayAmount: {
+    fontSize: 32,
+    fontFamily: FontFamily.extraBold,
+    marginTop: 4,
+  },
+  todaySub: {
+    fontSize: 12,
     fontFamily: FontFamily.medium,
+    marginTop: 2,
   },
   toggleWrap: {
     alignItems: 'center',
@@ -727,56 +655,15 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     marginTop: 2,
   },
-  heroCard: {
-    marginHorizontal: 16,
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 18,
-  },
-  heroKickerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  kicker: {
-    fontSize: 11,
-    lineHeight: 14,
-    fontFamily: FontFamily.semiBold,
-    letterSpacing: 0.8,
-  },
-  langBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  langBadgeText: {
-    fontSize: 11,
-    lineHeight: 14,
-    fontFamily: FontFamily.medium,
-  },
-  todayAmount: {
-    fontSize: 36,
-    lineHeight: 42,
-    fontFamily: FontFamily.extraBold,
-    letterSpacing: -0.8,
-    marginTop: 8,
-  },
-  todaySub: {
-    fontSize: 13,
-    lineHeight: 18,
-    fontFamily: FontFamily.medium,
-    marginTop: 3,
-  },
   breakdownWrap: {
-    marginTop: 16,
+    marginTop: 14,
   },
   segmentedBar: {
     flexDirection: 'row',
-    height: 4,
+    height: 6,
     borderRadius: 99,
     overflow: 'hidden',
-    gap: 3,
+    gap: 2,
   },
   segment: {
     height: '100%',
@@ -799,23 +686,22 @@ const styles = StyleSheet.create({
     borderRadius: 99,
   },
   legendText: {
-    fontSize: 11.5,
-    lineHeight: 15,
-    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    fontFamily: FontFamily.semiBold,
   },
   speakingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     marginTop: 14,
-    gap: 8,
+    gap: 7,
   },
   speakingText: {
     flex: 1,
-    fontSize: 12.5,
-    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
   },
   stopPill: {
     paddingHorizontal: 10,
@@ -827,167 +713,274 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: FontFamily.bold,
   },
+  lastSpokenRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 14,
+    gap: 7,
+  },
+  lastSpokenText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+  },
   actionsRow: {
     flexDirection: 'row',
-    gap: 10,
-    marginTop: 18,
+    gap: 8,
+    marginTop: 16,
   },
-  primaryBtn: {
-    flex: 1.15,
-    height: 46,
+  primaryPill: {
+    flex: 1.1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: 11,
     borderRadius: 12,
-    gap: 7,
+    gap: 6,
   },
-  primaryBtnText: {
+  primaryPillText: {
     color: '#FFFFFF',
     fontFamily: FontFamily.bold,
-    fontSize: 13.5,
+    fontSize: 12,
   },
-  secondaryBtn: {
+  secondaryPill: {
     flex: 1,
-    height: 46,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: 11,
     borderRadius: 12,
-    borderWidth: 1,
-    gap: 7,
+    gap: 5,
   },
-  secondaryBtnText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 13.5,
+  secondaryPillText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
   },
-  alertCard: {
+  alertStrip: {
     flexDirection: 'row',
     alignItems: 'center',
     marginHorizontal: 16,
-    marginTop: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 14,
-    gap: 12,
-  },
-  alertIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  alertBody: {
-    flex: 1,
-  },
-  alertTitle: {
-    fontSize: 13.5,
-    lineHeight: 18,
-    fontFamily: FontFamily.semiBold,
-  },
-  alertSub: {
-    fontSize: 12,
-    lineHeight: 16.5,
-    fontFamily: FontFamily.regular,
-    marginTop: 2,
-  },
-  alertInlineActions: {
-    flexDirection: 'row',
+    marginTop: 12,
+    borderRadius: 14,
+    padding: 12,
     gap: 8,
-    marginTop: 10,
   },
-  alertSecondaryPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  alertSecondaryPillText: {
+  alertText: {
+    flex: 1,
     fontSize: 12,
     fontFamily: FontFamily.semiBold,
   },
-  alertPrimaryPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
+  chimeCheckBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
   },
-  alertActionPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 10,
-  },
-  alertPrimaryPillText: {
+  chimeCheckText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 11,
     fontFamily: FontFamily.bold,
   },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginHorizontal: 16,
-    marginTop: 22,
+    marginHorizontal: 18,
+    marginTop: 20,
     marginBottom: 10,
   },
   sectionTitle: {
-    fontSize: 16,
-    lineHeight: 22,
+    fontSize: 15,
     fontFamily: FontFamily.bold,
-    letterSpacing: -0.2,
-  },
-  sectionLinkRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
   },
   sectionLink: {
-    fontSize: 13.5,
-    fontFamily: FontFamily.semiBold,
+    fontSize: 13,
+    fontFamily: FontFamily.bold,
   },
   listCard: {
     marginHorizontal: 16,
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 20,
     overflow: 'hidden',
   },
   emptyCard: {
     marginHorizontal: 16,
-    borderRadius: 16,
-    borderWidth: 1,
-    paddingVertical: 30,
-    paddingHorizontal: 24,
+    borderRadius: 20,
+    padding: 28,
     alignItems: 'center',
   },
   emptyIconWrap: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
+    width: 56,
+    height: 56,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 12,
   },
   emptyTitle: {
-    fontSize: 15.5,
-    lineHeight: 21,
+    fontSize: 15,
     fontFamily: FontFamily.bold,
   },
   emptySub: {
     fontSize: 13,
-    lineHeight: 19,
     fontFamily: FontFamily.regular,
     textAlign: 'center',
-    marginTop: 4,
-    maxWidth: 260,
+    marginTop: 6,
+    lineHeight: 19,
   },
-  emptyBtn: {
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(10, 15, 24, 0.52)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 24,
+    padding: 20,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontFamily: FontFamily.extraBold,
+  },
+  modalSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  simInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  rupee: {
+    fontSize: 24,
+    fontFamily: FontFamily.extraBold,
+    marginRight: 8,
+  },
+  simInput: {
+    flex: 1,
+    fontSize: 24,
+    fontFamily: FontFamily.extraBold,
+  },
+  simChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  simChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  simChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  appPickLabel: {
+    fontSize: 10,
+    fontFamily: FontFamily.extraBold,
     marginTop: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    borderRadius: 12,
-    borderWidth: 1,
+    marginBottom: 8,
+    letterSpacing: 0.6,
   },
-  emptyBtnText: {
+  simApps: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 18,
+  },
+  simAppBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  simAppText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  simSubmitBtn: {
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+  simSubmitText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontFamily: FontFamily.bold,
+  },
+  permGuardCard: {
+    marginHorizontal: 16,
+    marginTop: 12,
+    borderRadius: 16,
+    padding: 14,
+  },
+  permGuardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  permGuardTitle: {
+    flex: 1,
     fontSize: 13,
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.extraBold,
+  },
+  permGuardSub: {
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    lineHeight: 17,
+    marginTop: 6,
+  },
+  permGuardBtns: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+  },
+  permGuardSecondaryBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  permGuardSecondaryText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  permGuardPrimaryBtn: {
+    flex: 1.3,
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  permGuardPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+  },
+  liveDiagCard: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  liveDiagRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  liveDiagBadge: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
+  },
+  liveDiagPreview: {
+    fontSize: 11,
+    fontFamily: FontFamily.regular,
+    lineHeight: 15,
   },
 });

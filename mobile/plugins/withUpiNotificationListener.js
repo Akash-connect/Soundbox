@@ -2004,6 +2004,11 @@ class SoundboxForegroundService : Service() {
             when (msg.optString("type")) {
                 "PAYMENT_RECEIVED" -> {
                     val tx = msg.optJSONObject("transaction") ?: return
+                    val txMerchantId = tx.optString("merchantId", "").trim()
+                    val currentCfg = UpiNotificationModule.getBackendConfig(applicationContext)
+                    if (currentCfg.role == "cashier" && txMerchantId.isNotEmpty() && currentCfg.merchantId.isNotBlank() && txMerchantId != currentCfg.merchantId.trim()) {
+                        return
+                    }
                     val amount = tx.optDouble("amount", 0.0)
                     if (!amount.isFinite() || amount <= 0.0) return
                     val txId = tx.optString("id", "").trim()
@@ -2076,6 +2081,12 @@ class SoundboxForegroundService : Service() {
                             put("payerVpa", tx.optString("payerVpa", ""))
                             put("appName", appName)
                             put("utr", utr)
+                            if (txMerchantId.isNotEmpty()) {
+                                put("merchantId", txMerchantId)
+                            }
+                            if (tx.optString("branchNote", "").isNotBlank()) {
+                                put("branchNote", tx.optString("branchNote", "").trim())
+                            }
                             put("rawText", tx.optString("rawText", "Cloud synced payment ₹\$amount"))
                             put("source", tx.optString("source", "cloud-sync"))
                             put("createdAt", System.currentTimeMillis())
@@ -2089,6 +2100,22 @@ class SoundboxForegroundService : Service() {
                 }
                 "DEVICE_REVOKED" -> {
                     UpiNotificationModule.emitDeviceRevoked()
+                }
+                "DEVICE_ASSIGNED_QR" -> {
+                    val m = msg.optJSONObject("merchant")
+                    val nextMerchantId = m?.optString("merchantId", "")?.trim().orEmpty()
+                    val nextToken = msg.optString("token", "").trim()
+                    val nextBranch = m?.optString("branchNote", "")?.trim().orEmpty()
+                    if (nextMerchantId.isNotEmpty()) {
+                        UpiNotificationModule.applyAssignedMerchantConfig(
+                            context = applicationContext,
+                            merchantId = nextMerchantId,
+                            authToken = nextToken,
+                            branchNote = nextBranch
+                        )
+                        UpiNotificationModule.emitDeviceAssignedQr(rawText)
+                        scheduleReconnectNow(resetBackoff = true)
+                    }
                 }
             }
         } catch (_: Exception) {}
@@ -2613,6 +2640,162 @@ class UpiNotificationListenerService : NotificationListenerService() {
             return cancelledApps
         }
 
+        private val RECEIVER_PACKAGE_PROVIDER_BUCKETS = mapOf(
+            "com.phonepe.app.business" to "phonepe",
+            "com.phonepe.app" to "phonepe",
+            "com.paytm.business" to "paytm",
+            "net.one97.paytm" to "paytm",
+            "com.google.android.apps.nbu.paisa.merchant" to "gpay",
+            "com.google.android.apps.nbu.paisa.user" to "gpay",
+            "com.bharatpe.merchant" to "bharatpe",
+            "com.bharatpe.app" to "bharatpe",
+            "com.postpe.app" to "bharatpe",
+            "in.org.npci.upiapp" to "bhim",
+            "in.amazon.mShop.android.shopping" to "amazon",
+            "com.amazon.mShop.android.shopping" to "amazon"
+        )
+
+        private val VPA_HANDLE_PROVIDER_BUCKETS = mapOf(
+            "ybl" to "phonepe",
+            "ibl" to "phonepe",
+            "axl" to "phonepe",
+            "paytm" to "paytm",
+            "ptyes" to "paytm",
+            "ptaxis" to "paytm",
+            "pthdfc" to "paytm",
+            "ptsbi" to "paytm",
+            "pticici" to "paytm",
+            "okaxis" to "gpay",
+            "okhdfcbank" to "gpay",
+            "okicici" to "gpay",
+            "oksbi" to "gpay",
+            "yespay" to "bharatpe",
+            "bharatpe" to "bharatpe",
+            "postpe" to "bharatpe",
+            "upi" to "bhim",
+            "apl" to "amazon",
+            "yapl" to "amazon",
+            "rapl" to "amazon",
+            "kotak" to "kotak",
+            "kaypay" to "kotak",
+            "kmb" to "kotak",
+            "hdfcbank" to "hdfc",
+            "icici" to "icici",
+            "sbi" to "sbi",
+            "axisbank" to "axis",
+            "axis" to "axis"
+        )
+
+        data class ResolvedQrRoute(
+            val merchantId: String,
+            val branchNote: String,
+            val authToken: String
+        )
+
+        private fun containsWholePhraseLower(haystackLower: String, needleLower: String): Boolean {
+            if (haystackLower.isEmpty() || needleLower.isEmpty()) return false
+            val re = Regex("(?:^|[^a-z0-9])\${Regex.escape(needleLower)}(?:$|[^a-z0-9])", RegexOption.IGNORE_CASE)
+            return re.containsMatchIn(haystackLower)
+        }
+
+        private fun inferReceiverBucket(pkg: String, appName: String, rawLower: String): String? {
+            val cleanPkg = pkg.trim().lowercase(Locale.ROOT)
+            RECEIVER_PACKAGE_PROVIDER_BUCKETS[cleanPkg]?.let { return it }
+            val appLower = appName.trim().lowercase(Locale.ROOT)
+            val text = "\$appLower \$rawLower"
+            if (cleanPkg == "sms.bank" || appLower == "bank sms" || appLower.endsWith(" bank") || appLower == "sbi") {
+                return when {
+                    Regex("""\\bkotak(?:811|b|\\s+mahindra|\\s+bank)?\\b|\\bkbank\\b""").containsMatchIn(text) -> "kotak"
+                    Regex("""\\bhdfc(?:\\s+bank)?\\b""").containsMatchIn(text) -> "hdfc"
+                    Regex("""\\bicici(?:\\s+bank)?\\b""").containsMatchIn(text) -> "icici"
+                    Regex("""\\b(?:sbi|state\\s+bank(?:\\s+of\\s+india)?)\\b""").containsMatchIn(text) -> "sbi"
+                    Regex("""\\baxis(?:\\s+bank)?\\b""").containsMatchIn(text) -> "axis"
+                    else -> null
+                }
+            }
+            return null
+        }
+
+        private fun resolveRouteForPayment(
+            context: Context,
+            pkg: String,
+            parsed: ParsedNativeUpiPayment
+        ): ResolvedQrRoute {
+            val cfg = UpiNotificationModule.getBackendConfig(context)
+            val defaultRoute = ResolvedQrRoute(
+                merchantId = cfg.merchantId.trim(),
+                branchNote = UpiNotificationModule.getBranchNote(context),
+                authToken = cfg.authToken.trim()
+            )
+            val roster = UpiNotificationModule.getQrRoster(context).filter {
+                it.merchantId.isNotEmpty() && !it.merchantId.startsWith("local_")
+            }
+            if (roster.size <= 1) return defaultRoute
+
+            val rawLower = parsed.rawText.lowercase(Locale.ROOT).replace(Regex("""\\s+"""), " ").trim()
+            val payerVpaLower = parsed.payerVpa.trim().lowercase(Locale.ROOT)
+
+            if (rawLower.isNotEmpty()) {
+                for (qr in roster) {
+                    val qrVpa = qr.vpa.trim().lowercase(Locale.ROOT)
+                    if (qrVpa.isEmpty() || qrVpa == payerVpaLower) continue
+                    if (containsWholePhraseLower(rawLower, qrVpa)) {
+                        return ResolvedQrRoute(
+                            merchantId = qr.merchantId,
+                            branchNote = qr.branchNote,
+                            authToken = qr.authToken.ifBlank { defaultRoute.authToken }
+                        )
+                    }
+                }
+
+                val withNotes = roster
+                    .map { it to it.branchNote.replace(Regex("""\\s+"""), " ").trim().lowercase(Locale.ROOT) }
+                    .filter { it.second.length >= 2 }
+                    .sortedByDescending { it.second.length }
+                for ((qr, noteLower) in withNotes) {
+                    if (containsWholePhraseLower(rawLower, noteLower)) {
+                        return ResolvedQrRoute(
+                            merchantId = qr.merchantId,
+                            branchNote = qr.branchNote,
+                            authToken = qr.authToken.ifBlank { defaultRoute.authToken }
+                        )
+                    }
+                }
+
+                val genericNames = setOf("shop qr", "soundbox shop", "merchant", "store", "my shop")
+                val nameMatches = roster.filter { qr ->
+                    val n = qr.businessName.replace(Regex("""\\s+"""), " ").trim().lowercase(Locale.ROOT)
+                    n.length >= 3 && !genericNames.contains(n) && containsWholePhraseLower(rawLower, n)
+                }
+                if (nameMatches.size == 1) {
+                    val qr = nameMatches[0]
+                    return ResolvedQrRoute(
+                        merchantId = qr.merchantId,
+                        branchNote = qr.branchNote,
+                        authToken = qr.authToken.ifBlank { defaultRoute.authToken }
+                    )
+                }
+            }
+
+            val bucket = inferReceiverBucket(pkg, parsed.appName, rawLower)
+            if (bucket != null) {
+                val bucketMatches = roster.filter { qr ->
+                    val handle = qr.vpa.trim().lowercase(Locale.ROOT).substringAfter('@', "")
+                    VPA_HANDLE_PROVIDER_BUCKETS[handle] == bucket
+                }
+                if (bucketMatches.size == 1) {
+                    val qr = bucketMatches[0]
+                    return ResolvedQrRoute(
+                        merchantId = qr.merchantId,
+                        branchNote = qr.branchNote,
+                        authToken = qr.authToken.ifBlank { defaultRoute.authToken }
+                    )
+                }
+            }
+
+            return defaultRoute
+        }
+
         private fun dispatchAcceptedPayment(
             context: Context,
             pkg: String,
@@ -2632,6 +2815,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 return
             }
 
+            val route = resolveRouteForPayment(context, pkg, parsed)
             val soundboxActive = UpiNotificationModule.isSoundboxActive(context)
             val audioPrefs = UpiNotificationModule.getAudioPrefs(context)
 
@@ -2670,9 +2854,10 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 outcome = if (soundboxActive) "Spoken ₹\${parsed.amount} (\${parsed.appName})" else "Logged muted ₹\${parsed.amount}"
             )
 
-            val cleanMerchant = backendCfg.merchantId.trim()
+            val cleanMerchant = route.merchantId.trim()
             val willUploadNatively = backendCfg.role == "owner" &&
                 backendCfg.backendUrl.isNotBlank() &&
+                route.authToken.isNotBlank() &&
                 cleanMerchant.isNotBlank() &&
                 !cleanMerchant.startsWith("local_")
 
@@ -2688,9 +2873,9 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     appLabel = installedAppLabel
                 )
             } else {
-                persistPendingTransaction(context, parsed)
+                persistPendingTransaction(context, parsed, route)
             }
-            ingestToBackendAsync(context, parsed)
+            ingestToBackendAsync(context, parsed, route)
         }
 
         private fun isSyntheticUtrValue(cleanUtr: String): Boolean {
@@ -2918,11 +3103,15 @@ class UpiNotificationListenerService : NotificationListenerService() {
             )
         }
 
-        private fun persistPendingTransaction(context: Context, tx: ParsedNativeUpiPayment) {
+        private fun persistPendingTransaction(
+            context: Context,
+            tx: ParsedNativeUpiPayment,
+            route: ResolvedQrRoute? = null
+        ) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val existingRaw = prefs.getString(KEY_PENDING_TX, "[]") ?: "[]"
             val arr = try { JSONArray(existingRaw) } catch (_: Exception) { JSONArray() }
-            val branchNote = UpiNotificationModule.getBranchNote(context)
+            val branchNote = route?.branchNote?.takeIf { it.isNotEmpty() } ?: UpiNotificationModule.getBranchNote(context)
             val obj = JSONObject().apply {
                 put("amount", tx.amount)
                 put("payerName", tx.payerName)
@@ -2930,6 +3119,9 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 put("appName", tx.appName)
                 put("utr", tx.utr)
                 put("rawText", tx.rawText)
+                if (!route?.merchantId.isNullOrBlank()) {
+                    put("merchantId", route?.merchantId)
+                }
                 if (branchNote.isNotEmpty()) {
                     put("branchNote", branchNote)
                 }
@@ -2939,10 +3131,15 @@ class UpiNotificationListenerService : NotificationListenerService() {
             prefs.edit().putString(KEY_PENDING_TX, arr.toString()).apply()
         }
 
-        private fun ingestToBackendAsync(context: Context, tx: ParsedNativeUpiPayment) {
+        private fun ingestToBackendAsync(
+            context: Context,
+            tx: ParsedNativeUpiPayment,
+            route: ResolvedQrRoute? = null
+        ) {
             val cfg = UpiNotificationModule.getBackendConfig(context)
-            val cleanMerchant = cfg.merchantId.trim()
-            if (cfg.role != "owner" || cfg.backendUrl.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_")) return
+            val cleanMerchant = (route?.merchantId ?: cfg.merchantId).trim()
+            val targetAuthToken = (route?.authToken ?: cfg.authToken).trim()
+            if (cfg.role != "owner" || cfg.backendUrl.isBlank() || targetAuthToken.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_")) return
 
             networkExecutor.execute {
                 val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -2956,7 +3153,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 var uploaded = false
                 var lastStatus = 0
                 var lastError = ""
-                val branchNote = UpiNotificationModule.getBranchNote(context)
+                val branchNote = route?.branchNote?.trim().orEmpty().ifEmpty { UpiNotificationModule.getBranchNote(context) }
                 try {
                     val body = JSONObject().apply {
                         put("merchantId", cleanMerchant)
@@ -2981,8 +3178,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                                 readTimeout = 45000
                                 doOutput = true
                                 setRequestProperty("Content-Type", "application/json")
-                                if (cfg.authToken.isNotBlank()) {
-                                    setRequestProperty("Authorization", "Bearer " + cfg.authToken)
+                                if (targetAuthToken.isNotBlank()) {
+                                    setRequestProperty("Authorization", "Bearer " + targetAuthToken)
                                 }
                             }
 
@@ -3018,7 +3215,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                             preview = "₹\${tx.amount} from \${tx.payerName}",
                             outcome = "Cloud upload failed (\${lastError.ifBlank { "HTTP \$lastStatus" }})"
                         )
-                        persistPendingTransaction(context, tx)
+                        persistPendingTransaction(context, tx, route)
                     }
                 } finally {
                     try {
@@ -3128,6 +3325,8 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 
@@ -3696,6 +3895,13 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setQrRoster(qrsJson: String?, promise: Promise) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_QR_ROSTER, qrsJson ?: "[]").apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
     fun getRecentNotificationsDiagnostic(promise: Promise) {
         val prefs = reactContext.getSharedPreferences(
             UpiNotificationListenerService.PREFS_NAME,
@@ -3754,6 +3960,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_DEVICE_NAME = "device_name"
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_BRANCH_NOTE = "branch_note"
+        const val KEY_QR_ROSTER = "qr_roster"
         const val KEY_SPEECH_RATE = "speech_rate"
         const val KEY_VOICE_NAME = "voice_name"
         const val KEY_SPEECH_PITCH = "speech_pitch"
@@ -3806,6 +4013,54 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         fun isSoundboxActive(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getBoolean(KEY_SOUNDBOX_ACTIVE, true)
+        }
+
+        data class NativeQrRosterEntry(
+            val merchantId: String,
+            val vpa: String,
+            val businessName: String,
+            val branchNote: String,
+            val authToken: String
+        )
+
+        fun getQrRoster(context: Context): List<NativeQrRosterEntry> {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_QR_ROSTER, "[]") ?: "[]"
+            val arr = try { JSONArray(raw) } catch (_: Exception) { return emptyList() }
+            val result = mutableListOf<NativeQrRosterEntry>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val vpa = obj.optString("vpa", "").trim()
+                if (!vpa.contains("@")) continue
+                result.add(
+                    NativeQrRosterEntry(
+                        merchantId = obj.optString("merchantId", "").trim(),
+                        vpa = vpa,
+                        businessName = obj.optString("businessName", "").trim(),
+                        branchNote = obj.optString("branchNote", "").trim(),
+                        authToken = obj.optString("authToken", "").trim()
+                    )
+                )
+            }
+            return result
+        }
+
+        fun applyAssignedMerchantConfig(
+            context: Context,
+            merchantId: String,
+            authToken: String,
+            branchNote: String
+        ) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            if (merchantId.isNotBlank()) {
+                editor.putString(KEY_MERCHANT_ID, merchantId.trim())
+            }
+            if (authToken.isNotBlank()) {
+                editor.putString(KEY_AUTH_TOKEN, authToken.trim())
+            }
+            editor.putString(KEY_BRANCH_NOTE, branchNote.trim())
+            editor.commit()
         }
 
         fun getBranchNote(context: Context): String {
@@ -3947,6 +4202,16 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             if (!ctx.hasActiveReactInstance()) return
             ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("onSoundboxDeviceRevoked", Arguments.createMap())
+        }
+
+        fun emitDeviceAssignedQr(payloadJson: String) {
+            val ctx = activeContext ?: return
+            if (!ctx.hasActiveReactInstance()) return
+            val map = Arguments.createMap().apply {
+                putString("payloadJson", payloadJson)
+            }
+            ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("onSoundboxDeviceAssignedQr", map)
         }
     }
 }

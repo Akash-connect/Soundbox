@@ -52,6 +52,7 @@ interface NativeUpiListenerModule {
     deviceId?: string
   ) => Promise<void>;
   setBranchNote?: (branchNote: string) => Promise<void>;
+  setQrRoster?: (qrsJson: string) => Promise<void>;
   getNativeWsState?: () => Promise<string>;
   tryClaimRemotePayment?: (
     utr: string,
@@ -433,6 +434,7 @@ export async function getRecentNotificationsDiagnostic(): Promise<NotificationDi
 }
 
 export interface DrainedNativeTx {
+  merchantId?: string;
   amount: number;
   payerName: string;
   payerVpa: string;
@@ -442,6 +444,25 @@ export interface DrainedNativeTx {
   branchNote?: string;
   source?: string;
   createdAt: number;
+}
+
+export interface NativeQrRosterEntry {
+  merchantId: string;
+  vpa: string;
+  businessName: string;
+  branchNote: string;
+  authToken: string;
+}
+
+export async function syncQrRosterToNative(
+  entries: NativeQrRosterEntry[]
+): Promise<void> {
+  if (!nativeModule?.setQrRoster) return;
+  try {
+    await nativeModule.setQrRoster(JSON.stringify(entries));
+  } catch {
+    // Ignore
+  }
 }
 
 export async function drainPendingNativeTransactions(): Promise<DrainedNativeTx[]> {
@@ -550,6 +571,7 @@ export function subscribeToNativeRemoteEvents(handlers: {
   onRemotePayment?: (tx: any, alreadyAnnounced: boolean) => void;
   onDevicePresence?: (devices: any[]) => void;
   onDeviceRevoked?: () => void;
+  onDeviceAssignedQr?: (payload: any) => void;
   onWsStateChanged?: (state: 'connected' | 'connecting' | 'disconnected' | 'error') => void;
 }): () => void {
   if (!nativeModule) return () => { };
@@ -585,6 +607,19 @@ export function subscribeToNativeRemoteEvents(handlers: {
     handlers.onDeviceRevoked?.();
   });
 
+  const subAssign = emitter.addListener(
+    'onSoundboxDeviceAssignedQr',
+    (event: { payloadJson?: string }) => {
+      if (!event?.payloadJson) return;
+      try {
+        const parsed = JSON.parse(event.payloadJson);
+        handlers.onDeviceAssignedQr?.(parsed);
+      } catch {
+        // Ignore invalid payload
+      }
+    }
+  );
+
   const subState = emitter.addListener(
     'onSoundboxWsStateChanged',
     (event: { state?: string }) => {
@@ -599,6 +634,7 @@ export function subscribeToNativeRemoteEvents(handlers: {
     subPay.remove();
     subPres.remove();
     subRev.remove();
+    subAssign.remove();
     subState.remove();
   };
 }

@@ -7,6 +7,7 @@ import {
   inferQrProviderFromVpa,
   isNearDuplicatePayment,
   dedupeTransactionsList,
+  matchPaymentToSavedQr,
 } from '../src/utils/upiParser.ts';
 import { buildAnnouncementText } from '../src/utils/voiceTemplates.ts';
 
@@ -571,4 +572,93 @@ test('preserves genuine customer credits and bank credit SMS even with remark/di
   });
   assert.equal(rechargeShopPayment.isPaymentCredit, true);
   assert.equal(rechargeShopPayment.amount, 299);
+});
+
+test('routes admin notifications accurately across multiple Saved QRs for assigned cashiers', () => {
+  const qrs = [
+    {
+      id: 'qr1',
+      merchantId: 'm_counter1',
+      vpa: 'shop1@ybl',
+      businessName: 'Kirana Counter 1',
+      branchNote: 'Counter 1',
+    },
+    {
+      id: 'qr2',
+      merchantId: 'm_counter2',
+      vpa: 'shop2@ptyes',
+      businessName: 'Bakery Desk',
+      branchNote: 'Counter 2',
+    },
+    {
+      id: 'qr3',
+      merchantId: 'm_counter3',
+      vpa: 'shop3@okicici',
+      businessName: 'Cash Billing',
+      branchNote: 'Counter 12',
+    },
+  ];
+
+  // 1. Exact receiver VPA match (never confuses payerVpa with receiver VPA)
+  const byReceiverVpa = matchPaymentToSavedQr(
+    {
+      packageName: 'com.phonepe.app.business',
+      rawText: 'Received ₹250 from rahul@okaxis to shop2@ptyes',
+      payerVpa: 'rahul@okaxis',
+      appName: 'Google Pay',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(byReceiverVpa?.merchantId, 'm_counter2');
+
+  // 2. Branch Note / remark match (longest wins: "Counter 12" over "Counter 1")
+  const byBranchNote = matchPaymentToSavedQr(
+    {
+      packageName: 'com.phonepe.app.business',
+      rawText: 'Received ₹600 from customer@ybl Remarks: Counter 12 payment',
+      payerVpa: 'customer@ybl',
+      appName: 'PhonePe',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(byBranchNote?.merchantId, 'm_counter3');
+
+  // 3. Unique Business Name match
+  const byBizName = matchPaymentToSavedQr(
+    {
+      packageName: 'com.phonepe.app.business',
+      rawText: 'Received ₹150 at Bakery Desk from Aman',
+      appName: 'PhonePe',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(byBizName?.merchantId, 'm_counter2');
+
+  // 4. Unique Receiver Business App / Handle match even when customer paid via another UPI app
+  const byReceiverAppPkg = matchPaymentToSavedQr(
+    {
+      packageName: 'com.paytm.business',
+      rawText: 'Received ₹350 from customer@okicici via UPI',
+      payerVpa: 'customer@okicici',
+      appName: 'Google Pay',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(byReceiverAppPkg?.merchantId, 'm_counter2');
+
+  // 5. Fallback to active QR when ambiguous
+  const fallback = matchPaymentToSavedQr(
+    {
+      packageName: 'sms.bank',
+      rawText: 'Your A/c XX1234 credited by INR 900.00',
+      appName: 'Bank SMS',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(fallback?.merchantId, 'm_counter1');
 });
