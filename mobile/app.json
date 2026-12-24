@@ -24,6 +24,7 @@
     },
     "android": {
       "package": "in.bolpaisa.app",
+      "versionCode": 7,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#491382",
