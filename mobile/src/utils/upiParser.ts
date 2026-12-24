@@ -51,6 +51,10 @@ export const WATCHED_UPI_APPS: WatchedUpiApp[] = [
   { packageName: 'com.oplus.mms', label: 'Bank SMS (Realme/OnePlus/Oppo)', defaultEnabled: true },
   { packageName: 'com.coloros.mms', label: 'Bank SMS (ColorOS)', defaultEnabled: true },
   { packageName: 'com.miui.mms', label: 'Bank SMS (Xiaomi)', defaultEnabled: true },
+  { packageName: 'com.xiaomi.mms', label: 'Bank SMS (Xiaomi HyperOS)', defaultEnabled: true },
+  { packageName: 'com.vivo.mms', label: 'Bank SMS (Vivo/iQOO)', defaultEnabled: true },
+  { packageName: 'com.truecaller', label: 'Bank SMS (Truecaller)', defaultEnabled: true },
+  { packageName: 'com.microsoft.android.smsorganizer', label: 'Bank SMS (SMS Organizer)', defaultEnabled: true },
 ];
 
 const KNOWN_UPI_PACKAGES = new Set([
@@ -241,11 +245,23 @@ export const MANAGE_PAYMENT_APP_GROUPS: PaymentAppMonitorGroup[] = [
       'com.google.android.apps.messaging',
       'com.samsung.android.messaging',
       'com.android.mms',
+      'com.android.messaging',
       'com.oplus.mms',
       'com.coloros.mms',
       'com.oneplus.mms',
       'com.miui.mms',
+      'com.xiaomi.mms',
+      'com.heytap.mms',
       'com.vivo.mms',
+      'com.motorola.messaging',
+      'com.sonyericsson.conversations',
+      'com.transsion.mms',
+      'com.truecaller',
+      'com.microsoft.android.smsorganizer',
+      'org.fossify.messages',
+      'com.simplemobiletools.smsmessenger',
+      'com.moez.qksms',
+      'com.textra',
     ],
     badgeBg: '#374151',
     badgeTextColor: '#FFFFFF',
@@ -649,6 +665,7 @@ export function inferAppName(
   senderVpa?: string
 ): string {
   const pkg = String(packageName || '').trim();
+  const cleanPkg = pkg.toLowerCase();
   const rawTextStr = String(text || '');
   const lowerText = rawTextStr.toLowerCase();
   const resolvedVpa =
@@ -662,7 +679,7 @@ export function inferAppName(
   }
 
   // 2. Bank SMS alerts: inspect mentioned UPI app, bank VPA handle, or bank header
-  if (pkg && SMS_NOTIFICATION_PACKAGES.has(pkg)) {
+  if (cleanPkg && SMS_NOTIFICATION_PACKAGES.has(cleanPkg)) {
     const smsUpiMention = inferConsumerAppFromText(lowerText);
     if (smsUpiMention) return smsUpiMention;
     if (vpaBankApp) return vpaBankApp;
@@ -670,8 +687,8 @@ export function inferAppName(
   }
 
   // 3. Known payment/bank Android package
-  if (pkg && PACKAGE_TO_APP[pkg]) {
-    return PACKAGE_TO_APP[pkg];
+  if (pkg && (PACKAGE_TO_APP[pkg] || PACKAGE_TO_APP[cleanPkg])) {
+    return PACKAGE_TO_APP[pkg] || PACKAGE_TO_APP[cleanPkg];
   }
 
   // 4. Keywords in package/text or bank VPA handle
@@ -719,7 +736,8 @@ export function parseUpiNotification(input: {
     };
   }
 
-  if (input.packageName && SMS_NOTIFICATION_PACKAGES.has(input.packageName) && title && PROMO_SMS_HEADER_REGEX.test(title)) {
+  const cleanPkgLower = (input.packageName || '').trim().toLowerCase();
+  if (cleanPkgLower && SMS_NOTIFICATION_PACKAGES.has(cleanPkgLower) && title && PROMO_SMS_HEADER_REGEX.test(title)) {
     return {
       isPaymentCredit: false,
       amount: 0,
@@ -761,7 +779,7 @@ export function parseUpiNotification(input: {
   const hasCredit = CREDIT_KEYWORDS.test(rawText);
 
   const knownUpiShortFormat =
-    Boolean(input.packageName && KNOWN_UPI_PACKAGES.has(input.packageName)) &&
+    Boolean(cleanPkgLower && KNOWN_UPI_PACKAGES.has(cleanPkgLower)) &&
     /(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?/i.test(rawText) &&
     (KNOWN_UPI_PAID_SHORT_REGEX.test(rawText) || KNOWN_UPI_FROM_SHORT_REGEX.test(rawText));
 
@@ -826,7 +844,7 @@ export function parseUpiNotification(input: {
   const payerName = extractPayerName(title, body, rawText, payerVpa);
 
   const utrMatch = rawText.match(
-    /\b(?:utr|ref(?:\s*no)?|refno|txn(?:\s*id)?|upi\s*ref|upi\/cr)[:.\s#/-]*([A-Za-z0-9]{8,24})\b/i
+    /\b(?:utr|rrn|ref(?:\.?\s*no\.?)?|refno|txn(?:\.?\s*id)?|txnid|order\s*id|upi\s*ref|upi\/(?:cr|p2[am]))[:.\s#/-]*((?=[A-Za-z0-9]*\d)[A-Za-z0-9]{8,24})\b/i
   );
   const utr = utrMatch ? utrMatch[1] : `NTF${Date.now().toString().slice(-10)}`;
 
@@ -1018,8 +1036,19 @@ export const SMS_NOTIFICATION_PACKAGES = new Set([
   'com.coloros.mms',
   'com.oneplus.mms',
   'com.miui.mms',
+  'com.xiaomi.mms',
+  'com.heytap.mms',
   'com.vivo.mms',
   'com.android.messaging',
+  'com.motorola.messaging',
+  'com.sonyericsson.conversations',
+  'com.transsion.mms',
+  'com.truecaller',
+  'com.microsoft.android.smsorganizer',
+  'org.fossify.messages',
+  'com.simplemobiletools.smsmessenger',
+  'com.moez.qksms',
+  'com.textra',
 ]);
 
 export interface QrProviderInference {
@@ -1269,7 +1298,17 @@ export interface DedupCandidate {
   payerName?: string;
   source?: string;
   rawText?: string;
+  packageName?: string;
+  isSms?: boolean;
   createdAt?: string | number;
+}
+
+const CANONICAL_NPCI_UTR_RE = /^\d{12}$/;
+const BANK_SMS_RAW_RE =
+  /\b(?:a\/?c|acct?)\s*(?:no\.?\s*)?(?:x+|\*+)\d{3,4}\b|\bavl\.?\s*bal\b|\bdear\s+upi\s+user\b|\bupi\/cr\//i;
+
+function isCanonicalNpciUtr(utr?: string): boolean {
+  return CANONICAL_NPCI_UTR_RE.test(String(utr || '').trim());
 }
 
 function isListenerSource(source?: string): boolean {
@@ -1277,14 +1316,29 @@ function isListenerSource(source?: string): boolean {
   return s === 'android-listener' || s === 'fcm-push' || s === 'cloud-sync';
 }
 
-export function isBankOrSmsChannel(appName?: string): boolean {
+export function isBankOrSmsChannel(
+  appName?: string,
+  rawText?: string,
+  packageName?: string,
+  isSmsFlag?: boolean
+): boolean {
+  if (isSmsFlag === true) return true;
+  const cleanPkg = String(packageName || '').trim().toLowerCase();
+  if (cleanPkg && SMS_NOTIFICATION_PACKAGES.has(cleanPkg)) return true;
   const clean = String(appName || '').trim().toLowerCase();
-  return clean === 'bank sms' || clean === 'sbi' || clean.endsWith(' bank');
+  if (clean === 'bank sms' || clean === 'sbi' || clean === 'sms' || clean.endsWith(' bank')) {
+    return true;
+  }
+  if (cleanPkg && KNOWN_UPI_PACKAGES.has(cleanPkg)) {
+    return false;
+  }
+  const raw = String(rawText || '').trim();
+  return Boolean(raw && BANK_SMS_RAW_RE.test(raw));
 }
 
 function getPaymentPreferenceScore(item: DedupCandidate): number {
   let score = 0;
-  if (!isBankOrSmsChannel(item.appName)) score += 10;
+  if (!isBankOrSmsChannel(item.appName, item.rawText, item.packageName, item.isSms)) score += 10;
   const payer = String(item.payerName || '').trim().toLowerCase();
   if (payer && payer !== 'customer') score += 3;
   if (!isSyntheticTransactionUtr(item.utr)) score += 2;
@@ -1319,9 +1373,13 @@ export function isNearDuplicatePayment(
     return false;
   }
 
+  const isSmsA = isBankOrSmsChannel(a.appName, a.rawText, a.packageName, a.isSms);
+  const isSmsB = isBankOrSmsChannel(b.appName, b.rawText, b.packageName, b.isSms);
+  const effectiveWindowMs = isSmsA !== isSmsB ? Math.max(windowMs, 90_000) : windowMs;
+
   const msA = typeof a.createdAt === 'number' ? a.createdAt : a.createdAt ? new Date(a.createdAt).getTime() : NaN;
   const msB = typeof b.createdAt === 'number' ? b.createdAt : b.createdAt ? new Date(b.createdAt).getTime() : NaN;
-  if (!Number.isFinite(msA) || !Number.isFinite(msB) || Math.abs(msA - msB) > windowMs) {
+  if (!Number.isFinite(msA) || !Number.isFinite(msB) || Math.abs(msA - msB) > effectiveWindowMs) {
     return false;
   }
 
@@ -1332,16 +1390,19 @@ export function isNearDuplicatePayment(
   const expA = !isSyntheticTransactionUtr(utrA);
   const expB = !isSyntheticTransactionUtr(utrB);
   if (expA && expB && utrA !== utrB) {
-    return false;
+    if (isSmsA === isSmsB) {
+      return false;
+    }
+    if (isCanonicalNpciUtr(utrA) && isCanonicalNpciUtr(utrB)) {
+      return false;
+    }
   }
 
-  const appA = String(a.appName || '').trim().toLowerCase();
-  const appB = String(b.appName || '').trim().toLowerCase();
   const payerA = String(a.payerName || '').trim().toLowerCase();
   const payerB = String(b.payerName || '').trim().toLowerCase();
   const distinctNamedPayers =
-    !isBankOrSmsChannel(appA) &&
-    !isBankOrSmsChannel(appB) &&
+    !isSmsA &&
+    !isSmsB &&
     payerA.length > 0 &&
     payerB.length > 0 &&
     payerA !== 'customer' &&

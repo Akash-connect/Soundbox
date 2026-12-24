@@ -75,10 +75,33 @@ function normalizeTextToken(value) {
     .replace(/\s+/g, ' ');
 }
 
+const CANONICAL_NPCI_UTR_RE = /^\d{12}$/;
+const BANK_SMS_RAW_RE =
+  /\b(?:a\/?c|acct?)\s*(?:no\.?\s*)?(?:x+|\*+)\d{3,4}\b|\bavl\.?\s*bal\b|\bdear\s+upi\s+user\b|\bupi\/cr\//i;
+
+function isCanonicalNpciUtr(utr) {
+  return CANONICAL_NPCI_UTR_RE.test(String(utr || '').trim());
+}
+
+function isSmsChannelCandidate(appName, rawText) {
+  const appNorm = normalizeTextToken(appName);
+  if (
+    appNorm === 'bank sms' ||
+    appNorm === 'sbi' ||
+    appNorm === 'sms' ||
+    appNorm.endsWith(' bank')
+  ) {
+    return true;
+  }
+  const raw = String(rawText || '').trim();
+  return Boolean(raw && BANK_SMS_RAW_RE.test(raw));
+}
+
 /**
  * Detects whether an incoming transaction matches an existing record for the
  * same merchant — either by exact UTR / externalId, or as a companion signal
- * from Android notifications + Bank SMS for the same real payment within 45s.
+ * from Android notifications + Bank SMS for the same real payment within 45s
+ * (up to 90s across App <-> Bank SMS channels).
  */
 export function findNearDuplicateTransaction(
   existingRows,
@@ -107,35 +130,35 @@ export function findNearDuplicateTransaction(
   const incomingHasExplicitUtr = !isSyntheticTransactionUtr(cleanUtr);
   const incomingRawNorm = normalizeTextToken(rawText);
   const incomingPayerNorm = normalizeTextToken(payerName);
-  const incomingAppNorm = normalizeTextToken(appName);
-  const incomingIsSms =
-    incomingAppNorm === 'bank sms' ||
-    incomingAppNorm === 'sbi' ||
-    incomingAppNorm.endsWith(' bank');
+  const incomingIsSms = isSmsChannelCandidate(appName, rawText);
 
   for (const row of existingRows) {
     const rowCents = Math.round(Number(row.amount) * 100);
     if (rowCents !== incomingCents) continue;
 
+    const rowIsSms = isSmsChannelCandidate(row.appName, row.rawText);
+    const windowMs = incomingIsSms !== rowIsSms ? 90_000 : 45_000;
+
     const rowMs = new Date(row.createdAt).getTime();
-    if (!Number.isFinite(rowMs) || Math.abs(refMs - rowMs) > 45_000) continue;
+    if (!Number.isFinite(rowMs) || Math.abs(refMs - rowMs) > windowMs) continue;
 
     const rowRawNorm = normalizeTextToken(row.rawText);
     if (incomingRawNorm && rowRawNorm && incomingRawNorm === rowRawNorm) {
       return row;
     }
 
-    const rowHasExplicitUtr = !isSyntheticTransactionUtr(row.utr);
-    if (incomingHasExplicitUtr && rowHasExplicitUtr && cleanUtr !== String(row.utr || '').trim()) {
-      // Two distinct explicit UTRs are two distinct real payments
-      continue;
+    const rowUtr = String(row.utr || '').trim();
+    const rowHasExplicitUtr = !isSyntheticTransactionUtr(rowUtr);
+    if (incomingHasExplicitUtr && rowHasExplicitUtr && cleanUtr !== rowUtr) {
+      if (incomingIsSms === rowIsSms) {
+        continue;
+      }
+      if (isCanonicalNpciUtr(cleanUtr) && isCanonicalNpciUtr(rowUtr)) {
+        // Two distinct canonical 12-digit NPCI UTRs are two distinct real payments
+        continue;
+      }
     }
 
-    const rowAppNorm = normalizeTextToken(row.appName);
-    const rowIsSms =
-      rowAppNorm === 'bank sms' ||
-      rowAppNorm === 'sbi' ||
-      rowAppNorm.endsWith(' bank');
     const rowPayerNorm = normalizeTextToken(row.payerName);
     const hasDistinctNamedPayers =
       !incomingIsSms &&

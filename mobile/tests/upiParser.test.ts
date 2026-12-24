@@ -662,3 +662,71 @@ test('routes admin notifications accurately across multiple Saved QRs for assign
   );
   assert.equal(fallback?.merchantId, 'm_counter1');
 });
+
+test('prefers UPI app notification over companion Bank SMS even with differing Txn ID vs Refno and recognizes custom SMS apps', () => {
+  const t0 = Date.now();
+  const appParsed = parseUpiNotification({
+    packageName: 'com.phonepe.app.business',
+    title: 'PhonePe Business',
+    body: '₹500.00 received from Rahul Sharma | Txn ID: T2612241135987654',
+  });
+  assert.equal(appParsed.isPaymentCredit, true);
+  assert.equal(appParsed.utr, 'T2612241135987654');
+
+  const smsParsed = parseUpiNotification({
+    packageName: 'com.truecaller',
+    title: 'HDFC Bank',
+    body: 'Dear UPI user A/c X4812 credited INR 500.00 from rahul@ybl Ref. No. 635812345678',
+  });
+  assert.equal(smsParsed.isPaymentCredit, true);
+  assert.equal(smsParsed.utr, '635812345678');
+
+  const promoTruecallerSms = parseUpiNotification({
+    packageName: 'com.truecaller',
+    title: 'AX-HDFCBK-P',
+    body: 'Rs. 1,000 bonus credited to your account today!',
+  });
+  assert.equal(promoTruecallerSms.isPaymentCredit, false);
+
+  const appCandidate = {
+    id: 'ntf_app',
+    merchantId: 'm_1',
+    amount: appParsed.amount,
+    payerName: appParsed.payerName,
+    appName: appParsed.appName,
+    source: 'android-listener',
+    utr: appParsed.utr,
+    rawText: appParsed.rawText,
+    packageName: 'com.phonepe.app.business',
+    createdAt: new Date(t0).toISOString(),
+  };
+
+  // Delayed Bank SMS arriving 65s later still matches and prefers the app notification
+  const delayedSmsCandidate = {
+    id: 'ntf_sms',
+    merchantId: 'm_1',
+    amount: smsParsed.amount,
+    payerName: smsParsed.payerName,
+    appName: smsParsed.appName,
+    source: 'android-listener',
+    utr: smsParsed.utr,
+    rawText: smsParsed.rawText,
+    packageName: 'com.truecaller',
+    createdAt: new Date(t0 + 65_000).toISOString(),
+  };
+
+  assert.equal(isNearDuplicatePayment(appCandidate, delayedSmsCandidate), true);
+  const deduped = dedupeTransactionsList([delayedSmsCandidate, appCandidate]);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].id, 'ntf_app');
+
+  // Two distinct real PhonePe Business payments with different app Txn IDs must both remain
+  const secondAppCandidate = {
+    ...appCandidate,
+    id: 'ntf_app_2',
+    utr: 'T2612241135989999',
+    rawText: 'PhonePe Business - ₹500.00 received from Rahul Sharma | Txn ID: T2612241135989999',
+    createdAt: new Date(t0 + 4_000).toISOString(),
+  };
+  assert.equal(isNearDuplicatePayment(appCandidate, secondAppCandidate), false);
+});

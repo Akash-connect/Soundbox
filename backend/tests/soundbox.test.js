@@ -1798,3 +1798,85 @@ test('Admin assigns specific QR to selected cashier, updates WebSocket & assignm
     await srv.close();
   }
 });
+
+test('deduplicates companion app Txn ID and Bank SMS Refno on backend ingest while keeping two real app payments', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    const merchantRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'dedupmart@ptyes',
+        businessName: 'Dedup Mart',
+      }),
+    });
+    assert.equal(merchantRes.status, 200);
+    const { merchant, token } = await merchantRes.json();
+
+    const t0 = Date.now();
+    // 1. Platform Paytm notification ingested with Paytm Order/Txn ID
+    const appIngest = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        amount: 500,
+        payerName: 'Rahul Sharma',
+        appName: 'Paytm',
+        utr: '202612241135987654',
+        rawText: 'Paytm for Business - Received ₹500 from Rahul Sharma | Order ID: 202612241135987654',
+        createdAt: new Date(t0).toISOString(),
+      }),
+    });
+    assert.equal(appIngest.status, 201);
+    const appBody = await appIngest.json();
+    assert.equal(appBody.isDuplicate, false);
+
+    // 2. Companion Bank SMS ingested 60s later with 12-digit Bank Refno (even with appName resolved to Paytm via @paytm)
+    const smsIngest = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        amount: 500,
+        payerName: 'Rahul Sharma',
+        appName: 'Paytm',
+        utr: '635812345678',
+        rawText: 'Dear UPI user A/c X4812 credited INR 500.00 from rahul@paytm Refno 635812345678',
+        createdAt: new Date(t0 + 60_000).toISOString(),
+      }),
+    });
+    assert.equal(smsIngest.status, 200);
+    const smsBody = await smsIngest.json();
+    assert.equal(smsBody.isDuplicate, true);
+
+    // 3. Second real Paytm ₹500 payment with distinct Order ID is NOT collapsed
+    const secondAppIngest = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        merchantId: merchant.merchantId,
+        amount: 500,
+        payerName: 'Rahul Sharma',
+        appName: 'Paytm',
+        utr: '202612241135999999',
+        rawText: 'Paytm for Business - Received ₹500 from Rahul Sharma | Order ID: 202612241135999999',
+        createdAt: new Date(t0 + 5_000).toISOString(),
+      }),
+    });
+    assert.equal(secondAppIngest.status, 201);
+    const secondBody = await secondAppIngest.json();
+    assert.equal(secondBody.isDuplicate, false);
+  } finally {
+    await srv.close();
+  }
+});

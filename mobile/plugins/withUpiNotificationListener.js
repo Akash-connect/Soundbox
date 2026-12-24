@@ -258,7 +258,7 @@ object UpiTextParser {
         "phone", "dialer", "bol paisa", "soundbox", "upi", "notification", "unknown"
     )
     private val utrRegex = Regex(
-        """\\b(?:utr|ref(?:\\s*no)?|refno|txn(?:\\s*id)?|upi\\s*ref|upi/cr)[:.\\s#/-]*([A-Za-z0-9]{8,24})\\b""",
+        """\\b(?:utr|rrn|ref(?:\\.?\\s*no\\.?)?|refno|txn(?:\\.?\\s*id)?|txnid|order\\s*id|upi\\s*ref|upi/(?:cr|p2[am]))[:.\\s#/-]*((?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{8,24})\\b""",
         RegexOption.IGNORE_CASE
     )
     private val STOP_SENDER_WORDS = setOf(
@@ -504,7 +504,8 @@ object UpiTextParser {
         packageName: String,
         text: String,
         appLabel: String = "",
-        senderVpa: String? = null
+        senderVpa: String? = null,
+        isSmsHint: Boolean = false
     ): String {
         val cleanPkg = packageName.trim()
         val lowerText = text.lowercase(Locale.ROOT)
@@ -518,7 +519,7 @@ object UpiTextParser {
         val vpaBankApp = if (vpaHandle.isNotEmpty()) BANK_VPA_HANDLES[vpaHandle] else null
 
         // 2. Bank SMS alerts: check mentioned UPI app, bank handle, or bank header
-        if (cleanPkg.isNotEmpty() && SMS_PACKAGES.contains(cleanPkg.lowercase(Locale.ROOT))) {
+        if (cleanPkg.isNotEmpty() && (isSmsHint || isSmsPackage(cleanPkg))) {
             inferConsumerAppFromText(lowerText)?.let { return it }
             if (vpaBankApp != null) return vpaBankApp
             return inferSmsBankName(lowerText)
@@ -574,7 +575,8 @@ object UpiTextParser {
         packageName: String,
         title: String,
         body: String,
-        appLabel: String = ""
+        appLabel: String = "",
+        isSmsHint: Boolean = false
     ): NativeParseOutcome {
         val rawText = listOf(title.trim(), body.trim())
             .filter { it.isNotEmpty() }
@@ -591,7 +593,8 @@ object UpiTextParser {
             )
         }
 
-        if (SMS_PACKAGES.contains(packageName) && title.isNotBlank() && promoSmsHeaderRegex.matches(title.trim())) {
+        val isSmsPkg = isSmsHint || isSmsPackage(packageName)
+        if (isSmsPkg && title.isNotBlank() && promoSmsHeaderRegex.matches(title.trim())) {
             return NativeParseOutcome(rejectionReason = "Promotional SMS (-P) ignored")
         }
 
@@ -641,7 +644,7 @@ object UpiTextParser {
                 amount = amount,
                 payerName = payerName,
                 payerVpa = vpa,
-                appName = inferAppName(packageName, rawText, appLabel, vpa),
+                appName = inferAppName(packageName, rawText, appLabel, vpa, isSmsPkg),
                 utr = utr,
                 hasExplicitUtr = hasExplicitUtr,
                 rawText = rawText
@@ -649,8 +652,8 @@ object UpiTextParser {
         )
     }
 
-    fun parseCredit(packageName: String, title: String, body: String, appLabel: String = ""): ParsedNativeUpiPayment? {
-        return inspectCredit(packageName, title, body, appLabel).payment
+    fun parseCredit(packageName: String, title: String, body: String, appLabel: String = "", isSmsHint: Boolean = false): ParsedNativeUpiPayment? {
+        return inspectCredit(packageName, title, body, appLabel, isSmsHint).payment
     }
 
     private val SMS_PACKAGES = setOf(
@@ -662,9 +665,24 @@ object UpiTextParser {
         "com.coloros.mms",
         "com.oneplus.mms",
         "com.miui.mms",
+        "com.xiaomi.mms",
+        "com.heytap.mms",
         "com.vivo.mms",
-        "com.android.messaging"
+        "com.android.messaging",
+        "com.motorola.messaging",
+        "com.sonyericsson.conversations",
+        "com.transsion.mms",
+        "com.truecaller",
+        "com.microsoft.android.smsorganizer",
+        "org.fossify.messages",
+        "com.simplemobiletools.smsmessenger",
+        "com.moez.qksms",
+        "com.textra"
     )
+
+    fun isKnownUpiAppPackage(packageName: String): Boolean {
+        return KNOWN_UPI_PACKAGES.contains(packageName.trim().lowercase(Locale.ROOT))
+    }
 
     fun isSmsPackage(packageName: String): Boolean {
         return SMS_PACKAGES.contains(packageName.trim().lowercase(Locale.ROOT))
@@ -2362,7 +2380,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
         private val pendingSmsTasks = mutableListOf<PendingSmsTask>()
         private val recentOsKeys = ConcurrentHashMap<String, Long>()
         private val dedupLock = Any()
-        private const val SMS_COALESCE_DELAY_MS = 2000L
+        private const val SMS_COALESCE_DELAY_MS = 5000L
+        private const val SMS_COMPANION_WINDOW_MS = 90000L
+        private const val SAME_CHANNEL_WINDOW_MS = 45000L
+        private const val SIGNAL_RETENTION_MS = 150000L
+        private val CANONICAL_NPCI_UTR_REGEX = Regex("""^\\d{12}$""")
 
         private val IGNORED_NOTIFICATION_CATEGORIES = setOf(
             Notification.CATEGORY_PROMO,
@@ -2485,7 +2507,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
             }
 
             val installedAppLabel = resolveInstalledAppLabel(context, pkg)
-            val outcome = UpiTextParser.inspectCredit(pkg, title, body, installedAppLabel)
+            val isSmsSource = UpiNotificationModule.isSmsSourcePackage(context, pkg)
+            val outcome = UpiTextParser.inspectCredit(pkg, title, body, installedAppLabel, isSmsHint = isSmsSource)
             if (outcome.isSensitiveRedacted) {
                 context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit().putBoolean(KEY_SENSITIVE_REDACTED, true).apply()
@@ -2502,7 +2525,6 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 return
             }
 
-            val isSmsSource = UpiTextParser.isSmsPackage(pkg)
             if (!isSmsSource) {
                 // Platform UPI notification takes priority: cancel any matching Bank SMS waiting in coalesce window.
                 val supersededSms = cancelPendingSmsMatches(
@@ -2524,7 +2546,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     title = title,
                     body = body,
                     installedAppLabel = installedAppLabel,
-                    parsed = parsed
+                    parsed = parsed,
+                    isSmsSource = false
                 )
                 return
             }
@@ -2547,7 +2570,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     title = title,
                     body = body,
                     installedAppLabel = installedAppLabel,
-                    parsed = parsed
+                    parsed = parsed,
+                    isSmsSource = true
                 )
                 return
             }
@@ -2561,9 +2585,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
                         it.cents,
                         it.utr,
                         it.hasExplicitUtr,
+                        aIsSms = true,
                         amountCents,
                         parsed.utr,
-                        parsed.hasExplicitUtr
+                        parsed.hasExplicitUtr,
+                        bIsSms = true
                     )
                 }
                 if (!duplicatePending) {
@@ -2581,14 +2607,24 @@ class UpiNotificationListenerService : NotificationListenerService() {
                             removed && !task.cancelled
                         }
                         if (shouldRun) {
-                            dispatchAcceptedPayment(
-                                context = appContext,
-                                pkg = pkg,
-                                title = title,
-                                body = body,
-                                installedAppLabel = installedAppLabel,
-                                parsed = parsed
-                            )
+                            if (isAlreadyClaimedLocked(appContext, parsed)) {
+                                appendDiagnosticLog(
+                                    context = appContext,
+                                    pkg = "sms.superseded",
+                                    preview = "₹\${parsed.amount} (\${parsed.appName})",
+                                    outcome = "Skipped delayed Bank SMS — already handled by app notification"
+                                )
+                            } else {
+                                dispatchAcceptedPayment(
+                                    context = appContext,
+                                    pkg = pkg,
+                                    title = title,
+                                    body = body,
+                                    installedAppLabel = installedAppLabel,
+                                    parsed = parsed,
+                                    isSmsSource = true
+                                )
+                            }
                         }
                     }, SMS_COALESCE_DELAY_MS, TimeUnit.MILLISECONDS)
                 }
@@ -2603,17 +2639,40 @@ class UpiNotificationListenerService : NotificationListenerService() {
             }
         }
 
+        private fun isCanonicalNpciUtr(utr: String): Boolean {
+            return CANONICAL_NPCI_UTR_REGEX.matches(utr.trim())
+        }
+
+        private fun areDistinctExplicitPaymentsByUtr(
+            aUtr: String,
+            aHasExp: Boolean,
+            aIsSms: Boolean,
+            bUtr: String,
+            bHasExp: Boolean,
+            bIsSms: Boolean
+        ): Boolean {
+            if (!aHasExp || !bHasExp || aUtr.isEmpty() || bUtr.isEmpty() || aUtr == bUtr) {
+                return false
+            }
+            if (aIsSms == bIsSms) {
+                return true
+            }
+            return isCanonicalNpciUtr(aUtr) && isCanonicalNpciUtr(bUtr)
+        }
+
         private fun matchesSignal(
             aCents: Long,
             aUtr: String,
             aHasExp: Boolean,
+            aIsSms: Boolean,
             bCents: Long,
             bUtr: String,
-            bHasExp: Boolean
+            bHasExp: Boolean,
+            bIsSms: Boolean
         ): Boolean {
             if (aUtr.isNotEmpty() && bUtr.isNotEmpty() && aUtr == bUtr) return true
             if (aCents != bCents) return false
-            if (aHasExp && bHasExp && aUtr.isNotEmpty() && bUtr.isNotEmpty() && aUtr != bUtr) {
+            if (areDistinctExplicitPaymentsByUtr(aUtr, aHasExp, aIsSms, bUtr, bHasExp, bIsSms)) {
                 return false
             }
             return true
@@ -2629,7 +2688,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 val iter = pendingSmsTasks.iterator()
                 while (iter.hasNext()) {
                     val task = iter.next()
-                    if (matchesSignal(task.cents, task.utr, task.hasExplicitUtr, cents, utr, hasExplicitUtr)) {
+                    if (matchesSignal(task.cents, task.utr, task.hasExplicitUtr, true, cents, utr, hasExplicitUtr, false)) {
                         task.cancelled = true
                         task.future?.cancel(false)
                         cancelledApps.add(task.appName)
@@ -2802,10 +2861,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
             title: String,
             body: String,
             installedAppLabel: String,
-            parsed: ParsedNativeUpiPayment
+            parsed: ParsedNativeUpiPayment,
+            isSmsSource: Boolean = UpiNotificationModule.isSmsSourcePackage(context, pkg)
         ) {
             val backendCfg = UpiNotificationModule.getBackendConfig(context)
-            if (!markPaymentIfNew(context, pkg, parsed)) {
+            if (!markPaymentIfNew(context, pkg, parsed, isSmsSource)) {
                 appendDiagnosticLog(
                     context = context,
                     pkg = pkg,
@@ -2890,11 +2950,13 @@ class UpiNotificationListenerService : NotificationListenerService() {
 
         private fun isSmsSignalSource(pkgOrApp: String): Boolean {
             val lower = pkgOrApp.trim().lowercase(Locale.ROOT)
-            return lower == "sms.bank" ||
+            return UpiTextParser.isSmsPackage(lower) ||
+                lower == "sms.bank" ||
                 lower == "bank sms" ||
                 lower == "sbi" ||
                 lower.endsWith(" bank") ||
                 lower.contains("messaging") ||
+                lower.contains("smsorganizer") ||
                 lower.contains(".mms")
         }
 
@@ -2911,7 +2973,9 @@ class UpiNotificationListenerService : NotificationListenerService() {
         ): Boolean {
             for (entry in activeList) {
                 val ts = entry.optLong("ts", 0L)
-                if ((now - ts) > windowMs) continue
+                val prevIsSms = entry.optBoolean("sms", false)
+                val effectiveWindowMs = if (isSms != prevIsSms) maxOf(windowMs, SMS_COMPANION_WINDOW_MS) else windowMs
+                if ((now - ts) > effectiveWindowMs) continue
                 val prevCents = entry.optLong("cents", -1L)
                 if (prevCents != amountCents) continue
 
@@ -2922,11 +2986,10 @@ class UpiNotificationListenerService : NotificationListenerService() {
 
                 val prevExp = entry.optBoolean("exp", false)
                 val prevUtr = entry.optString("utr", "")
-                if (hasExplicitUtr && prevExp && cleanUtr.isNotEmpty() && prevUtr.isNotEmpty() && cleanUtr != prevUtr) {
+                if (areDistinctExplicitPaymentsByUtr(cleanUtr, hasExplicitUtr, isSms, prevUtr, prevExp, prevIsSms)) {
                     continue
                 }
 
-                val prevIsSms = entry.optBoolean("sms", false)
                 val prevPayer = entry.optString("payer", "")
                 val distinctNamedPayers = !isSms && !prevIsSms &&
                     payerNorm.isNotEmpty() && prevPayer.isNotEmpty() &&
@@ -2958,12 +3021,12 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 for (i in 0 until prevArr.length()) {
                     val obj = prevArr.optJSONObject(i) ?: continue
                     val ts = obj.optLong("ts", 0L)
-                    if ((now - ts) <= 90000L) activeList.add(obj)
+                    if ((now - ts) <= SIGNAL_RETENTION_MS) activeList.add(obj)
                 }
                 return hasMatchingActiveSignal(
                     activeList = activeList,
                     now = now,
-                    windowMs = 45000L,
+                    windowMs = SMS_COMPANION_WINDOW_MS,
                     amountCents = amountCents,
                     rawHash = rawHash,
                     hasExplicitUtr = parsed.hasExplicitUtr,
@@ -2983,7 +3046,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
             pkgOrApp: String,
             payerName: String,
             rawText: String,
-            windowMs: Long
+            windowMs: Long,
+            isSmsOverride: Boolean? = null
         ): Boolean {
             synchronized(dedupLock) {
                 val now = System.currentTimeMillis()
@@ -3003,7 +3067,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 val rawNorm = rawText.trim().lowercase().replace(Regex("\\\\s+"), " ")
                 val rawHash = if (rawNorm.isNotEmpty()) rawNorm.hashCode().toString() else ""
                 val payerNorm = payerName.trim().lowercase()
-                val isSms = isSmsSignalSource(pkgOrApp)
+                val isSms = isSmsOverride ?: isSmsSignalSource(pkgOrApp)
 
                 val recentRaw = prefs.getString(KEY_RECENT_SIGNALS, "[]") ?: "[]"
                 val prevArr = try { JSONArray(recentRaw) } catch (_: Exception) { JSONArray() }
@@ -3012,7 +3076,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 for (i in 0 until prevArr.length()) {
                     val obj = prevArr.optJSONObject(i) ?: continue
                     val ts = obj.optLong("ts", 0L)
-                    if ((now - ts) <= 90000L) {
+                    if ((now - ts) <= SIGNAL_RETENTION_MS) {
                         activeList.add(obj)
                     }
                 }
@@ -3066,7 +3130,12 @@ class UpiNotificationListenerService : NotificationListenerService() {
             }
         }
 
-        private fun markPaymentIfNew(context: Context, pkg: String, parsed: ParsedNativeUpiPayment): Boolean {
+        private fun markPaymentIfNew(
+            context: Context,
+            pkg: String,
+            parsed: ParsedNativeUpiPayment,
+            isSmsSource: Boolean = UpiNotificationModule.isSmsSourcePackage(context, pkg)
+        ): Boolean {
             return claimSignalLocked(
                 context = context,
                 txId = "",
@@ -3076,7 +3145,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 pkgOrApp = pkg.ifBlank { parsed.appName },
                 payerName = parsed.payerName,
                 rawText = parsed.rawText,
-                windowMs = 45000L
+                windowMs = SAME_CHANNEL_WINDOW_MS,
+                isSmsOverride = isSmsSource
             )
         }
 
@@ -3099,7 +3169,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 pkgOrApp = appName,
                 payerName = payerName,
                 rawText = "",
-                windowMs = 45000L
+                windowMs = SAME_CHANNEL_WINDOW_MS
             )
         }
 
@@ -4078,13 +4148,26 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             return prefs.getBoolean(KEY_UNIVERSAL_LISTEN, false)
         }
 
+        fun isSmsSourcePackage(context: Context, pkg: String): Boolean {
+            val cleanPkg = pkg.trim().lowercase(Locale.ROOT)
+            if (cleanPkg.isEmpty()) return false
+            if (UpiTextParser.isSmsPackage(cleanPkg)) return true
+            if (UpiTextParser.isKnownUpiAppPackage(cleanPkg)) return false
+            val defaultSms = try {
+                Telephony.Sms.getDefaultSmsPackage(context)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            } catch (_: Throwable) {
+                ""
+            }
+            return defaultSms.isNotEmpty() && cleanPkg == defaultSms
+        }
+
         fun isPackageAllowedForAlerts(context: Context, pkg: String): Boolean {
             val cleanPkg = pkg.trim().lowercase(Locale.ROOT)
             if (cleanPkg.isEmpty()) return false
             if (isUniversalListenAllApps(context)) return true
             val watched = getWatchedPackages(context).map { it.trim().lowercase(Locale.ROOT) }.toSet()
             if (cleanPkg == "sms.bank") {
-                return watched.contains("sms.bank") || watched.any { UpiTextParser.isSmsPackage(it) }
+                return watched.contains("sms.bank") || watched.any { isSmsSourcePackage(context, it) }
             }
             return watched.contains(cleanPkg)
         }
@@ -4094,7 +4177,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             val watched = getWatchedPackages(context)
             return watched.any { pkg ->
                 val clean = pkg.trim()
-                clean.isNotEmpty() && !UpiTextParser.isSmsPackage(clean)
+                clean.isNotEmpty() && !isSmsSourcePackage(context, clean)
             }
         }
 
