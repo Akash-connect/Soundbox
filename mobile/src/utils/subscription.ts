@@ -12,6 +12,9 @@ import type {
 export const HOUR_MS = 60 * 60 * 1000;
 export const DAY_MS = 24 * HOUR_MS;
 
+// Global toggle: keep trial/subscription & pre-onboarding paused until re-enabled.
+export const SUBSCRIPTION_TRIAL_ENABLED = false;
+
 export interface SubscriptionPlanMeta {
   id: SubscriptionPlanId;
   name: string;

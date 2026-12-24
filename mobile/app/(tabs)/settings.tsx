@@ -39,6 +39,7 @@ import {
   VoiceLanguageCode,
 } from '@/src/types/soundbox';
 import { SubscriptionSheetModal } from '@/src/components/settings/SubscriptionSheetModal';
+import { SUBSCRIPTION_TRIAL_ENABLED } from '@/src/utils/subscription';
 
 type ActiveSheet =
   | 'voice'
@@ -454,7 +455,7 @@ export default function SettingsScreen() {
           },
         ]}
       >
-        {!isCashier ? (() => {
+        {SUBSCRIPTION_TRIAL_ENABLED && !isCashier ? (() => {
           const isExpired = subscriptionSnapshot.status === 'expired';
           const statusColorMap = {
             success: { bg: theme.successLight, fg: theme.success },
@@ -1728,7 +1729,7 @@ export default function SettingsScreen() {
 
       {/* Subscription Timeline & Upgrade Sheet */}
       <SubscriptionSheetModal
-        visible={activeSheet === 'subscription'}
+        visible={SUBSCRIPTION_TRIAL_ENABLED && activeSheet === 'subscription'}
         initialTab={subscriptionSnapshot.status === 'expired' ? 'upgrade' : 'timeline'}
         onClose={() => setActiveSheet(null)}
       />

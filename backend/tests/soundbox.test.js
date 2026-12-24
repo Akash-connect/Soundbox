@@ -1880,3 +1880,37 @@ test('deduplicates companion app Txn ID and Bank SMS Refno on backend ingest whi
     await srv.close();
   }
 });
+
+test('does not auto-create trial subscriptions when enableTrialSubscriptions is false', async () => {
+  const srv = await startTestServer({
+    allowUnauthenticatedDemo: false,
+    enableTrialSubscriptions: false,
+  });
+  try {
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Free Forever Mart',
+        phone: '9822233344',
+        password: 'FreePassword@1',
+        language: 'en-IN',
+        vpa: 'freeforever@ybl',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regData = await regRes.json();
+    assert.equal(regData.subscription, null);
+
+    const subRes = await fetch(
+      `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(regData.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${regData.token}` } }
+    );
+    assert.equal(subRes.status, 200);
+    const subData = await subRes.json();
+    assert.equal(subData.trialEnabled, false);
+    assert.equal(subData.subscription, null);
+  } finally {
+    await srv.close();
+  }
+});

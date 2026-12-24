@@ -178,8 +178,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const id = String(merchantId || '').trim();
     if (!id) return null;
 
+    const trialsEnabled = config.enableTrialSubscriptions !== false;
     let subscription = await store.getMerchantSubscription(id);
-    if (!subscription && !id.startsWith('local_') && id !== 'demo-merchant') {
+    if (!subscription && trialsEnabled && !id.startsWith('local_') && id !== 'demo-merchant') {
       const authRec = await store.getMerchantAuthRecord(id);
       if (authRec) {
         const cleanUpiApp = ['paytm', 'phonepe', 'gpay', 'upi'].includes(autopayAppId)
@@ -204,24 +205,26 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     }
 
     if (subscription) {
-      const nowMs = Date.now();
-      const endIso =
-        subscription.status === 'trial'
-          ? subscription.trialEndsAt || subscription.currentPeriodEnd
-          : subscription.currentPeriodEnd;
-      const endMs = endIso ? new Date(endIso).getTime() : NaN;
-      const shouldExpire =
-        (subscription.status === 'trial' ||
-          subscription.status === 'active' ||
-          subscription.status === 'cancelled') &&
-        Number.isFinite(endMs) &&
-        nowMs >= endMs;
-      if (shouldExpire) {
-        subscription = await store.upsertMerchantSubscription(id, {
-          status: 'expired',
-          currentPeriodEnd: new Date(endMs).toISOString(),
-          ...(subscription.status === 'cancelled' ? { autoRenew: false } : {}),
-        });
+      if (trialsEnabled) {
+        const nowMs = Date.now();
+        const endIso =
+          subscription.status === 'trial'
+            ? subscription.trialEndsAt || subscription.currentPeriodEnd
+            : subscription.currentPeriodEnd;
+        const endMs = endIso ? new Date(endIso).getTime() : NaN;
+        const shouldExpire =
+          (subscription.status === 'trial' ||
+            subscription.status === 'active' ||
+            subscription.status === 'cancelled') &&
+          Number.isFinite(endMs) &&
+          nowMs >= endMs;
+        if (shouldExpire) {
+          subscription = await store.upsertMerchantSubscription(id, {
+            status: 'expired',
+            currentPeriodEnd: new Date(endMs).toISOString(),
+            ...(subscription.status === 'cancelled' ? { autoRenew: false } : {}),
+          });
+        }
       }
       if (!subscription.merchantId) {
         subscription = { ...subscription, merchantId: id };
@@ -1255,6 +1258,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       res.json({
         merchantId,
         subscription,
+        trialEnabled: config.enableTrialSubscriptions !== false,
         razorpayConfigured: razorpay.isConfigured(),
         keyId: razorpay.isConfigured() ? razorpay.keyId : null,
       });

@@ -31,6 +31,7 @@ import {
 } from '../types/soundbox';
 import {
   SUBSCRIPTION_PLANS,
+  SUBSCRIPTION_TRIAL_ENABLED,
   SubscriptionTimelineSnapshot,
   UpgradePreview,
   buildDefaultSubscription,
@@ -262,7 +263,7 @@ const DEFAULT_SETTINGS: SoundboxSettings = {
   androidListenerEnabled: true,
   universalListenAllApps: false,
   foregroundServiceEnabled: true,
-  hasSeenPreOnboarding: false,
+  hasSeenPreOnboarding: !SUBSCRIPTION_TRIAL_ENABLED,
   hasCompletedOnboarding: false,
   themePreference: 'light',
   watchedPackages: WATCHED_UPI_APPS.filter((a) => a.defaultEnabled).map(
@@ -695,45 +696,49 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           const migratedBackendUrl = isStaleLocalBackendUrl(parsedSettings.backendUrl)
             ? getDefaultBackendUrl()
             : parsedSettings.backendUrl;
-          const hadOnboarding = migratedFromLegacyDemo
-            ? false
-            : typeof parsedSettings.hasSeenPreOnboarding === 'boolean'
-              ? parsedSettings.hasSeenPreOnboarding
-              : Boolean(parsedSettings.hasCompletedOnboarding);
+          const hadOnboarding = !SUBSCRIPTION_TRIAL_ENABLED
+            ? true
+            : migratedFromLegacyDemo
+              ? false
+              : typeof parsedSettings.hasSeenPreOnboarding === 'boolean'
+                ? parsedSettings.hasSeenPreOnboarding
+                : Boolean(parsedSettings.hasCompletedOnboarding);
           const rawSub = parsedSettings.subscription as SubscriptionState | undefined;
           let hydratedSub: SubscriptionState | undefined;
-          if (isRealMerchantId(hydratedMerchantId)) {
-            if (rawSub && (!rawSub.merchantId || rawSub.merchantId === hydratedMerchantId)) {
-              hydratedSub = {
-                ...reconcileSubscriptionState(rawSub, new Date()),
-                merchantId: hydratedMerchantId,
-              };
-            } else if (orgSubscriptionsRef.current[hydratedMerchantId]) {
-              hydratedSub = reconcileSubscriptionState(
-                orgSubscriptionsRef.current[hydratedMerchantId],
-                new Date()
-              );
-            } else if (hadOnboarding) {
-              hydratedSub = buildDefaultSubscription(
-                new Date(),
-                'paytm',
-                'autopay',
-                'any',
-                hydratedMerchantId
-              );
-            }
-            if (hydratedSub) {
-              orgSubscriptionsRef.current[hydratedMerchantId] = hydratedSub;
-              AsyncStorage.setItem(
-                STORAGE_ORG_SUBSCRIPTIONS_KEY,
-                JSON.stringify(orgSubscriptionsRef.current)
-              ).catch(() => { });
-            }
-          } else {
-            if (rawSub && !isRealMerchantId(rawSub.merchantId)) {
-              hydratedSub = reconcileSubscriptionState(rawSub, new Date());
-            } else if (hadOnboarding) {
-              hydratedSub = buildDefaultSubscription(new Date());
+          if (SUBSCRIPTION_TRIAL_ENABLED) {
+            if (isRealMerchantId(hydratedMerchantId)) {
+              if (rawSub && (!rawSub.merchantId || rawSub.merchantId === hydratedMerchantId)) {
+                hydratedSub = {
+                  ...reconcileSubscriptionState(rawSub, new Date()),
+                  merchantId: hydratedMerchantId,
+                };
+              } else if (orgSubscriptionsRef.current[hydratedMerchantId]) {
+                hydratedSub = reconcileSubscriptionState(
+                  orgSubscriptionsRef.current[hydratedMerchantId],
+                  new Date()
+                );
+              } else if (hadOnboarding) {
+                hydratedSub = buildDefaultSubscription(
+                  new Date(),
+                  'paytm',
+                  'autopay',
+                  'any',
+                  hydratedMerchantId
+                );
+              }
+              if (hydratedSub) {
+                orgSubscriptionsRef.current[hydratedMerchantId] = hydratedSub;
+                AsyncStorage.setItem(
+                  STORAGE_ORG_SUBSCRIPTIONS_KEY,
+                  JSON.stringify(orgSubscriptionsRef.current)
+                ).catch(() => { });
+              }
+            } else {
+              if (rawSub && !isRealMerchantId(rawSub.merchantId)) {
+                hydratedSub = reconcileSubscriptionState(rawSub, new Date());
+              } else if (hadOnboarding) {
+                hydratedSub = buildDefaultSubscription(new Date());
+              }
             }
           }
           let migratedWatchedPackages: string[] | undefined = Array.isArray(parsedSettings.watchedPackages)
@@ -1361,6 +1366,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       }
 
       const isSubscriptionExpired =
+        SUBSCRIPTION_TRIAL_ENABLED &&
         reconcileSubscriptionState(settingsRef.current.subscription, new Date()).status === 'expired';
 
       if (announce && !isSubscriptionExpired) {
@@ -1463,7 +1469,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
   // Keep subscription countdown and cycle progression fresh while app is active
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !SUBSCRIPTION_TRIAL_ENABLED) return;
     const syncClockAndReconcile = () => {
       const now = new Date();
       setSubscriptionClockMs(now.getTime());
@@ -2233,7 +2239,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setConnectedDevices(combinedConnectedDevices);
       setRegisteredDevices(combinedRegisteredDevices);
 
-      if (currentSettings.deviceRole === 'owner' || currentSettings.deviceRole === 'cashier') {
+      if (SUBSCRIPTION_TRIAL_ENABLED && (currentSettings.deviceRole === 'owner' || currentSettings.deviceRole === 'cashier')) {
         const targetMerchantId = currentMerchant.merchantId;
         try {
           const subRes = await fetchCurrentSubscriptionFromServer(
@@ -2859,7 +2865,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       : settings.watchedPackages;
 
     const effectiveSoundboxActive =
-      settings.isSoundboxActive && subscriptionSnapshot.status !== 'expired';
+      settings.isSoundboxActive &&
+      (!SUBSCRIPTION_TRIAL_ENABLED || subscriptionSnapshot.status !== 'expired');
 
     void (async () => {
       await Promise.all([
@@ -3211,9 +3218,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         setRegisteredDevices([]);
         await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
         await persistAuth({ token: null, deviceId: prevAuthSnapshot.deviceId });
-        const tempSub = resolveScopedOrgSubscription(localMerchantId);
-        setSubscriptionClockMs(Date.now());
-        await persistOrgSubscription(tempSub, localMerchantId);
+        if (SUBSCRIPTION_TRIAL_ENABLED) {
+          const tempSub = resolveScopedOrgSubscription(localMerchantId);
+          setSubscriptionClockMs(Date.now());
+          await persistOrgSubscription(tempSub, localMerchantId);
+        }
       }
 
       const shouldResolveByQr =
@@ -3272,14 +3281,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           void syncBranchNoteToNative(mergedMerchant.branchNote);
           setSyncError(null);
           await AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(mergedMerchant));
-          const resolvedSub = resolved.subscription
-            ? reconcileSubscriptionState(
-                { ...resolved.subscription, merchantId: mergedMerchant.merchantId },
-                new Date()
-              )
-            : resolveScopedOrgSubscription(mergedMerchant.merchantId);
-          setSubscriptionClockMs(Date.now());
-          await persistOrgSubscription(resolvedSub, mergedMerchant.merchantId);
+          if (SUBSCRIPTION_TRIAL_ENABLED) {
+            const resolvedSub = resolved.subscription
+              ? reconcileSubscriptionState(
+                  { ...resolved.subscription, merchantId: mergedMerchant.merchantId },
+                  new Date()
+                )
+              : resolveScopedOrgSubscription(mergedMerchant.merchantId);
+            setSubscriptionClockMs(Date.now());
+            await persistOrgSubscription(resolvedSub, mergedMerchant.merchantId);
+          }
 
           if (mergedMerchant.merchantId !== prevMerchantId) {
             hasLoadedInitialServerRef.current = false;
@@ -3390,10 +3401,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         language: input.language || settingsRef.current.language,
       });
       const activeId = (merchantRef.current.merchantId || '').trim();
-      const scopedSub = resolveScopedOrgSubscription(
-        activeId,
-        settingsRef.current.subscription
-      );
+      const scopedSub = SUBSCRIPTION_TRIAL_ENABLED
+        ? resolveScopedOrgSubscription(activeId, settingsRef.current.subscription)
+        : undefined;
       await updateSettings({
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
@@ -3520,27 +3530,30 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
 
       const nextLang = preferredLanguage || session.merchant.language || settingsRef.current.language;
-      const serverSessionSub =
-        session.subscription &&
-        (!session.subscription.merchantId || session.subscription.merchantId === targetMerchantId)
-          ? reconcileSubscriptionState(
-              { ...session.subscription, merchantId: targetMerchantId },
-              new Date()
-            )
-          : null;
-      const ensuredSub =
-        serverSessionSub || resolveScopedOrgSubscription(targetMerchantId);
+      let ensuredSub: SubscriptionState | undefined;
+      if (SUBSCRIPTION_TRIAL_ENABLED) {
+        const serverSessionSub =
+          session.subscription &&
+          (!session.subscription.merchantId || session.subscription.merchantId === targetMerchantId)
+            ? reconcileSubscriptionState(
+                { ...session.subscription, merchantId: targetMerchantId },
+                new Date()
+              )
+            : null;
+        ensuredSub =
+          serverSessionSub || resolveScopedOrgSubscription(targetMerchantId);
 
-      setSubscriptionClockMs(Date.now());
-      if (isRealMerchantId(targetMerchantId)) {
-        orgSubscriptionsRef.current = {
-          ...orgSubscriptionsRef.current,
-          [targetMerchantId]: ensuredSub,
-        };
-        AsyncStorage.setItem(
-          STORAGE_ORG_SUBSCRIPTIONS_KEY,
-          JSON.stringify(orgSubscriptionsRef.current)
-        ).catch(() => { });
+        setSubscriptionClockMs(Date.now());
+        if (isRealMerchantId(targetMerchantId)) {
+          orgSubscriptionsRef.current = {
+            ...orgSubscriptionsRef.current,
+            [targetMerchantId]: ensuredSub,
+          };
+          AsyncStorage.setItem(
+            STORAGE_ORG_SUBSCRIPTIONS_KEY,
+            JSON.stringify(orgSubscriptionsRef.current)
+          ).catch(() => { });
+        }
       }
 
       settingsRef.current = {
@@ -3583,9 +3596,11 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       merchantCode?: string;
     }) => {
       const installationId = await ensureInstallationId();
-      const preOnboardingApp = !isRealMerchantId(settingsRef.current.subscription?.merchantId)
-        ? settingsRef.current.subscription?.autopayAppId
-        : undefined;
+      const preOnboardingApp =
+        SUBSCRIPTION_TRIAL_ENABLED &&
+        !isRealMerchantId(settingsRef.current.subscription?.merchantId)
+          ? settingsRef.current.subscription?.autopayAppId
+          : undefined;
       const session = await registerAdminOnServer(settingsRef.current.backendUrl, {
         name: input.name,
         phone: input.phone,

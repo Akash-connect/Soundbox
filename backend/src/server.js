@@ -54,6 +54,7 @@ const app = createApp({
     jwtSecret,
     allowUnauthenticatedDemo,
     requireOtpOnboarding: process.env.REQUIRE_OTP_ONBOARDING === 'true',
+    enableTrialSubscriptions: process.env.ENABLE_SUBSCRIPTION_TRIAL === 'true',
     enableDemoSimulator: !isProduction || process.env.ENABLE_DEMO_SIMULATOR === 'true',
     razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
     razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',

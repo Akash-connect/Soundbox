@@ -16,6 +16,7 @@ import { OnboardingOverlay } from '@/src/components/OnboardingModal';
 import { PreOnboardingScreen } from '@/src/components/PreOnboardingScreen';
 import { ToastBanner } from '@/src/components/ToastBanner';
 import { PaymentSpotlight } from '@/src/components/PaymentSpotlight';
+import { SUBSCRIPTION_TRIAL_ENABLED } from '@/src/utils/subscription';
 import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -55,9 +56,12 @@ function AppShell() {
   }, [settings.hasSeenPreOnboarding]);
 
   const isTrialExpired =
-    hydrated && subscriptionSnapshot.status === 'expired';
+    SUBSCRIPTION_TRIAL_ENABLED &&
+    hydrated &&
+    subscriptionSnapshot.status === 'expired';
 
   const preOnboardingOpen =
+    SUBSCRIPTION_TRIAL_ENABLED &&
     hydrated &&
     ((isTrialExpired && (!forceAuthForExpired || isSignedIn)) ||
       (!isSignedIn &&
