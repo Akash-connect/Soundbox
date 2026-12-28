@@ -116,7 +116,7 @@ const PREONBOARDING_FAQS = [
   },
   {
     q: 'Which UPI apps and languages are supported?',
-    a: 'Works with PhonePe, GPay, Paytm, BHIM, Amazon Pay and 30+ UPI apps across 8 Indian languages including Hindi, English, Marathi, Tamil, Telugu, Kannada, Bengali, and Gujarati.',
+    a: 'Works with PhonePe, GPay, Paytm, BHIM, Amazon Pay and 30+ UPI apps across 11 Indian languages including English, Hindi, Marathi, Tamil, Telugu, Kannada, Bengali, Gujarati, Malayalam, Punjabi, and Odia.',
   },
 ];
 

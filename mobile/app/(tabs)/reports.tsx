@@ -8,7 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useFocusEffect, useNavigation } from 'expo-router';
+import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSoundbox } from '@/src/context/SoundboxContext';
@@ -38,10 +38,12 @@ const PERIOD_TABS: Array<{ key: ReportPeriodKey; label: string; shortLabel: stri
 ];
 
 export default function ReportsScreen() {
+  const router = useRouter();
   const {
     theme,
     isDark,
     isSignedIn,
+    isCashierTotalsHidden,
     transactions,
     syncError,
     refreshFromServer,
@@ -58,20 +60,23 @@ export default function ReportsScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (!isSignedIn) return;
+      if (!isSignedIn || isCashierTotalsHidden) return;
       const now = Date.now();
       if (now - lastFocusSyncRef.current > 20_000) {
         lastFocusSyncRef.current = now;
         void syncReportHistory();
       }
-    }, [isSignedIn, syncReportHistory])
+    }, [isSignedIn, isCashierTotalsHidden, syncReportHistory])
   );
 
-  const reports = useMemo(() => buildPaymentReports(transactions), [transactions]);
+  const reports = useMemo(
+    () => buildPaymentReports(isCashierTotalsHidden ? [] : transactions),
+    [isCashierTotalsHidden, transactions]
+  );
   const activeReport = reports[selectedPeriod];
 
   const handleManualRefresh = useCallback(async () => {
-    if (refreshing) return;
+    if (refreshing || isCashierTotalsHidden) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setRefreshing(true);
     try {
@@ -82,37 +87,39 @@ export default function ReportsScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, [refreshing, refreshFromServer, syncReportHistory, showToast]);
+  }, [refreshing, isCashierTotalsHidden, refreshFromServer, syncReportHistory, showToast]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
-      headerRight: () => (
-        <Pressable
-          onPress={() => {
-            void handleManualRefresh();
-          }}
-          disabled={refreshing}
-          accessibilityRole="button"
-          accessibilityLabel="Refresh payment reports"
-          style={({ pressed }) => [
-            styles.headerRefreshBtn,
-            { backgroundColor: theme.primaryLight },
-            pressed && { opacity: 0.78 },
-          ]}
-        >
-          {refreshing ? (
-            <ActivityIndicator size="small" color={theme.primaryAccent} />
-          ) : (
-            <MaterialCommunityIcons
-              name="refresh"
-              size={18}
-              color={theme.primaryAccent}
-            />
-          )}
-        </Pressable>
-      ),
+      headerRight: isCashierTotalsHidden
+        ? undefined
+        : () => (
+            <Pressable
+              onPress={() => {
+                void handleManualRefresh();
+              }}
+              disabled={refreshing}
+              accessibilityRole="button"
+              accessibilityLabel="Refresh payment reports"
+              style={({ pressed }) => [
+                styles.headerRefreshBtn,
+                { backgroundColor: theme.primaryLight },
+                pressed && { opacity: 0.78 },
+              ]}
+            >
+              {refreshing ? (
+                <ActivityIndicator size="small" color={theme.primaryAccent} />
+              ) : (
+                <MaterialCommunityIcons
+                  name="refresh"
+                  size={18}
+                  color={theme.primaryAccent}
+                />
+              )}
+            </Pressable>
+          ),
     });
-  }, [navigation, handleManualRefresh, refreshing, theme.primaryLight, theme.primaryAccent]);
+  }, [navigation, isCashierTotalsHidden, handleManualRefresh, refreshing, theme.primaryLight, theme.primaryAccent]);
 
   const handleSelectPeriod = (period: ReportPeriodKey) => {
     if (period === selectedPeriod) return;
@@ -168,6 +175,55 @@ export default function ReportsScreen() {
         )
       : 0;
   const amountDiff = activeReport.total - activeReport.comparison.previousTotal;
+
+  if (isCashierTotalsHidden) {
+    return (
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: theme.background,
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 24,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.restrictedCard,
+            !isDark && cardShadowStyle,
+            { backgroundColor: theme.surface, borderColor: theme.hairline },
+          ]}
+        >
+          <View
+            style={[
+              styles.restrictedIconWrap,
+              { backgroundColor: theme.primaryLight },
+            ]}
+          >
+            <MaterialCommunityIcons
+              name="lock-outline"
+              size={28}
+              color={theme.primaryAccent}
+            />
+          </View>
+          <Text style={[styles.restrictedTitle, { color: theme.text }]}>
+            Revenue Reports Restricted
+          </Text>
+          <Text style={[styles.restrictedSub, { color: theme.textMuted }]}>
+            Total revenue, charts, and analytics are hidden on this counter device by the Shop Admin.
+          </Text>
+          <Pressable
+            onPress={() => router.replace('/')}
+            style={[styles.restrictedBtn, { backgroundColor: theme.primary }]}
+          >
+            <Text style={styles.restrictedBtnText}>Go to Soundbox</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
@@ -740,5 +796,43 @@ const styles = StyleSheet.create({
   progressFill: {
     height: '100%',
     borderRadius: 999,
+  },
+  restrictedCard: {
+    width: '100%',
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 24,
+    alignItems: 'center',
+  },
+  restrictedIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  restrictedTitle: {
+    fontSize: 17,
+    fontFamily: FontFamily.extraBold,
+    textAlign: 'center',
+  },
+  restrictedSub: {
+    fontSize: 13,
+    fontFamily: FontFamily.regular,
+    textAlign: 'center',
+    lineHeight: 19,
+    marginTop: 6,
+    marginBottom: 18,
+  },
+  restrictedBtn: {
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  restrictedBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontFamily: FontFamily.bold,
   },
 });

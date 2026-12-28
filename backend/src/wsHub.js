@@ -32,6 +32,8 @@ export class SoundboxWsHub {
           this._disconnectLocalDevice(event.deviceId);
         } else if (event.type === 'DEVICE_ASSIGNED_QR') {
           this._deliverLocalQrAssigned(event.deviceId, event.payload);
+        } else if (event.type === 'DEVICE_SETTINGS_UPDATED') {
+          this._deliverLocalDeviceSettings(event.deviceId, event.payload);
         }
       } catch (err) {
         logger.warn({ err: err.message }, 'Malformed Redis Pub/Sub payload');
@@ -214,6 +216,31 @@ export class SoundboxWsHub {
       );
     } else {
       this._deliverLocalQrAssigned(deviceId, payload);
+    }
+  }
+
+  _deliverLocalDeviceSettings(deviceId, payload) {
+    if (!deviceId) return;
+    for (const info of this.clients.values()) {
+      if (info.deviceId === deviceId) {
+        this._send(info.ws, {
+          type: 'DEVICE_SETTINGS_UPDATED',
+          deviceId,
+          ...payload,
+        });
+      }
+    }
+  }
+
+  notifyDeviceSettingsUpdated(deviceId, payload) {
+    if (!deviceId) return;
+    if (this.pub) {
+      void this.pub.publish(
+        REDIS_CHANNEL,
+        JSON.stringify({ type: 'DEVICE_SETTINGS_UPDATED', deviceId, payload })
+      );
+    } else {
+      this._deliverLocalDeviceSettings(deviceId, payload);
     }
   }
 

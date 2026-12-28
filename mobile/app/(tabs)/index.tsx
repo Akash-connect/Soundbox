@@ -32,6 +32,7 @@ export default function SoundboxHomeScreen() {
   const router = useRouter();
   const {
     isSignedIn,
+    isCashierTotalsHidden,
     theme,
     isSyncingInitial,
     merchant,
@@ -58,6 +59,7 @@ export default function SoundboxHomeScreen() {
     openAppInfoSettings,
     rebindAndroidListener,
     openTtsVoiceInstall,
+    showToast,
   } = useSoundbox();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -102,6 +104,7 @@ export default function SoundboxHomeScreen() {
         (androidListenerStatus === 'authorized' || socketState === 'connected'));
 
   const appBreakdownEntries = useMemo(() => {
+    if (isCashierTotalsHidden) return [];
     const entries = Object.entries(summary.byApp).sort((a, b) => b[1] - a[1]);
     const total = entries.reduce((sum, [, val]) => sum + val, 0) || 1;
     return entries.map(([app, amt]) => ({
@@ -110,7 +113,7 @@ export default function SoundboxHomeScreen() {
       pct: Math.max(6, Math.round((amt / total) * 100)),
       color: getAppBrand(app).color,
     }));
-  }, [summary.byApp]);
+  }, [isCashierTotalsHidden, summary.byApp]);
 
   return (
     <SafeAreaView
@@ -183,38 +186,88 @@ export default function SoundboxHomeScreen() {
           ]}
         >
           <View style={styles.heroTopRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.kicker, { color: theme.textMuted }]}>
-                TODAY&apos;S COLLECTION
-              </Text>
-              <Text style={[styles.todayAmount, tabularNumsStyle, { color: theme.text }]}>
-                {formatINR(summary.todayTotal)}
-              </Text>
-              <Text style={[styles.todaySub, { color: theme.textSecondary }]}>
-                {summary.todayCount} payment{summary.todayCount === 1 ? '' : 's'} •{' '}
-                {currentLang} voice
-              </Text>
-            </View>
+            {isCashierTotalsHidden ? (
+              <>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.kicker, { color: theme.textMuted }]}>
+                    COUNTER SOUNDBOX
+                  </Text>
+                  <Text style={[styles.counterHeroHeadline, { color: theme.text }]}>
+                    {settings.isSoundboxActive
+                      ? 'Listening for Payments'
+                      : 'Soundbox Ready'}
+                  </Text>
+                  <Text style={[styles.todaySub, { color: theme.textSecondary }]}>
+                    {currentLang} voice • Revenue hidden by Admin
+                  </Text>
+                </View>
 
-            <View style={styles.toggleWrap}>
-              <Switch
-                value={settings.isSoundboxActive}
-                accessibilityLabel="Toggle Soundbox voice alerts"
-                onValueChange={(val) => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
-                    () => {}
-                  );
-                  void updateSettings({ isSoundboxActive: val });
-                }}
-                trackColor={{ false: theme.border, true: theme.primaryMuted }}
-                thumbColor={
-                  settings.isSoundboxActive ? theme.primaryAccent : '#FFFFFF'
-                }
-              />
-              <Text style={[styles.toggleCaption, { color: theme.textMuted }]}>
-                {settings.isSoundboxActive ? 'Active' : 'Muted'}
-              </Text>
-            </View>
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    showToast('Soundbox controls are locked by Shop Admin', 'info');
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Soundbox locked active by Shop Admin"
+                  style={[
+                    styles.lockedCounterPill,
+                    {
+                      backgroundColor: theme.primaryLight,
+                      borderColor: theme.primaryMuted,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="lock-outline"
+                    size={13}
+                    color={theme.primaryAccent}
+                  />
+                  <Text
+                    style={[
+                      styles.lockedCounterText,
+                      { color: theme.primaryAccent },
+                    ]}
+                  >
+                    Locked On
+                  </Text>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.kicker, { color: theme.textMuted }]}>
+                    TODAY&apos;S COLLECTION
+                  </Text>
+                  <Text style={[styles.todayAmount, tabularNumsStyle, { color: theme.text }]}>
+                    {formatINR(summary.todayTotal)}
+                  </Text>
+                  <Text style={[styles.todaySub, { color: theme.textSecondary }]}>
+                    {summary.todayCount} payment{summary.todayCount === 1 ? '' : 's'} •{' '}
+                    {currentLang} voice
+                  </Text>
+                </View>
+
+                <View style={styles.toggleWrap}>
+                  <Switch
+                    value={settings.isSoundboxActive}
+                    accessibilityLabel="Toggle Soundbox voice alerts"
+                    onValueChange={(val) => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+                        () => {}
+                      );
+                      void updateSettings({ isSoundboxActive: val });
+                    }}
+                    trackColor={{ false: theme.border, true: theme.primaryMuted }}
+                    thumbColor={
+                      settings.isSoundboxActive ? theme.primaryAccent : '#FFFFFF'
+                    }
+                  />
+                  <Text style={[styles.toggleCaption, { color: theme.textMuted }]}>
+                    {settings.isSoundboxActive ? 'Active' : 'Muted'}
+                  </Text>
+                </View>
+              </>
+            )}
           </View>
 
           {/* Proportional App Breakdown Bar */}
@@ -437,10 +490,10 @@ export default function SoundboxHomeScreen() {
               {syncError}
             </Text>
             <Pressable
-              onPress={() => router.push('/qr')}
+              onPress={() => (isCashier ? void refreshFromServer() : router.push('/qr'))}
               style={[styles.chimeCheckBtn, { backgroundColor: theme.primary }]}
             >
-              <Text style={styles.chimeCheckText}>Fix QR</Text>
+              <Text style={styles.chimeCheckText}>{isCashier ? 'Retry' : 'Fix QR'}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -640,6 +693,26 @@ const styles = StyleSheet.create({
     fontSize: 32,
     fontFamily: FontFamily.extraBold,
     marginTop: 4,
+  },
+  counterHeroHeadline: {
+    fontSize: 21,
+    fontFamily: FontFamily.extraBold,
+    marginTop: 5,
+    marginBottom: 2,
+  },
+  lockedCounterPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginLeft: 8,
+  },
+  lockedCounterText: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
   },
   todaySub: {
     fontSize: 12,

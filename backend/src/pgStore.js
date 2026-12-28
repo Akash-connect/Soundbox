@@ -188,6 +188,7 @@ export class PostgresSoundboxStore {
         role TEXT NOT NULL DEFAULT 'cashier',
         cashier_phone TEXT,
         installation_id TEXT,
+        hide_totals BOOLEAN NOT NULL DEFAULT FALSE,
         revoked BOOLEAN NOT NULL DEFAULT FALSE,
         last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -195,6 +196,7 @@ export class PostgresSoundboxStore {
 
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS cashier_phone TEXT;
       ALTER TABLE devices ADD COLUMN IF NOT EXISTS installation_id TEXT;
+      ALTER TABLE devices ADD COLUMN IF NOT EXISTS hide_totals BOOLEAN NOT NULL DEFAULT FALSE;
 
       CREATE INDEX IF NOT EXISTS idx_devices_merchant_install
         ON devices (merchant_id, installation_id)
@@ -459,7 +461,7 @@ export class PostgresSoundboxStore {
     const res = await this.pool.query(
       `SELECT * FROM merchants
        WHERE owner_phone = $1 OR owner_phone = $2
-       ORDER BY updated_at DESC
+       ORDER BY (owner_password_hash IS NOT NULL) DESC, updated_at DESC
        LIMIT 1`,
       [normalized, bareTen]
     );
@@ -1053,15 +1055,23 @@ export class PostgresSoundboxStore {
 
       const res = await this.pool.query(
         `INSERT INTO devices (
-           device_id, merchant_id, device_name, role, cashier_phone, installation_id, revoked, last_seen_at
+           device_id, merchant_id, device_name, role, cashier_phone, installation_id, hide_totals, revoked, last_seen_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, FALSE, NOW())
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE, FALSE, NOW())
          ON CONFLICT (device_id) DO UPDATE SET
            merchant_id = EXCLUDED.merchant_id,
            device_name = EXCLUDED.device_name,
            role = EXCLUDED.role,
-           cashier_phone = COALESCE(EXCLUDED.cashier_phone, devices.cashier_phone),
+           cashier_phone = CASE
+             WHEN EXCLUDED.role = 'owner' THEN NULL
+             ELSE COALESCE(EXCLUDED.cashier_phone, devices.cashier_phone)
+           END,
            installation_id = COALESCE(EXCLUDED.installation_id, devices.installation_id),
+           hide_totals = CASE
+             WHEN EXCLUDED.role = 'owner' THEN FALSE
+             ELSE devices.hide_totals
+           END,
+           revoked = FALSE,
            last_seen_at = NOW()
          RETURNING *`,
         [finalId, cleanMerchantId, cleanName, cleanRole, cleanCashierPhone, cleanInstallId]
@@ -1099,6 +1109,7 @@ export class PostgresSoundboxStore {
         role: row.role,
         cashierPhone: row.cashier_phone || null,
         installationId: row.installation_id || null,
+        hideTotals: Boolean(row.hide_totals),
         revoked: row.revoked,
         lastSeenAt: new Date(row.last_seen_at).toISOString(),
       };
@@ -1124,6 +1135,7 @@ export class PostgresSoundboxStore {
       deviceName: row.device_name,
       role: row.role,
       cashierPhone: row.cashier_phone || null,
+      hideTotals: Boolean(row.hide_totals),
       revoked: row.revoked,
       lastSeenAt: new Date(row.last_seen_at).toISOString(),
     }));
@@ -1145,6 +1157,46 @@ export class PostgresSoundboxStore {
       role: row.role,
       cashierPhone: row.cashier_phone || null,
       installationId: row.installation_id || null,
+      hideTotals: Boolean(row.hide_totals),
+      revoked: row.revoked,
+      lastSeenAt: new Date(row.last_seen_at).toISOString(),
+    };
+  }
+
+  async updateDeviceSettings(merchantId, deviceId, { hideTotals } = {}) {
+    const cleanMerchantId = String(merchantId || '').trim();
+    const cleanDeviceId = String(deviceId || '').trim();
+    if (!cleanMerchantId || !cleanDeviceId) return null;
+
+    const fields = ['last_seen_at = NOW()'];
+    const params = [];
+    let idx = 1;
+
+    if (typeof hideTotals === 'boolean') {
+      fields.push(`hide_totals = $${idx++}`);
+      params.push(hideTotals);
+    }
+
+    params.push(cleanMerchantId, cleanDeviceId);
+    const res = await this.pool.query(
+      `UPDATE devices
+          SET ${fields.join(', ')}
+        WHERE merchant_id = $${idx}
+          AND device_id = $${idx + 1}
+          AND revoked = FALSE
+          AND role = 'cashier'
+        RETURNING *`,
+      params
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      deviceId: row.device_id,
+      merchantId: row.merchant_id,
+      deviceName: row.device_name,
+      role: row.role,
+      cashierPhone: row.cashier_phone || null,
+      hideTotals: Boolean(row.hide_totals),
       revoked: row.revoked,
       lastSeenAt: new Date(row.last_seen_at).toISOString(),
     };
@@ -1208,6 +1260,7 @@ export class PostgresSoundboxStore {
         role: row.role,
         cashierPhone: row.cashier_phone || null,
         installationId: row.installation_id || null,
+        hideTotals: Boolean(row.hide_totals),
         revoked: row.revoked,
         lastSeenAt: new Date(row.last_seen_at).toISOString(),
       };

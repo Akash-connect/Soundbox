@@ -33,7 +33,7 @@ function TabIconPill({
 }
 
 export default function TabLayout() {
-  const { theme } = useSoundbox();
+  const { theme, isCashierTotalsHidden } = useSoundbox();
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(8, insets.bottom);
 
@@ -124,6 +124,12 @@ export default function TabLayout() {
         options={{
           title: 'Reports',
           headerTitle: 'Reports',
+          ...(isCashierTotalsHidden
+            ? {
+                tabBarItemStyle: { display: 'none' },
+                tabBarButton: () => null,
+              }
+            : {}),
           tabBarIcon: ({ focused, color, size }) => (
             <TabIconPill focused={focused} lightBg={theme.primaryLight}>
               <MaterialCommunityIcons

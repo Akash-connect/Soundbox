@@ -7,6 +7,7 @@ import {
   VOICE_MODELS,
   type VoiceLanguageCode,
   buildAnnouncementText,
+  resolveTtsLocaleTag,
 } from '../data/landingData';
 import { speakUpiAlert, stopSpeechPreview } from '../utils/soundPreview';
 
@@ -17,6 +18,7 @@ export function VoiceLabSection() {
   const [modelId, setModelId] = useState<string>('classic');
   const [amount, setAmount] = useState<number>(500);
   const [announceApp, setAnnounceApp] = useState<boolean>(true);
+  const [announcePayer, setAnnouncePayer] = useState<boolean>(false);
   const [speaking, setSpeaking] = useState(false);
   const stopRef = useRef<(() => void) | null>(null);
 
@@ -35,8 +37,10 @@ export function VoiceLabSection() {
   const spokenPhrase = buildAnnouncementText({
     amount,
     appName: 'PhonePe',
+    payerName: 'Ramesh',
     language: selectedLang,
     announceAppName: announceApp,
+    announcePayerName: announcePayer,
   });
 
   const togglePlay = () => {
@@ -49,7 +53,7 @@ export function VoiceLabSection() {
     setSpeaking(true);
     stopRef.current = speakUpiAlert({
       text: spokenPhrase,
-      language: selectedLang,
+      language: resolveTtsLocaleTag(selectedLang) as VoiceLanguageCode,
       rate: currentModel.rate,
       pitch: currentModel.pitch,
       onEnd: () => setSpeaking(false),
@@ -67,7 +71,7 @@ export function VoiceLabSection() {
             </h2>
           </div>
           <p className="section-lead">
-            Pick any of the 8 Indian languages built into BOL PAISA and test
+            Pick any of the 11 Indian languages built into BOL PAISA and test
             pacing from brisk Express Counter to slow Market Clarity.
           </p>
         </div>
@@ -76,7 +80,7 @@ export function VoiceLabSection() {
           {/* Left: Language & Voice Speed Matrix */}
           <div className="voice-controls-panel">
             <div>
-              <div className="control-header">8 SUPPORTED SCRIPTS</div>
+              <div className="control-header">11 SUPPORTED SCRIPTS</div>
               <div className="script-grid">
                 {VOICE_LANGUAGES.map((lang) => {
                   const active = lang.code === selectedLang;
@@ -165,6 +169,15 @@ export function VoiceLabSection() {
                   onChange={(e) => setAnnounceApp(e.target.checked)}
                 />
                 <span>Speak UPI app name</span>
+              </label>
+
+              <label className="app-toggle">
+                <input
+                  type="checkbox"
+                  checked={announcePayer}
+                  onChange={(e) => setAnnouncePayer(e.target.checked)}
+                />
+                <span>Speak payer name</span>
               </label>
             </div>
 

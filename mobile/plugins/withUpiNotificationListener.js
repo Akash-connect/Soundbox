@@ -22,6 +22,40 @@ import kotlin.math.floor
 import kotlin.math.roundToInt
 
 object VoiceTemplates {
+    private val PLACEHOLDER_PAYERS = setOf(
+        "customer",
+        "upi customer",
+        "upi user",
+        "unknown",
+        "someone",
+        "payer",
+        "sender",
+        "n/a",
+        "na"
+    )
+
+    fun resolveTtsLocaleTag(langTag: String): String {
+        val clean = langTag.trim()
+        return clean.ifEmpty { "en-IN" }
+    }
+
+    fun formatSpokenPayerName(raw: String): String? {
+        val clean = raw.trim().replace(Regex("""\\s+"""), " ")
+        if (clean.isEmpty()) return null
+        if (PLACEHOLDER_PAYERS.contains(clean.lowercase(Locale.ROOT))) return null
+        val isAllCapsLatin = Regex("""^[A-Z0-9\\s.'-]+$""").matches(clean) &&
+            Regex("""[A-Z]{2,}""").containsMatchIn(clean)
+        if (isAllCapsLatin) {
+            return clean.lowercase(Locale.ROOT)
+                .split(" ")
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { w ->
+                    w.replaceFirstChar { ch -> ch.titlecase(Locale.ROOT) }
+                }
+        }
+        return clean
+    }
+
     fun buildAnnouncement(
         amount: Double,
         appName: String,
@@ -35,8 +69,7 @@ object VoiceTemplates {
         val paise = ((rounded - rupees) * 100.0).roundToInt()
         val hasPaise = paise > 0
         val app = if (announceAppName && appName.isNotBlank()) appName else "UPI"
-        val cleanPayer = payerName.trim()
-        val includePayer = announcePayerName && cleanPayer.isNotBlank() && !cleanPayer.equals("Customer", ignoreCase = true)
+        val spokenPayer = if (announcePayerName) formatSpokenPayerName(payerName) else null
 
         val numText = if (!hasPaise) {
             rupees.toString()
@@ -49,37 +82,58 @@ object VoiceTemplates {
         return when (langTag) {
             "hi-IN" -> {
                 val appPart = if (announceAppName) "$app पर " else ""
-                val payerPart = if (includePayer) ", $cleanPayer से" else ""
+                val payerPart = if (spokenPayer != null) ", $spokenPayer से" else ""
                 "\${appPart}$numText रुपये प्राप्त हुए$payerPart"
             }
             "mr-IN" -> {
                 val appPart = if (announceAppName) "$app वर " else ""
-                "\${appPart}$numText रुपये प्राप्त झाले"
+                val payerPart = if (spokenPayer != null) ", $spokenPayer कडून" else ""
+                "\${appPart}$numText रुपये प्राप्त झाले$payerPart"
             }
             "ta-IN" -> {
                 val appPart = if (announceAppName) "$app மூலம் " else ""
-                "\${appPart}$numText ரூபாய் பெறப்பட்டது"
+                val payerPart = if (spokenPayer != null) ", அனுப்பியவர் $spokenPayer" else ""
+                "\${appPart}$numText ரூபாய் பெறப்பட்டது$payerPart"
             }
             "te-IN" -> {
                 val appPart = if (announceAppName) "$app ద్వారా " else ""
-                "\${appPart}$numText రూపాయలు వచ్చాయి"
+                val payerPart = if (spokenPayer != null) ", పంపినవారు $spokenPayer" else ""
+                "\${appPart}$numText రూపాయలు వచ్చాయి$payerPart"
             }
             "kn-IN" -> {
                 val appPart = if (announceAppName) "$app ಮೂಲಕ " else ""
-                "\${appPart}$numText ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ"
+                val payerPart = if (spokenPayer != null) ", ಕಳುಹಿಸಿದವರು $spokenPayer" else ""
+                "\${appPart}$numText ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ$payerPart"
             }
             "bn-IN" -> {
                 val appPart = if (announceAppName) "$app-তে " else ""
-                "\${appPart}$numText টাকা পাওয়া গেছে"
+                val payerPart = if (spokenPayer != null) ", $spokenPayer থেকে" else ""
+                "\${appPart}$numText টাকা পাওয়া গেছে$payerPart"
             }
             "gu-IN" -> {
                 val appPart = if (announceAppName) "$app પર " else ""
-                "\${appPart}$numText રૂપિયા મળ્યા છે"
+                val payerPart = if (spokenPayer != null) ", $spokenPayer તરફથી" else ""
+                "\${appPart}$numText રૂપિયા મળ્યા છે$payerPart"
+            }
+            "ml-IN" -> {
+                val appPart = if (announceAppName) "$app വഴി " else ""
+                val payerPart = if (spokenPayer != null) ", അയച്ചത് $spokenPayer" else ""
+                "\${appPart}$numText രൂപ ലഭിച്ചു$payerPart"
+            }
+            "pa-IN" -> {
+                val appPart = if (announceAppName) "$app ਰਾਹੀਂ " else ""
+                val payerPart = if (spokenPayer != null) ", $spokenPayer ਵੱਲੋਂ" else ""
+                "\${appPart}$numText ਰੁਪਏ ਪ੍ਰਾਪਤ ਹੋਏ$payerPart"
+            }
+            "or-IN" -> {
+                val appPart = if (announceAppName) "$app ଦ୍ୱାରା " else ""
+                val payerPart = if (spokenPayer != null) ", $spokenPayer ଙ୍କ ଠାରୁ" else ""
+                "\${appPart}$numText ଟଙ୍କା ମିଳିଛି$payerPart"
             }
             else -> {
                 val unit = if (hasPaise) numText else "$numText rupees"
                 val appPart = if (announceAppName) " on $app" else ""
-                val payerPart = if (includePayer) " from $cleanPayer" else ""
+                val payerPart = if (spokenPayer != null) " from $spokenPayer" else ""
                 "Received $unit$appPart$payerPart"
             }
         }
@@ -701,6 +755,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
@@ -711,6 +766,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -733,7 +789,8 @@ object SoundboxAudioPlayer {
         val rate: Float,
         val pitch: Float,
         val playChime: Boolean,
-        val isFallbackAttempt: Boolean = false
+        val isFallbackAttempt: Boolean = false,
+        val preferOfflineOnly: Boolean = false
     )
 
     private val queue = ConcurrentLinkedQueue<SpeechTask>()
@@ -758,6 +815,10 @@ object SoundboxAudioPlayer {
 
     private var pendingSynthUtteranceId: String? = null
     private var pendingSynthFile: File? = null
+    @Volatile
+    private var pendingSynthPlaybackPitch: Float = 1.0f
+    @Volatile
+    private var activeTaskUsedNetworkVoice: Boolean = false
     private var chimeMediaPlayer: MediaPlayer? = null
     private var chimeEnhancer: LoudnessEnhancer? = null
     private var ttsMediaPlayer: MediaPlayer? = null
@@ -1010,18 +1071,22 @@ object SoundboxAudioPlayer {
 
                             override fun onDone(utteranceId: String?) {
                                 val synthFile: File?
+                                val playbackPitch: Float
                                 synchronized(lock) {
                                     if (utteranceId != null && utteranceId == pendingSynthUtteranceId) {
                                         synthFile = pendingSynthFile
+                                        playbackPitch = pendingSynthPlaybackPitch
                                         pendingSynthUtteranceId = null
                                         pendingSynthFile = null
+                                        pendingSynthPlaybackPitch = 1.0f
                                         cancelSynthTimeout()
                                     } else {
                                         synthFile = null
+                                        playbackPitch = 1.0f
                                     }
                                 }
                                 if (synthFile != null) {
-                                    mainHandler.post { playSynthesizedFileOnMain(synthFile) }
+                                    mainHandler.post { playSynthesizedFileOnMain(synthFile, playbackPitch) }
                                 } else {
                                     finishCurrentTask()
                                 }
@@ -1085,6 +1150,7 @@ object SoundboxAudioPlayer {
 
     private fun handleTtsProgressError(utteranceId: String?) {
         val wasSynth: Boolean
+        val retryOfflineTask: SpeechTask?
         synchronized(lock) {
             wasSynth = utteranceId != null && utteranceId == pendingSynthUtteranceId
             if (wasSynth) {
@@ -1093,8 +1159,18 @@ object SoundboxAudioPlayer {
                 try { pendingSynthFile?.delete() } catch (_: Exception) {}
                 pendingSynthFile = null
             }
+            val cur = currentTask
+            if (cur != null && activeTaskUsedNetworkVoice && !cur.preferOfflineOnly) {
+                cancelWatchdog()
+                retryOfflineTask = cur.copy(playChime = false, preferOfflineOnly = true)
+                currentTask = retryOfflineTask
+            } else {
+                retryOfflineTask = null
+            }
         }
-        if (wasSynth) {
+        if (retryOfflineTask != null) {
+            mainHandler.post { dispatchTts(retryOfflineTask) }
+        } else if (wasSynth) {
             mainHandler.post { dispatchDirectFallbackOnMain() }
         } else {
             handleUtteranceError()
@@ -1265,7 +1341,8 @@ object SoundboxAudioPlayer {
     }
 
     private fun resolveSpeechLocaleAndText(engine: TextToSpeech, task: SpeechTask): Pair<Locale, String> {
-        val requestedLocale = Locale.forLanguageTag(task.langTag)
+        val effectiveTag = VoiceTemplates.resolveTtsLocaleTag(task.langTag)
+        val requestedLocale = Locale.forLanguageTag(effectiveTag)
         val avail = try {
             engine.isLanguageAvailable(requestedLocale)
         } catch (_: Exception) {
@@ -1275,7 +1352,7 @@ object SoundboxAudioPlayer {
         var spokenText = task.text
         var targetLocale = requestedLocale
 
-        if (avail < TextToSpeech.LANG_AVAILABLE && !task.langTag.startsWith("en", ignoreCase = true)) {
+        if (avail < TextToSpeech.LANG_AVAILABLE && !effectiveTag.startsWith("en", ignoreCase = true)) {
             val enIn = Locale.forLanguageTag("en-IN")
             val enAvail = try {
                 engine.isLanguageAvailable(enIn)
@@ -1300,55 +1377,65 @@ object SoundboxAudioPlayer {
             releaseTtsPlayerLocked()
             cancelSynthTimeout()
             pendingSynthUtteranceId = null
+            pendingSynthPlaybackPitch = 1.0f
+            activeTaskUsedNetworkVoice = false
             try { pendingSynthFile?.delete() } catch (_: Exception) {}
             pendingSynthFile = null
         }
 
         val (targetLocale, spokenText) = resolveSpeechLocaleAndText(engine, task)
 
-        try {
-            engine.language = targetLocale
-            val ctx = appContext
-            val preferredVoiceName = if (ctx != null) UpiNotificationModule.getVoiceName(ctx) else null
-            if (!preferredVoiceName.isNullOrBlank()) {
-                val matched = try {
-                    engine.voices?.firstOrNull { voice ->
-                        voice.name == preferredVoiceName &&
-                            voice.locale?.language.equals(targetLocale.language, ignoreCase = true)
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-                if (matched != null) {
-                    engine.voice = matched
-                }
-            }
-            engine.setSpeechRate(task.rate)
-            engine.setPitch(task.pitch)
-        } catch (_: Exception) {}
+        val dspPitch = try {
+            applyVoiceAndTone(engine, ctx, targetLocale, task)
+        } catch (_: Exception) {
+            1.0f
+        }
+        val selectedVoice = try { engine.voice } catch (_: Exception) { null }
+        val usingNetVoice = selectedVoice?.isNetworkConnectionRequired == true
+        activeTaskUsedNetworkVoice = usingNetVoice
 
         val useAppBoost = UpiNotificationModule.isAutoMaxVolumeEnabled(ctx) &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+        val useDspShift = dspPitch != 1.0f &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
 
-        if (useAppBoost) {
+        if (useAppBoost || useDspShift) {
             val uttId = "syn_\${System.currentTimeMillis()}"
             val wavFile = File(ctx.cacheDir, "sb_\${uttId}.wav")
             synchronized(lock) {
                 pendingSynthUtteranceId = uttId
                 pendingSynthFile = wavFile
+                pendingSynthPlaybackPitch = dspPitch
             }
             val synthTimeout = Runnable {
                 val timedOut: Boolean
+                val retryOfflineTask: SpeechTask?
                 synchronized(lock) {
                     timedOut = pendingSynthUtteranceId == uttId
                     if (timedOut) {
                         pendingSynthUtteranceId = null
+                        pendingSynthPlaybackPitch = 1.0f
                         try { pendingSynthFile?.delete() } catch (_: Exception) {}
                         pendingSynthFile = null
+                        val cur = currentTask
+                        retryOfflineTask = if (cur != null && activeTaskUsedNetworkVoice && !cur.preferOfflineOnly) {
+                            cur.copy(playChime = false, preferOfflineOnly = true)
+                        } else {
+                            null
+                        }
+                        if (retryOfflineTask != null) {
+                            currentTask = retryOfflineTask
+                        }
+                    } else {
+                        retryOfflineTask = null
                     }
                 }
                 if (timedOut) {
-                    dispatchDirectSpeak(engine, spokenText)
+                    if (retryOfflineTask != null) {
+                        dispatchTts(retryOfflineTask)
+                    } else {
+                        dispatchDirectSpeak(engine, spokenText)
+                    }
                 }
             }
             synthTimeoutRunnable = synthTimeout
@@ -1366,6 +1453,7 @@ object SoundboxAudioPlayer {
             synchronized(lock) {
                 cancelSynthTimeout()
                 pendingSynthUtteranceId = null
+                pendingSynthPlaybackPitch = 1.0f
                 try { wavFile.delete() } catch (_: Exception) {}
                 pendingSynthFile = null
             }
@@ -1374,36 +1462,196 @@ object SoundboxAudioPlayer {
         dispatchDirectSpeak(engine, spokenText)
     }
 
+    private fun inferVoiceGender(voice: Voice): String {
+        val features = try {
+            voice.features?.map { it.lowercase(Locale.ROOT) }?.toSet() ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        val nameLower = (voice.name ?: "").lowercase(Locale.ROOT)
+        val tokens = nameLower.split('-', '_', '#', '.', ' ', ':')
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        val explicitFemaleWords = setOf("female", "woman", "girl")
+        val explicitMaleWords = setOf("male", "man", "boy")
+
+        if (features.any { it.contains("female") } ||
+            tokens.any { it in explicitFemaleWords || it.startsWith("smtf") }
+        ) {
+            return "female"
+        }
+        if (features.any { !it.contains("female") && it.contains("male") } ||
+            tokens.any { it in explicitMaleWords || it.startsWith("smtm") }
+        ) {
+            return "male"
+        }
+
+        val femaleTokens = setOf(
+            "ahp", "cxx", "ena", "enc",
+            "hia", "hic", "hid",
+            "taf", "tef", "bnf", "mrf", "guf", "knf", "mlf", "paf", "orf",
+            "lekha", "vani", "isha", "sangeeta", "neerja", "swara",
+            "sapna", "kavya", "pallavi", "shruti", "dhwani", "tanisha", "tanishaa",
+            "aarti", "aditi", "raveena", "kajal", "aarohi", "sobhana", "vaani"
+        )
+        val maleTokens = setOf(
+            "end", "ene",
+            "hie",
+            "tag", "tem", "bnm", "mrm", "gum", "knm", "mlm", "pam", "orm",
+            "rishi", "prabhat", "madhur", "manohar", "niranjan", "valluvar",
+            "mohan", "gagan", "bashkar", "bhaskar", "ojas", "midhun"
+        )
+
+        if (tokens.any { it in femaleTokens }) {
+            return "female"
+        }
+        if (tokens.any { it in maleTokens }) {
+            return "male"
+        }
+        return "unknown"
+    }
+
+    private fun voiceActorBaseKey(voiceName: String?): String {
+        val lower = (voiceName ?: "").trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return ""
+        return lower
+            .removeSuffix("-local")
+            .removeSuffix("-network")
+            .removeSuffix("_local")
+            .removeSuffix("_network")
+    }
+
+    private fun applyVoiceAndTone(
+        engine: TextToSpeech,
+        ctx: Context,
+        targetLocale: Locale,
+        task: SpeechTask,
+        allowDspFallback: Boolean = true
+    ): Float {
+        engine.language = targetLocale
+        val preferredVoiceName = UpiNotificationModule.getVoiceName(ctx)
+        val preferredGender = UpiNotificationModule.getVoiceGender(ctx)
+        val fallbackPitch = UpiNotificationModule.getVoiceFallbackPitch(ctx)
+        val variantIndex = UpiNotificationModule.getVoiceVariantIndex(ctx)
+
+        val candidates = try {
+            engine.voices?.filter { voice ->
+                val features = try {
+                    voice.features?.map { it.lowercase(Locale.ROOT) }?.toSet() ?: emptySet()
+                } catch (_: Exception) {
+                    emptySet()
+                }
+                !features.contains("notinstalled") &&
+                    (!task.preferOfflineOnly || !voice.isNetworkConnectionRequired) &&
+                    voice.locale?.language.equals(targetLocale.language, ignoreCase = true)
+            } ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        if (!preferredVoiceName.isNullOrBlank()) {
+            val matched = candidates.firstOrNull { it.name == preferredVoiceName }
+            if (matched != null) {
+                engine.voice = matched
+            }
+            engine.setSpeechRate(task.rate)
+            engine.setPitch(task.pitch)
+            return 1.0f
+        }
+
+        val sortedCandidates = candidates.sortedWith(
+            compareByDescending<Voice> { it.locale?.country.equals(targetLocale.country, ignoreCase = true) }
+                .thenByDescending { !it.isNetworkConnectionRequired }
+                .thenByDescending { it.quality }
+                .thenBy { it.name ?: "" }
+        )
+
+        val distinctActors = mutableListOf<Voice>()
+        val seenActorKeys = HashSet<String>()
+        for (v in sortedCandidates) {
+            val key = voiceActorBaseKey(v.name).ifEmpty { (v.name ?: "").lowercase(Locale.ROOT) }
+            if (seenActorKeys.add(key)) {
+                distinctActors.add(v)
+            }
+        }
+
+        var selectedTtsPitch = task.pitch
+        var dspPitch = 1.0f
+        if (preferredGender == "female" || preferredGender == "male") {
+            val sameGenderPool = distinctActors.filter {
+                inferVoiceGender(it) == preferredGender
+            }
+            if (sameGenderPool.isNotEmpty()) {
+                val chosen = sameGenderPool[variantIndex % sameGenderPool.size]
+                engine.voice = chosen
+                selectedTtsPitch = if (sameGenderPool.size > 1) 1.0f else task.pitch
+            } else {
+                val oppositeGender = if (preferredGender == "male") "female" else "male"
+                val fallbackPool = distinctActors.filter { inferVoiceGender(it) != oppositeGender }
+                    .ifEmpty { distinctActors }
+                val offsetIdx = if (preferredGender == "male" && fallbackPool.size > 1) {
+                    variantIndex + fallbackPool.size - 1
+                } else {
+                    variantIndex
+                }
+                val baseVoice = if (fallbackPool.isNotEmpty()) {
+                    fallbackPool[offsetIdx % fallbackPool.size]
+                } else {
+                    null
+                }
+                if (baseVoice != null) {
+                    engine.voice = baseVoice
+                }
+                if (preferredGender == "male") {
+                    val targetShift = if (fallbackPitch > 0f && fallbackPitch < 1.0f) {
+                        fallbackPitch.coerceIn(0.68f, 0.80f)
+                    } else {
+                        0.74f
+                    }
+                    if (allowDspFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        // Neural voices ignore TextToSpeech.setPitch(); keep synthesis neutral and shift WAV pitch via MediaPlayer PlaybackParams.
+                        selectedTtsPitch = 1.0f
+                        dspPitch = targetShift
+                    } else {
+                        selectedTtsPitch = if (fallbackPitch > 0f) fallbackPitch else 0.72f
+                    }
+                } else {
+                    if (baseVoice != null && inferVoiceGender(baseVoice) == "male") {
+                        if (allowDspFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            selectedTtsPitch = 1.0f
+                            dspPitch = 1.24f
+                        } else {
+                            selectedTtsPitch = 1.28f
+                        }
+                    } else {
+                        selectedTtsPitch = if (fallbackPool.size > 1) 1.0f else if (fallbackPitch > 0f) fallbackPitch else task.pitch
+                    }
+                }
+            }
+        } else if (distinctActors.isNotEmpty()) {
+            engine.voice = distinctActors[variantIndex % distinctActors.size]
+        }
+
+        engine.setSpeechRate(task.rate)
+        engine.setPitch(selectedTtsPitch)
+        return dspPitch
+    }
+
     private fun dispatchDirectFallbackOnMain() {
         val engine = tts
         val task: SpeechTask?
+        val ctx = appContext
         synchronized(lock) {
             task = currentTask
         }
-        if (engine == null || task == null) {
+        if (engine == null || task == null || ctx == null) {
             finishCurrentTask()
             return
         }
         val (targetLocale, spokenText) = resolveSpeechLocaleAndText(engine, task)
         try {
-            engine.language = targetLocale
-            val ctx = appContext
-            val preferredVoiceName = if (ctx != null) UpiNotificationModule.getVoiceName(ctx) else null
-            if (!preferredVoiceName.isNullOrBlank()) {
-                val matched = try {
-                    engine.voices?.firstOrNull { voice ->
-                        voice.name == preferredVoiceName &&
-                            voice.locale?.language.equals(targetLocale.language, ignoreCase = true)
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-                if (matched != null) {
-                    engine.voice = matched
-                }
-            }
-            engine.setSpeechRate(task.rate)
-            engine.setPitch(task.pitch)
+            applyVoiceAndTone(engine, ctx, targetLocale, task, allowDspFallback = false)
         } catch (_: Exception) {}
         dispatchDirectSpeak(engine, spokenText)
     }
@@ -1435,7 +1683,7 @@ object SoundboxAudioPlayer {
         }
     }
 
-    private fun playSynthesizedFileOnMain(wavFile: File) {
+    private fun playSynthesizedFileOnMain(wavFile: File, playbackPitch: Float = 1.0f) {
         val ctx = appContext
         if (ctx == null || !wavFile.exists() || wavFile.length() <= 44L) {
             try { wavFile.delete() } catch (_: Exception) {}
@@ -1473,12 +1721,22 @@ object SoundboxAudioPlayer {
             scheduleWatchdog("play_\${System.currentTimeMillis()}")
             player.prepare()
             player.setVolume(1.0f, 1.0f)
+            if (playbackPitch != 1.0f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    val pp = PlaybackParams()
+                    pp.speed = 1.0f
+                    pp.pitch = playbackPitch.coerceIn(0.65f, 1.50f)
+                    player.playbackParams = pp
+                } catch (_: Exception) {}
+            }
             val enhancer = attachAppLoudnessBoost(ctx, player.audioSessionId)
             synchronized(lock) {
                 ttsMediaPlayer = player
                 ttsEnhancer = enhancer
             }
-            player.start()
+            if (!player.isPlaying) {
+                player.start()
+            }
         } catch (_: Exception) {
             synchronized(lock) {
                 releaseTtsPlayerLocked()
@@ -1767,15 +2025,16 @@ class SoundboxForegroundService : Service() {
                 if (isDestroyed || !UpiNotificationModule.isSoundboxActive(applicationContext)) {
                     return@scheduleWithFixedDelay
                 }
+                if (currentWsState == "connected") {
+                    return@scheduleWithFixedDelay
+                }
                 val now = System.currentTimeMillis()
-                val wsConnected = currentWsState == "connected"
-                val intervalMs = if (wsConnected) 12000L else 5000L
-                if (now - lastCatchUpAttemptAtMs >= intervalMs) {
+                if (now - lastCatchUpAttemptAtMs >= 45000L) {
                     catchUpMissedPaymentsAsync()
                 }
             } catch (_: Exception) {
             }
-        }, 4L, 4L, TimeUnit.SECONDS)
+        }, 15L, 15L, TimeUnit.SECONDS)
     }
 
     fun scheduleReconnectNow(resetBackoff: Boolean = true) {
@@ -2134,6 +2393,9 @@ class SoundboxForegroundService : Service() {
                         UpiNotificationModule.emitDeviceAssignedQr(rawText)
                         scheduleReconnectNow(resetBackoff = true)
                     }
+                }
+                "DEVICE_SETTINGS_UPDATED" -> {
+                    UpiNotificationModule.emitDeviceSettingsUpdated(rawText)
                 }
             }
         } catch (_: Exception) {}
@@ -3386,6 +3648,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.provider.Telephony
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import android.util.Base64
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.LifecycleEventListener
@@ -3399,6 +3662,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
@@ -3566,6 +3830,84 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun setVoiceProfile(
+        profileId: String,
+        gender: String,
+        fallbackPitch: Double,
+        variantIndex: Int,
+        promise: Promise
+    ) {
+        val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_VOICE_PROFILE_ID, profileId)
+            .putString(KEY_VOICE_GENDER, gender.lowercase(Locale.ROOT).trim())
+            .putFloat(KEY_VOICE_FALLBACK_PITCH, fallbackPitch.toFloat())
+            .putInt(KEY_VOICE_VARIANT_INDEX, variantIndex.coerceAtLeast(0))
+            .apply()
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun getAvailableTtsVoices(promise: Promise) {
+        val settled = AtomicBoolean(false)
+        val ttsRef = arrayOfNulls<TextToSpeech>(1)
+        val timeoutRunnable = Runnable {
+            if (settled.compareAndSet(false, true)) {
+                try { ttsRef[0]?.shutdown() } catch (_: Exception) {}
+                promise.resolve(Arguments.createArray())
+            }
+        }
+        mainHandler.postDelayed(timeoutRunnable, 4000L)
+
+        try {
+            ttsRef[0] = TextToSpeech(reactContext) { status ->
+                mainHandler.removeCallbacks(timeoutRunnable)
+                if (!settled.compareAndSet(false, true)) {
+                    try { ttsRef[0]?.shutdown() } catch (_: Exception) {}
+                    return@TextToSpeech
+                }
+                try {
+                    val result = Arguments.createArray()
+                    if (status == TextToSpeech.SUCCESS) {
+                        val voices = try { ttsRef[0]?.voices } catch (_: Exception) { null }
+                        voices?.forEach { voice ->
+                            val featuresArr = Arguments.createArray()
+                            val featureSet = try { voice.features } catch (_: Exception) { null }
+                            featureSet?.forEach { feat ->
+                                if (!feat.isNullOrBlank()) {
+                                    featuresArr.pushString(feat)
+                                }
+                            }
+                            val map = Arguments.createMap().apply {
+                                putString("identifier", voice.name ?: "")
+                                putString("name", voice.name ?: "")
+                                putString("language", voice.locale?.toLanguageTag() ?: "")
+                                putString(
+                                    "quality",
+                                    if (voice.quality >= Voice.QUALITY_HIGH) "Enhanced" else "Default"
+                                )
+                                putBoolean("isNetworkRequired", voice.isNetworkConnectionRequired)
+                                putArray("features", featuresArr)
+                            }
+                            result.pushMap(map)
+                        }
+                    }
+                    promise.resolve(result)
+                } catch (_: Exception) {
+                    promise.resolve(Arguments.createArray())
+                } finally {
+                    try { ttsRef[0]?.shutdown() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: Exception) {
+            mainHandler.removeCallbacks(timeoutRunnable)
+            if (settled.compareAndSet(false, true)) {
+                promise.resolve(Arguments.createArray())
+            }
+        }
+    }
+
+    @ReactMethod
     fun setAudioPrefs(
         rate: Double,
         pitch: Double,
@@ -3678,13 +4020,14 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun isTtsLanguageAvailable(languageTag: String, promise: Promise) {
+        val effectiveTag = VoiceTemplates.resolveTtsLocaleTag(languageTag)
         var checkTts: TextToSpeech? = null
         checkTts = TextToSpeech(reactContext) { status ->
             try {
                 if (status != TextToSpeech.SUCCESS) {
                     promise.resolve(false)
                 } else {
-                    val code = checkTts?.isLanguageAvailable(Locale.forLanguageTag(languageTag))
+                    val code = checkTts?.isLanguageAvailable(Locale.forLanguageTag(effectiveTag))
                         ?: TextToSpeech.LANG_MISSING_DATA
                     promise.resolve(code >= TextToSpeech.LANG_AVAILABLE)
                 }
@@ -4033,6 +4376,10 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_QR_ROSTER = "qr_roster"
         const val KEY_SPEECH_RATE = "speech_rate"
         const val KEY_VOICE_NAME = "voice_name"
+        const val KEY_VOICE_PROFILE_ID = "voice_profile_id"
+        const val KEY_VOICE_GENDER = "voice_gender"
+        const val KEY_VOICE_FALLBACK_PITCH = "voice_fallback_pitch"
+        const val KEY_VOICE_VARIANT_INDEX = "voice_variant_index"
         const val KEY_SPEECH_PITCH = "speech_pitch"
         const val KEY_PLAY_CHIME = "play_chime"
         const val KEY_ANNOUNCE_APP_NAME = "announce_app_name"
@@ -4204,6 +4551,21 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             return prefs.getString(KEY_VOICE_NAME, null)?.takeIf { it.isNotBlank() }
         }
 
+        fun getVoiceGender(context: Context): String? {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_VOICE_GENDER, null)?.takeIf { it.isNotBlank() }
+        }
+
+        fun getVoiceFallbackPitch(context: Context): Float {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getFloat(KEY_VOICE_FALLBACK_PITCH, -1f)
+        }
+
+        fun getVoiceVariantIndex(context: Context): Int {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getInt(KEY_VOICE_VARIANT_INDEX, 0).coerceAtLeast(0)
+        }
+
         fun emitNotification(
             packageName: String,
             title: String,
@@ -4295,6 +4657,16 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             }
             ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("onSoundboxDeviceAssignedQr", map)
+        }
+
+        fun emitDeviceSettingsUpdated(payloadJson: String) {
+            val ctx = activeContext ?: return
+            if (!ctx.hasActiveReactInstance()) return
+            val map = Arguments.createMap().apply {
+                putString("payloadJson", payloadJson)
+            }
+            ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("onSoundboxDeviceSettingsUpdated", map)
         }
     }
 }

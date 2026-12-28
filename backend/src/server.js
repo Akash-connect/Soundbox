@@ -33,7 +33,34 @@ const store = databaseUrl
       process.env.DB_PATH || path.join(__dirname, '..', 'data', 'soundbox-db.json')
     );
 
-await store.migrate();
+let migrationCompleted = false;
+let migrationInFlight = null;
+let lastMigrationRetryAt = 0;
+async function ensureMigratedOnDemand() {
+  if (migrationCompleted) return true;
+  if (migrationInFlight) return migrationInFlight;
+  const now = Date.now();
+  if (now - lastMigrationRetryAt < 60_000) return false;
+  lastMigrationRetryAt = now;
+  migrationInFlight = (async () => {
+    try {
+      await store.migrate();
+      migrationCompleted = true;
+      return true;
+    } catch (err) {
+      logger.error(
+        { err: err?.message, code: err?.code },
+        'Database migration attempt failed; server running in degraded mode'
+      );
+      return false;
+    } finally {
+      migrationInFlight = null;
+    }
+  })();
+  return migrationInFlight;
+}
+
+await ensureMigratedOnDemand();
 
 const otpRedis = redisUrl ? new Redis(redisUrl, { maxRetriesPerRequest: 3 }) : null;
 const otpService = new OtpService({
@@ -71,18 +98,18 @@ const app = createApp({
   },
 });
 
-const server = http.createServer(app);
+const server = http.createServer((req, res) => {
+  if (!migrationCompleted) {
+    void ensureMigratedOnDemand().finally(() => app(req, res));
+    return;
+  }
+  app(req, res);
+});
 
-const wsTouchCache = new Map();
 wsHub.attach(server, {
-  onDeviceTouch: (deviceId) => {
-    if (!deviceId || typeof store.touchDevice !== 'function') return;
-    const now = Date.now();
-    if (now - (wsTouchCache.get(deviceId) || 0) < 60_000) return;
-    wsTouchCache.set(deviceId, now);
-    if (wsTouchCache.size > 5000) wsTouchCache.clear();
-    void store.touchDevice(deviceId).catch(() => {});
-  },
+  // Presence over WebSockets is tracked live in wsHub memory; do not write
+  // last_seen_at to PostgreSQL on idle WS PING frames (keeps Neon auto-suspend working).
+  onDeviceTouch: undefined,
   authValidator: async ({ token, merchantId }) => {
     if (token) {
       const decoded = verifyJwt(token, jwtSecret);

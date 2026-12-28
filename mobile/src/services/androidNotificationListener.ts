@@ -26,6 +26,13 @@ interface NativeUpiListenerModule {
   openNotificationPolicySettings?: () => Promise<boolean>;
   setVoiceLanguage?: (languageTag: string) => Promise<void>;
   setVoiceName?: (voiceName: string) => Promise<void>;
+  setVoiceProfile?: (
+    profileId: string,
+    gender: string,
+    fallbackPitch: number,
+    variantIndex: number
+  ) => Promise<void>;
+  getAvailableTtsVoices?: () => Promise<NativeTtsVoiceInfo[]>;
   setAudioPrefs?: (
     rate: number,
     pitch: number,
@@ -229,12 +236,58 @@ export async function syncVoiceLanguageToNative(languageTag: string): Promise<vo
   }
 }
 
+export interface NativeTtsVoiceInfo {
+  identifier: string;
+  name?: string;
+  language: string;
+  quality?: string;
+  isNetworkRequired?: boolean;
+  features?: string[];
+}
+
 export async function syncVoiceNameToNative(voiceName?: string): Promise<void> {
   if (!nativeModule?.setVoiceName) return;
   try {
     await nativeModule.setVoiceName(voiceName || '');
   } catch {
     // Ignore
+  }
+}
+
+export function hasNativeVoiceProfileSupport(): boolean {
+  return Boolean(nativeModule?.setVoiceProfile);
+}
+
+export async function syncVoiceProfileToNative(
+  profileId?: string,
+  gender?: string,
+  fallbackPitch?: number,
+  variantIndex?: number
+): Promise<void> {
+  if (!nativeModule?.setVoiceProfile) return;
+  try {
+    await nativeModule.setVoiceProfile(
+      profileId || '',
+      gender || '',
+      typeof fallbackPitch === 'number' && Number.isFinite(fallbackPitch)
+        ? fallbackPitch
+        : -1,
+      typeof variantIndex === 'number' && Number.isFinite(variantIndex)
+        ? Math.max(0, Math.floor(variantIndex))
+        : 0
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+export async function getAvailableNativeTtsVoices(): Promise<NativeTtsVoiceInfo[] | null> {
+  if (!nativeModule?.getAvailableTtsVoices) return null;
+  try {
+    const res = await nativeModule.getAvailableTtsVoices();
+    return Array.isArray(res) ? res : null;
+  } catch {
+    return null;
   }
 }
 
@@ -572,6 +625,7 @@ export function subscribeToNativeRemoteEvents(handlers: {
   onDevicePresence?: (devices: any[]) => void;
   onDeviceRevoked?: () => void;
   onDeviceAssignedQr?: (payload: any) => void;
+  onDeviceSettingsUpdated?: (payload: { device?: any; hideTotals?: boolean }) => void;
   onWsStateChanged?: (state: 'connected' | 'connecting' | 'disconnected' | 'error') => void;
 }): () => void {
   if (!nativeModule) return () => { };
@@ -620,6 +674,19 @@ export function subscribeToNativeRemoteEvents(handlers: {
     }
   );
 
+  const subSettings = emitter.addListener(
+    'onSoundboxDeviceSettingsUpdated',
+    (event: { payloadJson?: string }) => {
+      if (!event?.payloadJson) return;
+      try {
+        const parsed = JSON.parse(event.payloadJson);
+        handlers.onDeviceSettingsUpdated?.(parsed);
+      } catch {
+        // Ignore invalid payload
+      }
+    }
+  );
+
   const subState = emitter.addListener(
     'onSoundboxWsStateChanged',
     (event: { state?: string }) => {
@@ -635,6 +702,7 @@ export function subscribeToNativeRemoteEvents(handlers: {
     subPres.remove();
     subRev.remove();
     subAssign.remove();
+    subSettings.remove();
     subState.remove();
   };
 }

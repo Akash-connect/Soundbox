@@ -177,10 +177,17 @@ export class SoundboxStore {
   async findMerchantByPhone(phone) {
     const normalized = normalizeMobileNumber(phone);
     if (!normalized) return null;
-    const match = Object.values(this.data.merchants).find(
+    const matches = Object.values(this.data.merchants).filter(
       (m) => m.ownerPhone && (m.ownerPhone === normalized || normalizeMobileNumber(m.ownerPhone) === normalized)
     );
-    return sanitizeMerchant(match || null);
+    if (matches.length === 0) return null;
+    const sorted = [...matches].sort((a, b) => {
+      const aHasPw = a.ownerPasswordHash ? 1 : 0;
+      const bHasPw = b.ownerPasswordHash ? 1 : 0;
+      if (aHasPw !== bHasPw) return bHasPw - aHasPw;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+    return sanitizeMerchant(sorted[0]);
   }
 
   async registerAdminAccount({
@@ -625,8 +632,12 @@ export class SoundboxStore {
       merchantId,
       deviceName: cleanName,
       role: cleanRole,
-      cashierPhone: cleanCashierPhone || prev?.cashierPhone || null,
+      cashierPhone:
+        cleanRole === 'owner'
+          ? null
+          : cleanCashierPhone || prev?.cashierPhone || null,
       installationId: cleanInstallId || prev?.installationId || null,
+      hideTotals: cleanRole === 'owner' ? false : Boolean(prev?.hideTotals),
       revoked: false,
       lastSeenAt: new Date().toISOString(),
     };
@@ -645,13 +656,30 @@ export class SoundboxStore {
   }
 
   async listDevices(merchantId) {
-    return Object.values(this.data.devices).filter((d) => d.merchantId === merchantId);
+    return Object.values(this.data.devices)
+      .filter((d) => d.merchantId === merchantId)
+      .map((d) => ({ ...d, hideTotals: Boolean(d.hideTotals) }));
   }
 
   async getDeviceById(deviceId) {
     const id = String(deviceId || '').trim();
     if (!id) return null;
-    return this.data.devices[id] || null;
+    const dev = this.data.devices[id];
+    if (!dev) return null;
+    return { ...dev, hideTotals: Boolean(dev.hideTotals) };
+  }
+
+  async updateDeviceSettings(merchantId, deviceId, { hideTotals } = {}) {
+    const dev = this.data.devices[deviceId];
+    if (!dev || dev.merchantId !== merchantId || dev.revoked || dev.role !== 'cashier') {
+      return null;
+    }
+    if (typeof hideTotals === 'boolean') {
+      dev.hideTotals = hideTotals;
+    }
+    dev.lastSeenAt = new Date().toISOString();
+    this._save();
+    return { ...dev, hideTotals: Boolean(dev.hideTotals) };
   }
 
   async assignDeviceMerchant({ deviceId, currentMerchantId = null, targetMerchantId }) {

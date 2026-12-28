@@ -40,6 +40,7 @@ export function extractPaymentFromRemoteData(
     source: String(sourceObj.source || 'fcm-push'),
     utr,
     status: 'SUCCESS',
+    ...(sourceObj.branchNote ? { branchNote: String(sourceObj.branchNote) } : {}),
     createdAt: String(sourceObj.createdAt || new Date().toISOString()),
   };
 }
@@ -110,17 +111,25 @@ if (Platform.OS !== 'web' && _Notifications) {
           }
         }
 
-        const updatedTx = [tx, ...existingTx].slice(0, 300);
+        const settings: Partial<SoundboxSettings> = sRaw ? JSON.parse(sRaw) : {};
+        const isLockedCashier =
+          settings.deviceRole === 'cashier' && Boolean(settings.cashierHideTotals);
+        const cutoffIso = isLockedCashier
+          ? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+          : '';
+        const updatedTx = [tx, ...existingTx]
+          .filter((item) => !cutoffIso || (item?.createdAt || '') >= cutoffIso)
+          .slice(0, 300);
         await AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(updatedTx));
 
-        const settings: Partial<SoundboxSettings> = sRaw ? JSON.parse(sRaw) : {};
-        if (settings.isSoundboxActive !== false) {
+        if (isLockedCashier || settings.isSoundboxActive !== false) {
           const lang = settings.language ?? 'hi-IN';
           const playChime = settings.playChime ?? true;
           const rate = settings.speechRate ?? 0.95;
           const pitch = settings.speechPitch ?? 1.0;
           const announceAppName = settings.announceAppName ?? true;
           const announcePayerName = settings.announcePayerName ?? false;
+          const voiceProfileId = settings.voiceProfileId;
 
           if (isNativeAndroidListenerAvailable()) {
             const localized = buildAnnouncementText({
@@ -154,6 +163,7 @@ if (Platform.OS !== 'web' && _Notifications) {
                 language: lang,
                 speechRate: rate,
                 speechPitch: pitch,
+                voiceProfileId,
                 announceAppName,
                 announcePayerName,
               });
@@ -165,6 +175,7 @@ if (Platform.OS !== 'web' && _Notifications) {
               language: lang,
               speechRate: rate,
               speechPitch: pitch,
+              voiceProfileId,
               announceAppName,
               announcePayerName,
             });

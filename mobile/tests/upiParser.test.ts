@@ -60,7 +60,7 @@ test('parses Indian Bank SMS credit notification and ignores OTP SMS', () => {
   });
   assert.equal(bankSms.isPaymentCredit, true);
   assert.equal(bankSms.amount, 750);
-  assert.equal(bankSms.appName, 'Bank SMS');
+  assert.equal(bankSms.appName, 'HDFC Bank');
   assert.equal(bankSms.utr, '433912345678');
 
   const otpSms = parseUpiNotification({

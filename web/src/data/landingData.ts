@@ -17,7 +17,10 @@ export type VoiceLanguageCode =
   | 'te-IN'
   | 'kn-IN'
   | 'bn-IN'
-  | 'gu-IN';
+  | 'gu-IN'
+  | 'ml-IN'
+  | 'pa-IN'
+  | 'or-IN';
 
 export type UpiAutopayAppId = 'paytm' | 'phonepe' | 'gpay' | 'upi';
 
@@ -132,6 +135,27 @@ export const VOICE_LANGUAGES: VoiceLanguageOption[] = [
     nativeLabel: 'ગુજરાતી',
     samplePreview: '500 રૂપિયા મળ્યા છે',
   },
+  {
+    code: 'ml-IN',
+    shortCode: 'ML',
+    label: 'Malayalam',
+    nativeLabel: 'മലയാളം',
+    samplePreview: '500 രൂപ ലഭിച്ചു',
+  },
+  {
+    code: 'pa-IN',
+    shortCode: 'PA',
+    label: 'Punjabi',
+    nativeLabel: 'ਪੰਜਾਬੀ',
+    samplePreview: '500 ਰੁਪਏ ਪ੍ਰਾਪਤ ਹੋਏ',
+  },
+  {
+    code: 'or-IN',
+    shortCode: 'OR',
+    label: 'Odia',
+    nativeLabel: 'ଓଡ଼ିଆ',
+    samplePreview: '500 ଟଙ୍କା ମିଳିଛି',
+  },
 ];
 
 export const VOICE_MODELS: VoiceModelPreset[] = [
@@ -195,7 +219,7 @@ export const PRICING_PLANS: PricingPlan[] = [
     trialLabel: '1-Day Free Trial • ₹0 today',
     features: [
       'Unlimited UPI counter voice alerts',
-      'All 8 Indian languages & 5 speed presets',
+      'All 11 Indian languages & Male/Female voices',
       'Multi-cashier WebSocket sync',
       'Screen-off Android foreground survival',
     ],
@@ -366,34 +390,77 @@ export const MERCHANT_FAQS: FaqItem[] = [
   },
 ];
 
+export function resolveTtsLocaleTag(language: VoiceLanguageCode | string): string {
+  return String(language || 'en-IN');
+}
+
 export function buildAnnouncementText(params: {
   amount: number;
   appName?: string;
+  payerName?: string;
   language: VoiceLanguageCode;
   announceAppName?: boolean;
+  announcePayerName?: boolean;
 }): string {
-  const { amount, appName = 'PhonePe', language, announceAppName = true } = params;
+  const {
+    amount,
+    appName = 'PhonePe',
+    payerName = 'Ramesh',
+    language,
+    announceAppName = true,
+    announcePayerName = false,
+  } = params;
   const rupees = Math.round(amount);
   const appPrefix = announceAppName && appName ? appName : 'UPI';
+  const cleanPayer = String(payerName || '').trim();
+  const hasPayer = announcePayerName && cleanPayer && cleanPayer.toLowerCase() !== 'customer';
 
   switch (language) {
     case 'hi-IN':
-      return `${announceAppName ? `${appPrefix} पर ` : ''}${rupees} रुपये प्राप्त हुए`;
+      return `${announceAppName ? `${appPrefix} पर ` : ''}${rupees} रुपये प्राप्त हुए${
+        hasPayer ? `, ${cleanPayer} से` : ''
+      }`;
     case 'mr-IN':
-      return `${announceAppName ? `${appPrefix} वर ` : ''}${rupees} रुपये प्राप्त झाले`;
+      return `${announceAppName ? `${appPrefix} वर ` : ''}${rupees} रुपये प्राप्त झाले${
+        hasPayer ? `, ${cleanPayer} कडून` : ''
+      }`;
     case 'ta-IN':
-      return `${announceAppName ? `${appPrefix} மூலம் ` : ''}${rupees} ரூபாய் பெறப்பட்டது`;
+      return `${announceAppName ? `${appPrefix} மூலம் ` : ''}${rupees} ரூபாய் பெறப்பட்டது${
+        hasPayer ? `, அனுப்பியவர் ${cleanPayer}` : ''
+      }`;
     case 'te-IN':
-      return `${announceAppName ? `${appPrefix} ద్వారా ` : ''}${rupees} రూపాయలు వచ్చాయి`;
+      return `${announceAppName ? `${appPrefix} ద్వారా ` : ''}${rupees} రూపాయలు వచ్చాయి${
+        hasPayer ? `, పంపినవారు ${cleanPayer}` : ''
+      }`;
     case 'kn-IN':
-      return `${announceAppName ? `${appPrefix} ಮೂಲಕ ` : ''}${rupees} ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ`;
+      return `${announceAppName ? `${appPrefix} ಮೂಲಕ ` : ''}${rupees} ರೂಪಾಯಿ ಸ್ವೀಕರಿಸಲಾಗಿದೆ${
+        hasPayer ? `, ಕಳುಹಿಸಿದವರು ${cleanPayer}` : ''
+      }`;
     case 'bn-IN':
-      return `${announceAppName ? `${appPrefix}-তে ` : ''}${rupees} টাকা পাওয়া গেছে`;
+      return `${announceAppName ? `${appPrefix}-তে ` : ''}${rupees} টাকা পাওয়া গেছে${
+        hasPayer ? `, ${cleanPayer} থেকে` : ''
+      }`;
     case 'gu-IN':
-      return `${announceAppName ? `${appPrefix} પર ` : ''}${rupees} રૂપિયા મળ્યા છે`;
+      return `${announceAppName ? `${appPrefix} પર ` : ''}${rupees} રૂપિયા મળ્યા છે${
+        hasPayer ? `, ${cleanPayer} તરફથી` : ''
+      }`;
+    case 'ml-IN':
+      return `${announceAppName ? `${appPrefix} വഴി ` : ''}${rupees} രൂപ ലഭിച്ചു${
+        hasPayer ? `, അയച്ചത് ${cleanPayer}` : ''
+      }`;
+    case 'pa-IN':
+      return `${announceAppName ? `${appPrefix} ਰਾਹੀਂ ` : ''}${rupees} ਰੁਪਏ ਪ੍ਰਾਪਤ ਹੋਏ${
+        hasPayer ? `, ${cleanPayer} ਵੱਲੋਂ` : ''
+      }`;
+    case 'or-IN':
+      return `${announceAppName ? `${appPrefix} ଦ୍ୱାରା ` : ''}${rupees} ଟଙ୍କା ମିଳିଛି${
+        hasPayer ? `, ${cleanPayer} ଙ୍କ ଠାରୁ` : ''
+      }`;
     case 'en-IN':
     default:
-      return `Received ${rupees} rupees${announceAppName ? ` on ${appPrefix}` : ''}`;
+      return `Received ${rupees} rupees${announceAppName ? ` on ${appPrefix}` : ''}${
+        hasPayer ? ` from ${cleanPayer}` : ''
+      }`;
   }
 }
 

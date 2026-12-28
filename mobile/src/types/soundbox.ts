@@ -67,7 +67,10 @@ export type VoiceLanguageCode =
   | 'te-IN'
   | 'kn-IN'
   | 'bn-IN'
-  | 'gu-IN';
+  | 'gu-IN'
+  | 'ml-IN'
+  | 'pa-IN'
+  | 'or-IN';
 
 export type PaymentAppName =
   | 'PhonePe'
@@ -145,6 +148,7 @@ export interface RegisteredDevice {
   deviceName: string;
   role: string;
   cashierPhone?: string | null;
+  hideTotals?: boolean;
   revoked: boolean;
   lastSeenAt: string;
 }
@@ -156,6 +160,7 @@ export interface DailySummary {
   allTimeCount: number;
   byApp: Record<string, number>;
   latestTransaction: PaymentTransaction | null;
+  totalsHidden?: boolean;
 }
 
 export interface SoundboxSettings {
@@ -173,6 +178,7 @@ export interface SoundboxSettings {
   backendUrl: string;
   deviceName: string;
   deviceRole: 'owner' | 'cashier';
+  cashierHideTotals?: boolean;
   androidListenerEnabled: boolean;
   universalListenAllApps: boolean;
   foregroundServiceEnabled: boolean;

@@ -2,12 +2,22 @@ import * as Speech from 'expo-speech';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { Platform } from 'react-native';
 import { SoundboxSettings, PaymentTransaction } from '../types/soundbox';
-import { buildAnnouncementText } from '../utils/voiceTemplates';
 import {
+  RawTtsVoiceInput,
+  buildAnnouncementText,
+  getVoiceActorBaseKey,
+  getVoiceModelById,
+  inferSystemVoiceGender,
+  resolveTtsLocaleTag,
+} from '../utils/voiceTemplates';
+import {
+  getAvailableNativeTtsVoices,
+  hasNativeVoiceProfileSupport,
   isNativeSpeechAvailable,
   playChimeViaNativeAndroid,
   speakViaNativeAndroid,
   stopNativeAndroidSpeech,
+  syncVoiceNameToNative,
 } from './androidNotificationListener';
 
 const chimeAsset = require('../../assets/sounds/chime.wav');
@@ -20,6 +30,9 @@ interface QueuedAnnouncement {
   pitch: number;
   playChime: boolean;
   voiceIdentifier?: string;
+  voiceGender?: 'female' | 'male';
+  voiceVariantIndex?: number;
+  fallbackPitch?: number;
 }
 
 export interface AudioPlaybackState {
@@ -35,6 +48,39 @@ class SoundboxAudioEngine {
   private chimePlayer: AudioPlayer | null = null;
   private audioInitialized = false;
   private listeners = new Set<AudioStateListener>();
+  private cachedSystemVoices: RawTtsVoiceInput[] | null = null;
+
+  setCachedSystemVoices(voices: RawTtsVoiceInput[]) {
+    this.cachedSystemVoices = voices;
+  }
+
+  async preloadVoices(): Promise<void> {
+    try {
+      await this.ensureVoicesLoaded();
+    } catch {
+      // Ignore preload errors
+    }
+  }
+
+  async resolveVoiceModelForLanguage(
+    language: string,
+    gender: 'female' | 'male',
+    pitch: number,
+    fallbackPitch: number,
+    variantIndex = 0
+  ): Promise<{ voice?: string; pitch: number }> {
+    return this.resolveExpoSpeechVoice({
+      text: '',
+      fallbackEnglishText: '',
+      language,
+      rate: 1,
+      pitch,
+      playChime: false,
+      voiceGender: gender,
+      voiceVariantIndex: variantIndex,
+      fallbackPitch,
+    });
+  }
 
   subscribe(listener: AudioStateListener): () => void {
     this.listeners.add(listener);
@@ -91,14 +137,31 @@ class SoundboxAudioEngine {
 
   enqueueAnnouncement(item: QueuedAnnouncement) {
     if (isNativeSpeechAvailable()) {
-      void speakViaNativeAndroid({
-        text: item.text,
-        fallbackEnglishText: item.fallbackEnglishText,
-        languageTag: item.language,
-        rate: item.rate,
-        pitch: item.pitch,
-        playChime: item.playChime,
-      });
+      if (hasNativeVoiceProfileSupport()) {
+        void speakViaNativeAndroid({
+          text: item.text,
+          fallbackEnglishText: item.fallbackEnglishText,
+          languageTag: item.language,
+          rate: item.rate,
+          pitch: item.pitch,
+          playChime: item.playChime,
+        });
+      } else {
+        void (async () => {
+          const { voice, pitch } = await this.resolveExpoSpeechVoice(item);
+          if (!item.voiceIdentifier) {
+            await syncVoiceNameToNative(voice || '');
+          }
+          await speakViaNativeAndroid({
+            text: item.text,
+            fallbackEnglishText: item.fallbackEnglishText,
+            languageTag: item.language,
+            rate: item.rate,
+            pitch,
+            playChime: item.playChime,
+          });
+        })();
+      }
       return;
     }
 
@@ -118,6 +181,7 @@ class SoundboxAudioEngine {
       | 'language'
       | 'speechRate'
       | 'speechPitch'
+      | 'voiceProfileId'
       | 'voiceIdentifier'
       | 'announceAppName'
       | 'announcePayerName'
@@ -144,6 +208,8 @@ class SoundboxAudioEngine {
       announcePayerName: settings.announcePayerName,
     });
 
+    const activeModel = getVoiceModelById(settings.voiceProfileId);
+
     this.enqueueAnnouncement({
       text,
       fallbackEnglishText,
@@ -151,7 +217,10 @@ class SoundboxAudioEngine {
       rate: settings.speechRate,
       pitch: settings.speechPitch,
       playChime: settings.playChime,
-      voiceIdentifier: settings.voiceIdentifier,
+      voiceIdentifier: '',
+      voiceGender: activeModel.gender,
+      voiceVariantIndex: activeModel.variantIndex,
+      fallbackPitch: activeModel.fallbackPitch,
     });
 
     return text;
@@ -175,6 +244,119 @@ class SoundboxAudioEngine {
     }
   }
 
+  private async ensureVoicesLoaded(): Promise<RawTtsVoiceInput[]> {
+    if (this.cachedSystemVoices && this.cachedSystemVoices.length > 0) {
+      return this.cachedSystemVoices;
+    }
+    const nativeVoices = await getAvailableNativeTtsVoices();
+    if (nativeVoices && nativeVoices.length > 0) {
+      this.cachedSystemVoices = nativeVoices;
+      return nativeVoices;
+    }
+    const loaded = await Speech.getAvailableVoicesAsync();
+    this.cachedSystemVoices = loaded || [];
+    return this.cachedSystemVoices;
+  }
+
+  private async resolveExpoSpeechVoice(
+    item: QueuedAnnouncement
+  ): Promise<{ voice?: string; pitch: number }> {
+    if (item.voiceIdentifier) {
+      return { voice: item.voiceIdentifier, pitch: item.pitch };
+    }
+    if (!item.voiceGender) {
+      return { pitch: item.pitch };
+    }
+
+    try {
+      const voices = await this.ensureVoicesLoaded();
+      const targetLang = resolveTtsLocaleTag(item.language).toLowerCase();
+      const [baseLang, region = ''] = targetLang.split('-');
+      const isOffline = (v: RawTtsVoiceInput) =>
+        v.isNetworkRequired === false ||
+        (v.isNetworkRequired !== true && !v.identifier.toLowerCase().includes('network'));
+
+      const candidates = voices
+        .filter((v) => {
+          const features = (v.features || []).map((f) => String(f).toLowerCase());
+          if (features.includes('notinstalled') || features.includes('not_installed')) {
+            return false;
+          }
+          const vLang = (v.language || '').toLowerCase();
+          return vLang === targetLang || vLang.startsWith(`${baseLang}-`) || vLang === baseLang;
+        })
+        .sort((a, b) => {
+          const aExact = a.language.toLowerCase() === `${baseLang}-${region}` ? 1 : 0;
+          const bExact = b.language.toLowerCase() === `${baseLang}-${region}` ? 1 : 0;
+          if (aExact !== bExact) return bExact - aExact;
+          const aOff = isOffline(a) ? 1 : 0;
+          const bOff = isOffline(b) ? 1 : 0;
+          if (aOff !== bOff) return bOff - aOff;
+          return a.identifier.localeCompare(b.identifier);
+        });
+
+      const distinctActors: RawTtsVoiceInput[] = [];
+      const seenActors = new Set<string>();
+      for (const v of candidates) {
+        const key = getVoiceActorBaseKey(v.identifier) || v.identifier.toLowerCase();
+        if (!seenActors.has(key)) {
+          seenActors.add(key);
+          distinctActors.push(v);
+        }
+      }
+
+      const variantIndex = Math.max(0, Math.floor(item.voiceVariantIndex || 0));
+      const sameGenderPool = distinctActors.filter(
+        (v) => inferSystemVoiceGender(v) === item.voiceGender
+      );
+      if (sameGenderPool.length > 0) {
+        const chosen = sameGenderPool[variantIndex % sameGenderPool.length];
+        return {
+          voice: chosen.identifier,
+          pitch: sameGenderPool.length > 1 ? 1.0 : item.pitch,
+        };
+      }
+
+      const oppositeGender = item.voiceGender === 'male' ? 'female' : 'male';
+      const fallbackPool = distinctActors.filter(
+        (v) => inferSystemVoiceGender(v) !== oppositeGender
+      );
+      const effectiveFallback = fallbackPool.length > 0 ? fallbackPool : distinctActors;
+      const offsetIdx =
+        item.voiceGender === 'male' && effectiveFallback.length > 1
+          ? variantIndex + effectiveFallback.length - 1
+          : variantIndex;
+      const baseVoice =
+        effectiveFallback.length > 0
+          ? effectiveFallback[offsetIdx % effectiveFallback.length]
+          : undefined;
+      const baseFallback =
+        typeof item.fallbackPitch === 'number' && item.fallbackPitch > 0
+          ? item.fallbackPitch
+          : item.pitch;
+      const resolvedPitch =
+        item.voiceGender === 'female' &&
+        baseVoice &&
+        inferSystemVoiceGender(baseVoice) === 'male'
+          ? Math.max(baseFallback, 1.28)
+          : item.voiceGender === 'female' && effectiveFallback.length > 1
+            ? 1.0
+            : baseFallback;
+
+      return {
+        ...(baseVoice ? { voice: baseVoice.identifier } : {}),
+        pitch: resolvedPitch,
+      };
+    } catch {
+      return {
+        pitch:
+          typeof item.fallbackPitch === 'number' && item.fallbackPitch > 0
+            ? item.fallbackPitch
+            : item.pitch,
+      };
+    }
+  }
+
   private speakOnce(item: QueuedAnnouncement): Promise<void> {
     return new Promise((resolve) => {
       let settled = false;
@@ -186,20 +368,23 @@ class SoundboxAudioEngine {
       };
       // Safety guard: never allow JS queue to deadlock if expo-speech callback drops
       const timer = setTimeout(done, 10000);
-      try {
-        Speech.speak(item.text, {
-          language: item.language,
-          rate: item.rate,
-          pitch: item.pitch,
-          volume: 1.0,
-          ...(item.voiceIdentifier ? { voice: item.voiceIdentifier } : {}),
-          onDone: done,
-          onError: done,
-          onStopped: done,
+      void this.resolveExpoSpeechVoice(item)
+        .then(({ voice, pitch }) => {
+          if (settled) return;
+          Speech.speak(item.text, {
+            language: resolveTtsLocaleTag(item.language),
+            rate: item.rate,
+            pitch,
+            volume: 1.0,
+            ...(voice ? { voice } : {}),
+            onDone: done,
+            onError: done,
+            onStopped: done,
+          });
+        })
+        .catch(() => {
+          done();
         });
-      } catch {
-        done();
-      }
     });
   }
 

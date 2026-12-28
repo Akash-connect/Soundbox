@@ -63,7 +63,12 @@ import {
   resolveSenderDisplayName,
   shouldPreferPaymentCandidate,
 } from '../utils/upiParser';
-import { buildAnnouncementText } from '../utils/voiceTemplates';
+import {
+  DEFAULT_VOICE_MODEL_ID,
+  buildAnnouncementText,
+  getVoiceModelById,
+  inferSystemVoiceGender,
+} from '../utils/voiceTemplates';
 import { soundboxAudio } from '../services/soundboxAudio';
 import {
   extractPaymentFromRemoteData,
@@ -77,6 +82,7 @@ import {
   getMediaVolumePercent,
   getNativeWsState,
   getRecentNotificationsDiagnostic,
+  hasNativeVoiceProfileSupport,
   isAndroidListenerBound,
   isBatteryOptimizationIgnored,
   isNativeAndroidListenerAvailable,
@@ -101,6 +107,7 @@ import {
   syncUniversalListenToNative,
   syncVoiceLanguageToNative,
   syncVoiceNameToNative,
+  syncVoiceProfileToNative,
   syncWatchedPackagesToNative,
   tryClaimRemotePayment,
 } from '../services/androidNotificationListener';
@@ -132,6 +139,7 @@ import {
   revokeDeviceOnServer,
   toWsUrl,
   triggerSimulatedPayment,
+  updateCashierDeviceSettingsOnServer,
   updateMerchantOnServer,
   updateSubscriptionPreferencesOnServer,
   verifyOtpOnServer,
@@ -226,6 +234,9 @@ function detectDefaultVoiceLanguage(): VoiceLanguageCode {
       kn: 'kn-IN',
       bn: 'bn-IN',
       gu: 'gu-IN',
+      ml: 'ml-IN',
+      pa: 'pa-IN',
+      or: 'or-IN',
       en: 'en-IN',
     };
     const prefix = loc.split(/[-_]/)[0];
@@ -251,7 +262,7 @@ const DEFAULT_SETTINGS: SoundboxSettings = {
   announcePayerName: false,
   announceAppName: true,
   language: detectDefaultVoiceLanguage(),
-  voiceProfileId: 'classic',
+  voiceProfileId: DEFAULT_VOICE_MODEL_ID,
   voiceIdentifier: '',
   speechRate: 0.96,
   speechPitch: 1.0,
@@ -260,6 +271,7 @@ const DEFAULT_SETTINGS: SoundboxSettings = {
   backendUrl: getDefaultBackendUrl(),
   deviceName: detectDefaultDeviceName(),
   deviceRole: 'owner',
+  cashierHideTotals: false,
   androidListenerEnabled: true,
   universalListenAllApps: false,
   foregroundServiceEnabled: true,
@@ -339,6 +351,7 @@ function buildLocalCsv(list: PaymentTransaction[]): string {
 interface SoundboxContextValue {
   hydrated: boolean;
   isSignedIn: boolean;
+  isCashierTotalsHidden: boolean;
   isSyncingInitial: boolean;
   theme: ThemePalette;
   isDark: boolean;
@@ -459,6 +472,7 @@ interface SoundboxContextValue {
     currentMerchantId: string,
     targetQrId: string
   ) => Promise<void>;
+  setCashierHideTotals: (deviceId: string, hideTotals: boolean) => Promise<void>;
   refreshFromServer: () => Promise<void>;
   loadMoreTransactions: () => Promise<void>;
   syncReportHistory: () => Promise<void>;
@@ -544,6 +558,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const socketStateRef = useRef<SocketConnectionState>(socketState);
+  socketStateRef.current = socketState;
+  const lastServerRefreshAtRef = useRef<number>(0);
   const autoResolveRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoResolveAttemptRef = useRef(0);
   const pinBlockedVpaRef = useRef('');
@@ -665,6 +682,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         }
         let migratedFromLegacyDemo = false;
         let hydratedMerchantId = '';
+        let hydratedCashierTotalsHidden = false;
         if (mRaw) {
           const parsedMerchant = JSON.parse(mRaw) as MerchantProfile;
           const cleanVpa = (parsedMerchant.vpa || '').trim().toLowerCase();
@@ -763,21 +781,40 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
+          const legacyProfile = parsedSettings.voiceProfileId
+            ? getVoiceModelById(parsedSettings.voiceProfileId).id
+            : parsedSettings.voiceIdentifier &&
+                inferSystemVoiceGender({
+                  identifier: parsedSettings.voiceIdentifier,
+                  name: parsedSettings.voiceIdentifier,
+                }) === 'male'
+              ? 'male_voice'
+              : DEFAULT_VOICE_MODEL_ID;
+
+          const hydratedTotalsLocked =
+            parsedSettings.deviceRole === 'cashier' &&
+            !migratedFromLegacyDemo &&
+            Boolean(parsedSettings.cashierHideTotals);
           const mergedHydratedSettings: SoundboxSettings = {
             ...DEFAULT_SETTINGS,
             ...parsedSettings,
+            voiceProfileId: legacyProfile,
+            voiceIdentifier: '',
             ...(migratedWatchedPackages ? { watchedPackages: migratedWatchedPackages } : {}),
             universalListenAllApps: false,
             deviceName: isLegacyGenericDeviceName(parsedSettings.deviceName)
               ? detectDefaultDeviceName()
               : parsedSettings.deviceName,
             backendUrl: migratedBackendUrl,
+            cashierHideTotals: hydratedTotalsLocked,
+            ...(hydratedTotalsLocked ? { isSoundboxActive: true } : {}),
             hasSeenPreOnboarding: hadOnboarding,
             subscription: hydratedSub,
             ...(migratedFromLegacyDemo
               ? { hasCompletedOnboarding: false, isSoundboxActive: false }
               : {}),
           };
+          hydratedCashierTotalsHidden = hydratedTotalsLocked;
           setSettings(mergedHydratedSettings);
           if (rawSub !== hydratedSub) {
             AsyncStorage.setItem(
@@ -821,10 +858,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           setPendingSyncCount(dedupedQueued.length);
         }
         if (tRaw && !migratedFromLegacyDemo) {
-          const parsedTx = (JSON.parse(tRaw) as PaymentTransaction[]).map((item) => ({
-            ...item,
-            payerName: resolveSenderDisplayName(item),
-          }));
+          const cutoffIso = hydratedCashierTotalsHidden
+            ? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+            : '';
+          const parsedTx = (JSON.parse(tRaw) as PaymentTransaction[])
+            .filter((item) => !cutoffIso || (item?.createdAt || '') >= cutoffIso)
+            .map((item) => ({
+              ...item,
+              payerName: resolveSenderDisplayName(item),
+            }));
+          transactionsRef.current = parsedTx;
           setTransactions(parsedTx);
           for (const tx of parsedTx) {
             seenKeysRef.current.add(tx.id);
@@ -1408,6 +1451,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           ? normalizeBaseUrl(partial.backendUrl)
           : prev.backendUrl,
       };
+      settingsRef.current = next;
       AsyncStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(next)).catch(() => { });
       return next;
     });
@@ -1996,6 +2040,47 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     [ensureInstallationId, persistAuth, updateSettings]
   );
 
+  const applyCashierHideTotalsFlag = useCallback(
+    async (nextHidden: boolean, { silent = false }: { silent?: boolean } = {}) => {
+      if (settingsRef.current.deviceRole !== 'cashier') return;
+      const normalized = Boolean(nextHidden);
+      if (Boolean(settingsRef.current.cashierHideTotals) === normalized) return;
+
+      if (normalized) {
+        const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const recentOnly = transactionsRef.current.filter(
+          (t) => t.createdAt >= cutoffIso
+        );
+        transactionsRef.current = recentOnly;
+        setTransactions(recentOnly);
+        setNextCursor(null);
+        AsyncStorage.setItem(
+          STORAGE_TRANSACTIONS_KEY,
+          JSON.stringify(recentOnly.slice(0, 300))
+        ).catch(() => { });
+      }
+
+      settingsRef.current = {
+        ...settingsRef.current,
+        cashierHideTotals: normalized,
+        ...(normalized ? { isSoundboxActive: true } : {}),
+      };
+      await updateSettings({
+        cashierHideTotals: normalized,
+        ...(normalized ? { isSoundboxActive: true } : {}),
+      });
+      if (!silent) {
+        showToast(
+          normalized
+            ? 'Total revenue & settings locked by Shop Admin'
+            : 'Total revenue & settings unlocked by Shop Admin',
+          'info'
+        );
+      }
+    },
+    [showToast, updateSettings]
+  );
+
   const applyCashierQrAssignment = useCallback(
     async (assignment: {
       merchant: MerchantProfile;
@@ -2009,6 +2094,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       const prevId = merchantRef.current.merchantId;
       const nextId = assignment.merchant.merchantId;
       const changedMerchant = prevId !== nextId;
+
+      if (typeof assignment.device?.hideTotals === 'boolean') {
+        await applyCashierHideTotalsFlag(assignment.device.hideTotals, {
+          silent: changedMerchant,
+        });
+      }
 
       merchantMutationSeqRef.current += 1;
       const nextAuth: AuthSessionState = {
@@ -2037,6 +2128,28 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         JSON.stringify(assignment.merchant)
       ).catch(() => { });
 
+      if (changedMerchant) {
+        const assignedEntry: SavedShopQr[] = assignment.merchant.vpa?.includes('@')
+          ? [
+              {
+                id: `qr_${Date.now()}`,
+                merchantId: assignment.merchant.merchantId,
+                vpa: assignment.merchant.vpa,
+                businessName: assignment.merchant.businessName || 'Shop QR',
+                merchantCode: assignment.merchant.merchantCode || '',
+                rawQrUri: assignment.merchant.rawQrUri,
+                branchNote: assignment.merchant.branchNote || '',
+                createdAt: new Date().toISOString(),
+              },
+            ]
+          : [];
+        setSavedQrs(assignedEntry);
+        await AsyncStorage.setItem(
+          '@soundbox/saved_qrs_v1',
+          JSON.stringify(assignedEntry)
+        ).catch(() => { });
+      }
+
       if (assignment.subscription) {
         const reconciled = reconcileSubscriptionState(
           { ...assignment.subscription, merchantId: nextId },
@@ -2058,7 +2171,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         showToast(`Assigned QR updated: ${label}`, 'info');
       }
     },
-    [persistOrgSubscription, resolveScopedOrgSubscription, showToast]
+    [applyCashierHideTotalsFlag, persistOrgSubscription, resolveScopedOrgSubscription, showToast]
   );
 
   const refreshFromServer = useCallback(async () => {
@@ -2074,6 +2187,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setIsSyncingInitial(false);
       return;
     }
+    lastServerRefreshAtRef.current = Date.now();
     try {
       let token = authRef.current.token;
       if (currentSettings.deviceRole === 'cashier' && (token || authRef.current.deviceId)) {
@@ -2087,6 +2201,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             if (assigned.merchant.merchantId !== currentMerchant.merchantId) {
               await applyCashierQrAssignment(assigned);
               return;
+            }
+            if (typeof assigned.device?.hideTotals === 'boolean') {
+              await applyCashierHideTotalsFlag(assigned.device.hideTotals);
             }
             if (assigned.token && assigned.token !== token) {
               token = assigned.token;
@@ -2239,6 +2356,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setConnectedDevices(combinedConnectedDevices);
       setRegisteredDevices(combinedRegisteredDevices);
 
+      if (currentSettings.deviceRole === 'cashier' && authRef.current.deviceId) {
+        const selfDevice = combinedRegisteredDevices.find(
+          (d) => d.deviceId === authRef.current.deviceId
+        );
+        if (selfDevice && typeof selfDevice.hideTotals === 'boolean') {
+          await applyCashierHideTotalsFlag(selfDevice.hideTotals);
+        }
+      }
+
       if (SUBSCRIPTION_TRIAL_ENABLED && (currentSettings.deviceRole === 'owner' || currentSettings.deviceRole === 'cashier')) {
         const targetMerchantId = currentMerchant.merchantId;
         try {
@@ -2314,7 +2440,14 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         }
 
         setTransactions((prev) => {
+          const isRestrictedCashier =
+            settingsRef.current.deviceRole === 'cashier' &&
+            Boolean(settingsRef.current.cashierHideTotals);
+          const cutoffIso = isRestrictedCashier
+            ? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+            : '';
           const merged = dedupeTransactionsList([...normalizedServerTxs, ...prev])
+            .filter((item) => !cutoffIso || item.createdAt >= cutoffIso)
             .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
             .slice(0, 1200);
           for (const item of merged) {
@@ -2332,15 +2465,20 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       const status = Number(err?.status || 0);
       if (status === 401 || status === 403) {
         await persistAuth({ token: null, deviceId: authRef.current.deviceId });
+        setSyncError('Session expired or device access revoked. Please log in again.');
+      } else {
+        setSyncError(err?.message || 'Offline mode (server unreachable)');
       }
-      setSyncError(err?.message || 'Offline mode (server unreachable)');
     } finally {
       setIsSyncingInitial(false);
     }
-  }, [applyCashierQrAssignment, persistAuth, persistOrgSubscription, resolveScopedOrgSubscription, flushPendingIngest, handleIncomingTransaction, ensureInstallationId]);
+  }, [applyCashierHideTotalsFlag, applyCashierQrAssignment, persistAuth, persistOrgSubscription, resolveScopedOrgSubscription, flushPendingIngest, handleIncomingTransaction, ensureInstallationId]);
 
   const loadMoreTransactions = useCallback(async () => {
     if (!nextCursor) return;
+    if (settingsRef.current.deviceRole === 'cashier' && settingsRef.current.cashierHideTotals) {
+      return;
+    }
     try {
       const page = await fetchTransactionsPage(
         settingsRef.current.backendUrl,
@@ -2372,6 +2510,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
   const fetchTransactionsForRange = useCallback(
     async (fromIso: string, toIso?: string) => {
+      if (settingsRef.current.deviceRole === 'cashier' && settingsRef.current.cashierHideTotals) {
+        return;
+      }
       const targetMerchantId = merchantRef.current.merchantId;
       const activeVpa = merchantRef.current.vpa;
       if (!isRealMerchantId(targetMerchantId) || !activeVpa || !activeVpa.includes('@')) {
@@ -2435,6 +2576,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   );
 
   const syncReportHistory = useCallback(async () => {
+    if (settingsRef.current.deviceRole === 'cashier' && settingsRef.current.cashierHideTotals) {
+      return;
+    }
     if (reportSyncPromiseRef.current) {
       return reportSyncPromiseRef.current;
     }
@@ -2462,6 +2606,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
   const exportCsvReport = useCallback(
     async (opts: { appName?: string; branchNote?: string; from?: string; to?: string; search?: string } = {}) => {
+      if (settingsRef.current.deviceRole === 'cashier' && settingsRef.current.cashierHideTotals) {
+        throw new Error('Payment export is restricted by the shop owner');
+      }
       try {
         return await exportTransactionsCsvFromServer(
           settingsRef.current.backendUrl,
@@ -2567,6 +2714,15 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             void applyCashierQrAssignment(payload);
           }
         },
+        onDeviceSettingsUpdated: (payload) => {
+          if (settingsRef.current.deviceRole === 'cashier') {
+            const nextHidden = Boolean(
+              payload?.hideTotals ?? payload?.device?.hideTotals
+            );
+            void applyCashierHideTotalsFlag(nextHidden);
+            void refreshFromServer();
+          }
+        },
       });
 
       return () => {
@@ -2632,6 +2788,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             setSyncError('This device access was revoked by the shop owner.');
           } else if (msg.type === 'DEVICE_ASSIGNED_QR' && msg.merchant?.merchantId) {
             void applyCashierQrAssignment(msg);
+          } else if (msg.type === 'DEVICE_SETTINGS_UPDATED') {
+            if (settingsRef.current.deviceRole === 'cashier') {
+              const nextHidden = Boolean(msg.hideTotals ?? msg.device?.hideTotals);
+              void applyCashierHideTotalsFlag(nextHidden);
+              void refreshFromServer();
+            }
           }
         } catch {
           // Ignore invalid JSON frames
@@ -2681,17 +2843,19 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     persistAuth,
   ]);
 
-  // Foreground live sync fallback: polls server every 5s while app is open so Cashier/Owner never miss payments or history
+  // Foreground live sync fallback: initial sync on open, plus 45s polling only while WebSocket is disconnected
   useEffect(() => {
     if (!hydrated || !merchant.merchantId || merchant.merchantId.startsWith('local_') || !merchant.vpa.includes('@')) {
       return;
     }
     void refreshFromServer();
     const pollTimer = setInterval(() => {
-      if (AppState.currentState === 'active') {
+      if (AppState.currentState !== 'active') return;
+      if (socketStateRef.current === 'connected') return;
+      if (Date.now() - lastServerRefreshAtRef.current >= 45_000) {
         void refreshFromServer();
       }
-    }, 5000);
+    }, 45_000);
     return () => clearInterval(pollTimer);
   }, [hydrated, merchant.merchantId, merchant.vpa, authSession.token, refreshFromServer]);
 
@@ -2868,17 +3032,41 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       settings.isSoundboxActive &&
       (!SUBSCRIPTION_TRIAL_ENABLED || subscriptionSnapshot.status !== 'expired');
 
+    const activeVoiceModel = getVoiceModelById(
+      settings.voiceProfileId || DEFAULT_VOICE_MODEL_ID
+    );
+
     void (async () => {
+      let resolvedVoiceName = settings.voiceIdentifier || '';
+      let resolvedPitch = settings.speechPitch;
+      if (activeVoiceModel && !hasNativeVoiceProfileSupport()) {
+        const legacyResolved = await soundboxAudio.resolveVoiceModelForLanguage(
+          settings.language,
+          activeVoiceModel.gender,
+          settings.speechPitch,
+          activeVoiceModel.fallbackPitch,
+          activeVoiceModel.variantIndex
+        );
+        resolvedVoiceName = legacyResolved.voice || '';
+        resolvedPitch = legacyResolved.pitch;
+      }
+
       await Promise.all([
         syncSoundboxActiveToNative(effectiveSoundboxActive),
         syncAutoMaxVolumeToNative(settings.autoMaxVolume),
         syncUniversalListenToNative(false),
         syncWatchedPackagesToNative(settings.watchedPackages || []),
         syncVoiceLanguageToNative(settings.language),
-        syncVoiceNameToNative(settings.voiceIdentifier),
+        syncVoiceNameToNative(resolvedVoiceName),
+        syncVoiceProfileToNative(
+          activeVoiceModel?.id || '',
+          activeVoiceModel?.gender || '',
+          activeVoiceModel?.fallbackPitch,
+          activeVoiceModel?.variantIndex
+        ),
         syncAudioPrefsToNative({
           rate: settings.speechRate,
-          pitch: settings.speechPitch,
+          pitch: resolvedPitch,
           playChime: settings.playChime,
           announceAppName: settings.announceAppName,
           announcePayerName: settings.announcePayerName,
@@ -2916,7 +3104,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const appSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void refreshAndroidDiagnostics();
-        void refreshFromServer();
+        if (Date.now() - lastServerRefreshAtRef.current >= 15_000) {
+          void refreshFromServer();
+        }
         setResolveRetryTick((prev) => prev + 1);
       }
     });
@@ -3006,6 +3196,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     settings.autoMaxVolume,
     settings.watchedPackages,
     settings.language,
+    settings.voiceProfileId,
+    settings.voiceIdentifier,
     settings.speechRate,
     settings.speechPitch,
     settings.playChime,
@@ -3140,6 +3332,16 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     async (
       updates: Partial<MerchantProfile> & { regeneratePairingCode?: boolean; ownerPin?: string }
     ) => {
+      if (
+        settingsRef.current.deviceRole === 'cashier' &&
+        (updates.vpa !== undefined ||
+          updates.branchNote !== undefined ||
+          updates.regeneratePairingCode ||
+          updates.pairingCode !== undefined ||
+          updates.ownerPin !== undefined)
+      ) {
+        throw new Error('Only the Shop Admin can modify shop QR settings.');
+      }
       merchantMutationSeqRef.current += 1;
       const prevMerchantSnapshot = merchantRef.current;
       const prevMerchantId = prevMerchantSnapshot.merchantId;
@@ -3480,12 +3682,14 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       hasCompletedOnboarding: false,
       isSoundboxActive: false,
       deviceRole: 'owner',
+      cashierHideTotals: false,
       subscription: undefined,
     };
     await updateSettings({
       hasCompletedOnboarding: false,
       isSoundboxActive: false,
       deviceRole: 'owner',
+      cashierHideTotals: false,
       subscription: undefined,
     });
   }, [persistAuth, updateSettings]);
@@ -3529,6 +3733,28 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setTransactions([]);
       await AsyncStorage.removeItem(STORAGE_TRANSACTIONS_KEY).catch(() => { });
 
+      if (role === 'cashier') {
+        const cashierQrEntry: SavedShopQr[] = session.merchant.vpa?.includes('@')
+          ? [
+              {
+                id: `qr_${Date.now()}`,
+                merchantId: targetMerchantId,
+                vpa: session.merchant.vpa,
+                businessName: session.merchant.businessName || 'Shop QR',
+                merchantCode: session.merchant.merchantCode || '',
+                rawQrUri: session.merchant.rawQrUri,
+                branchNote: session.merchant.branchNote || '',
+                createdAt: new Date().toISOString(),
+              },
+            ]
+          : [];
+        setSavedQrs(cashierQrEntry);
+        await AsyncStorage.setItem(
+          '@soundbox/saved_qrs_v1',
+          JSON.stringify(cashierQrEntry)
+        ).catch(() => { });
+      }
+
       const nextLang = preferredLanguage || session.merchant.language || settingsRef.current.language;
       let ensuredSub: SubscriptionState | undefined;
       if (SUBSCRIPTION_TRIAL_ENABLED) {
@@ -3556,9 +3782,12 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      const nextCashierHideTotals =
+        role === 'cashier' ? Boolean(session.device?.hideTotals) : false;
       settingsRef.current = {
         ...settingsRef.current,
         deviceRole: role,
+        cashierHideTotals: nextCashierHideTotals,
         language: nextLang,
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
@@ -3567,6 +3796,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       };
       await updateSettings({
         deviceRole: role,
+        cashierHideTotals: nextCashierHideTotals,
         language: nextLang,
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
@@ -3750,6 +3980,53 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     [ensureQrOwnerSession, refreshFromServer]
   );
 
+  const setCashierHideTotals = useCallback(
+    async (deviceId: string, hideTotals: boolean) => {
+      const targetDev = registeredDevices.find((d) => d.deviceId === deviceId);
+      const targetMerchantId = targetDev?.merchantId || merchantRef.current.merchantId;
+      let targetToken =
+        ownerTokensRef.current[targetMerchantId]?.token ||
+        (targetMerchantId === merchantRef.current.merchantId ? authRef.current.token : null);
+      if (!targetToken && targetMerchantId !== merchantRef.current.merchantId) {
+        const targetQr = savedQrsRef.current.find(
+          (q) => q.merchantId === targetMerchantId
+        );
+        if (targetQr) {
+          const ensured = await ensureQrOwnerSession(targetQr);
+          targetToken = ensured.token;
+        }
+      }
+
+      setRegisteredDevices((prev) =>
+        prev.map((d) => (d.deviceId === deviceId ? { ...d, hideTotals } : d))
+      );
+      try {
+        const res = await updateCashierDeviceSettingsOnServer(
+          settingsRef.current.backendUrl,
+          {
+            deviceId,
+            merchantId: targetMerchantId,
+            hideTotals,
+          },
+          targetToken
+        );
+        if (res?.device) {
+          setRegisteredDevices((prev) =>
+            prev.map((d) => (d.deviceId === deviceId ? { ...d, ...res.device } : d))
+          );
+        }
+      } catch (err) {
+        setRegisteredDevices((prev) =>
+          prev.map((d) =>
+            d.deviceId === deviceId ? { ...d, hideTotals: !hideTotals } : d
+          )
+        );
+        throw err;
+      }
+    },
+    [ensureQrOwnerSession, registeredDevices]
+  );
+
   const simulatePayment = useCallback(
     async (amount: number, appName = 'UPI', payerName = 'Customer') => {
       try {
@@ -3798,7 +4075,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
   const testSampleAnnouncement = useCallback(() => {
     const spoken = soundboxAudio.announceTransaction(
-      { amount: 500, appName: 'PhonePe', payerName: 'Customer' },
+      { amount: 500, appName: 'PhonePe', payerName: 'Ramesh' },
       settingsRef.current,
       true
     );
@@ -4032,6 +4309,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       branchNote?: string;
       ownerPin?: string;
     }) => {
+      if (settingsRef.current.deviceRole === 'cashier') {
+        throw new Error('Only the Shop Admin can add QRs.');
+      }
       await saveMerchantProfile({
         vpa: input.vpa,
         businessName: input.businessName,
@@ -4046,6 +4326,9 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
   const switchActiveQr = useCallback(
     async (qrId: string) => {
+      if (settingsRef.current.deviceRole === 'cashier') {
+        throw new Error('Only the Shop Admin can switch QRs.');
+      }
       const target = savedQrs.find((q) => q.id === qrId);
       if (!target) return;
       await saveMerchantProfile({
@@ -4061,6 +4344,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
   const removeSavedQr = useCallback(
     async (qrId: string) => {
+      if (settingsRef.current.deviceRole === 'cashier') return;
       setSavedQrs((prev) => {
         const next = prev.filter((q) => q.id !== qrId);
         AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
@@ -4072,10 +4356,13 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const isSignedIn = Boolean(
     hydrated && merchant.vpa && merchant.vpa.includes('@') && merchant.merchantId
   );
+  const isCashierTotalsHidden =
+    settings.deviceRole === 'cashier' && Boolean(settings.cashierHideTotals);
 
   const value: SoundboxContextValue = {
     hydrated,
     isSignedIn,
+    isCashierTotalsHidden,
     isSyncingInitial,
     theme,
     isDark,
@@ -4136,6 +4423,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     pairCashier,
     revokeRegisteredDevice,
     assignCashierToQr,
+    setCashierHideTotals,
     refreshFromServer,
     loadMoreTransactions,
     syncReportHistory,

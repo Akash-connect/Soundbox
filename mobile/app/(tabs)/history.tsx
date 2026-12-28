@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -316,6 +316,7 @@ export default function HistoryScreen() {
     merchant,
     transactions,
     nextCursor,
+    isCashierTotalsHidden,
     replayTransactionVoice,
     refreshFromServer,
     loadMoreTransactions,
@@ -323,6 +324,14 @@ export default function HistoryScreen() {
     exportCsvReport,
     showToast,
   } = useSoundbox();
+
+  useEffect(() => {
+    if (isCashierTotalsHidden) {
+      setDatePreset('ALL');
+      setDatePickerOpen(false);
+      setMonthPickerOpen(false);
+    }
+  }, [isCashierTotalsHidden]);
 
   const [search, setSearch] = useState('');
   const [selectedApp, setSelectedApp] = useState('ALL');
@@ -962,112 +971,146 @@ export default function HistoryScreen() {
             ) : null}
           </View>
 
-          <Pressable
-            onPress={handleExportCsv}
-            accessibilityRole="button"
-            accessibilityLabel="Export payment history as CSV"
-            style={[styles.exportBtn, { backgroundColor: theme.primaryLight }]}
-          >
-            <MaterialCommunityIcons
-              name="download-outline"
-              size={18}
-              color={theme.primaryAccent}
-            />
-          </Pressable>
+          {!isCashierTotalsHidden ? (
+            <Pressable
+              onPress={handleExportCsv}
+              accessibilityRole="button"
+              accessibilityLabel="Export payment history as CSV"
+              style={[styles.exportBtn, { backgroundColor: theme.primaryLight }]}
+            >
+              <MaterialCommunityIcons
+                name="download-outline"
+                size={18}
+                color={theme.primaryAccent}
+              />
+            </Pressable>
+          ) : null}
         </View>
 
-        {/* 3 Filter Sections: Date (with Custom Date) · Month · App */}
+        {/* Filter Sections: Date & Month hidden when Cashier Totals Locked */}
         <View style={styles.filterSectionsRow}>
-          {/* Section 1: Date / Custom Date */}
-          <Pressable
-            onPress={openDatePickerModal}
-            accessibilityRole="button"
-            accessibilityLabel="Filter by date range or custom date"
-            style={({ pressed }) => [
-              styles.sectionFilterBtn,
-              {
-                backgroundColor: isPeriodHighlighted
-                  ? theme.primaryLight
-                  : theme.surfaceAlt,
-                borderColor: isPeriodHighlighted
-                  ? theme.primaryAccent
-                  : theme.hairline,
-                opacity: pressed ? 0.85 : 1,
-              },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name={
-                datePreset === 'CUSTOM'
-                  ? 'calendar-range'
-                  : 'calendar-clock-outline'
-              }
-              size={14}
-              color={
-                isPeriodHighlighted ? theme.primaryAccent : theme.textSecondary
-              }
-            />
-            <Text
+          {isCashierTotalsHidden ? (
+            <View
               style={[
-                styles.sectionFilterText,
+                styles.sectionFilterBtn,
                 {
-                  color: isPeriodHighlighted ? theme.primaryAccent : theme.text,
+                  flex: 2,
+                  justifyContent: 'flex-start',
+                  paddingHorizontal: 11,
+                  backgroundColor: theme.primaryLight,
+                  borderColor: theme.primaryMuted,
                 },
               ]}
-              numberOfLines={1}
             >
-              {periodPillLabel}
-            </Text>
-            <MaterialCommunityIcons
-              name={datePickerOpen ? 'chevron-up' : 'chevron-down'}
-              size={14}
-              color={
-                isPeriodHighlighted ? theme.primaryAccent : theme.textMuted
-              }
-            />
-          </Pressable>
+              <MaterialCommunityIcons
+                name="lock-outline"
+                size={13}
+                color={theme.primaryAccent}
+              />
+              <Text
+                style={[
+                  styles.sectionFilterText,
+                  { color: theme.primaryAccent },
+                ]}
+                numberOfLines={1}
+              >
+                Totals Hidden by Admin
+              </Text>
+            </View>
+          ) : (
+            <>
+              {/* Section 1: Date / Custom Date */}
+              <Pressable
+                onPress={openDatePickerModal}
+                accessibilityRole="button"
+                accessibilityLabel="Filter by date range or custom date"
+                style={({ pressed }) => [
+                  styles.sectionFilterBtn,
+                  {
+                    backgroundColor: isPeriodHighlighted
+                      ? theme.primaryLight
+                      : theme.surfaceAlt,
+                    borderColor: isPeriodHighlighted
+                      ? theme.primaryAccent
+                      : theme.hairline,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name={
+                    datePreset === 'CUSTOM'
+                      ? 'calendar-range'
+                      : 'calendar-clock-outline'
+                  }
+                  size={14}
+                  color={
+                    isPeriodHighlighted ? theme.primaryAccent : theme.textSecondary
+                  }
+                />
+                <Text
+                  style={[
+                    styles.sectionFilterText,
+                    {
+                      color: isPeriodHighlighted ? theme.primaryAccent : theme.text,
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {periodPillLabel}
+                </Text>
+                <MaterialCommunityIcons
+                  name={datePickerOpen ? 'chevron-up' : 'chevron-down'}
+                  size={14}
+                  color={
+                    isPeriodHighlighted ? theme.primaryAccent : theme.textMuted
+                  }
+                />
+              </Pressable>
 
-          {/* Section 2: Month */}
-          <Pressable
-            onPress={() => {
-              void Haptics.selectionAsync().catch(() => {});
-              setMonthPickerOpen(true);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Filter by month"
-            style={({ pressed }) => [
-              styles.sectionFilterBtn,
-              {
-                backgroundColor: isMonthActive
-                  ? theme.primaryLight
-                  : theme.surfaceAlt,
-                borderColor: isMonthActive
-                  ? theme.primaryAccent
-                  : theme.hairline,
-                opacity: pressed ? 0.85 : 1,
-              },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name="calendar-month-outline"
-              size={14}
-              color={isMonthActive ? theme.primaryAccent : theme.textSecondary}
-            />
-            <Text
-              style={[
-                styles.sectionFilterText,
-                { color: isMonthActive ? theme.primaryAccent : theme.text },
-              ]}
-              numberOfLines={1}
-            >
-              {monthPillLabel}
-            </Text>
-            <MaterialCommunityIcons
-              name={monthPickerOpen ? 'chevron-up' : 'chevron-down'}
-              size={14}
-              color={isMonthActive ? theme.primaryAccent : theme.textMuted}
-            />
-          </Pressable>
+              {/* Section 2: Month */}
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setMonthPickerOpen(true);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Filter by month"
+                style={({ pressed }) => [
+                  styles.sectionFilterBtn,
+                  {
+                    backgroundColor: isMonthActive
+                      ? theme.primaryLight
+                      : theme.surfaceAlt,
+                    borderColor: isMonthActive
+                      ? theme.primaryAccent
+                      : theme.hairline,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="calendar-month-outline"
+                  size={14}
+                  color={isMonthActive ? theme.primaryAccent : theme.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.sectionFilterText,
+                    { color: isMonthActive ? theme.primaryAccent : theme.text },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {monthPillLabel}
+                </Text>
+                <MaterialCommunityIcons
+                  name={monthPickerOpen ? 'chevron-up' : 'chevron-down'}
+                  size={14}
+                  color={isMonthActive ? theme.primaryAccent : theme.textMuted}
+                />
+              </Pressable>
+            </>
+          )}
 
           {/* Section 3: App */}
           <Pressable
@@ -1122,8 +1165,9 @@ export default function HistoryScreen() {
         <View style={styles.summaryStrip}>
           <View style={styles.summaryLeft}>
             <Text style={[styles.summaryStripText, { color: theme.textMuted }]}>
-              {filtered.length} payment{filtered.length === 1 ? '' : 's'}
-              {isAppActive ? ` · ${selectedApp}` : ''}
+              {isCashierTotalsHidden
+                ? `Showing recent counter payments${isAppActive ? ` · ${selectedApp}` : ''}`
+                : `${filtered.length} payment${filtered.length === 1 ? '' : 's'}${isAppActive ? ` · ${selectedApp}` : ''}`}
             </Text>
             {hasActiveFilter ? (
               <Pressable
@@ -1152,15 +1196,17 @@ export default function HistoryScreen() {
               />
             ) : null}
           </View>
-          <Text
-            style={[
-              styles.summaryStripTotal,
-              tabularNumsStyle,
-              { color: theme.primaryAccent },
-            ]}
-          >
-            {formatINR(filteredTotal)}
-          </Text>
+          {!isCashierTotalsHidden ? (
+            <Text
+              style={[
+                styles.summaryStripTotal,
+                tabularNumsStyle,
+                { color: theme.primaryAccent },
+              ]}
+            >
+              {formatINR(filteredTotal)}
+            </Text>
+          ) : null}
         </View>
       </View>
 
@@ -1174,7 +1220,7 @@ export default function HistoryScreen() {
         onRefresh={onRefresh}
         stickySectionHeadersEnabled={false}
         ListHeaderComponent={
-          datePreset === 'CUSTOM' ? (
+          isCashierTotalsHidden ? undefined : datePreset === 'CUSTOM' ? (
             <View
               style={[
                 styles.trendCard,
@@ -1417,15 +1463,17 @@ export default function HistoryScreen() {
             <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>
               {section.title}
             </Text>
-            <Text
-              style={[
-                styles.sectionTotal,
-                tabularNumsStyle,
-                { color: theme.text },
-              ]}
-            >
-              {formatINR(section.total)}
-            </Text>
+            {!isCashierTotalsHidden ? (
+              <Text
+                style={[
+                  styles.sectionTotal,
+                  tabularNumsStyle,
+                  { color: theme.text },
+                ]}
+              >
+                {formatINR(section.total)}
+              </Text>
+            ) : null}
           </View>
         )}
         renderItem={({ item, index, section }) => {
@@ -1451,7 +1499,7 @@ export default function HistoryScreen() {
           );
         }}
         ListFooterComponent={
-          datePreset === 'ALL' && nextCursor ? (
+          !isCashierTotalsHidden && datePreset === 'ALL' && nextCursor ? (
             <Pressable
               onPress={() => void handleLoadMore()}
               disabled={loadingMore}
@@ -2439,7 +2487,7 @@ export default function HistoryScreen() {
                         </View>
 
                         <View style={styles.monthOptionRight}>
-                          {appStat.count > 0 ? (
+                          {!isCashierTotalsHidden && appStat.count > 0 ? (
                             <View style={styles.monthStatCol}>
                               <Text
                                 style={[

@@ -42,7 +42,7 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanMeta
     annualSavingsVsMonthly: 0,
     features: [
       'Instant UPI voice alerts on your phone',
-      'All 8 Indian languages & custom voices',
+      'All 11 Indian languages & clear Male/Female voices',
       'Multi-cashier real-time shop sync',
       'Zero setup charges • Cancel anytime',
     ],
@@ -59,7 +59,7 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanMeta
     annualSavingsVsMonthly: 0,
     features: [
       'Unlimited UPI payment announcements',
-      'All 8 regional languages & speed presets',
+      'All 11 regional languages & speed presets',
       'Multi-cashier live sync & test ring',
       'Full payment reports & CSV exports',
     ],

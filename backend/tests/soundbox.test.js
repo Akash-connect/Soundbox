@@ -4,6 +4,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import { SoundboxStore } from '../src/store.js';
+import { PostgresSoundboxStore } from '../src/pgStore.js';
 import { SoundboxWsHub } from '../src/wsHub.js';
 import { createApp } from '../src/app.js';
 import { verifyJwt } from '../src/auth.js';
@@ -77,13 +78,13 @@ test('OTP onboarding, owner session, cashier pairing, ingest sync, and revocatio
     const unauthRes = await fetch(`${srv.baseUrl}/api/transactions?merchantId=shop-1`);
     assert.equal(unauthRes.status, 401);
 
-    // Direct session creation blocked when requireOtpOnboarding=true for unclaimed merchant
+    // Direct session creation blocked when unauthenticated with allowUnauthenticatedDemo=false
     const blockedOnboard = await fetch(`${srv.baseUrl}/api/auth/session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ merchantId: 'shop-1', ownerPin: '2580' }),
     });
-    assert.equal(blockedOnboard.status, 403);
+    assert.equal(blockedOnboard.status, 401);
 
     // Request OTP & verify OTP to onboard shop-1
     const otpReq = await fetch(`${srv.baseUrl}/api/auth/otp/request`, {
@@ -483,7 +484,8 @@ test('Fixed non-expiring pairing code shares full QR profile across accounts in 
     });
     assert.equal(createRes.status, 200);
     const created = await createRes.json();
-    assert.match(created.merchant.pairingCode, /^\d{6}$/);
+    assert.equal(created.status, undefined);
+    assert.match(created.merchant.pairingCode, /^[a-z]{2}\d{4}$/);
     assert.equal(created.merchant.pairingCodeExpiresAt, null);
     assert.equal(created.merchant.rawQrUri, rawQrUri);
     assert.equal(created.merchant.linkedAccountLast4, '4321');
@@ -822,7 +824,7 @@ test('Admin registration with mobile & password + two-role login (Admin phone/pa
     assert.equal(regData.merchant.ownerPhone, '+919876501234');
     assert.equal(regData.merchant.ownerPasswordHash, undefined);
     assert.equal(regData.device.role, 'owner');
-    assert.match(regData.merchant.pairingCode, /^\d{6}$/);
+    assert.match(regData.merchant.pairingCode, /^[a-z]{2}\d{4}$/);
 
     // Duplicate mobile registration rejected with 409
     const dupPhoneCheck = await fetch(`${srv.baseUrl}/api/auth/check-mobile`, {
@@ -1912,5 +1914,407 @@ test('does not auto-create trial subscriptions when enableTrialSubscriptions is 
     assert.equal(subData.subscription, null);
   } finally {
     await srv.close();
+  }
+});
+
+test('per-cashier Hide Total Revenue toggle restricts totals, history window, CSV export, and broadcasts live', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  try {
+    // 1. Register merchant QR & Owner
+    const qrRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'counterlockmart@ptyes',
+        businessName: 'Counter Lock Mart',
+        branchNote: 'Main Counter',
+      }),
+    });
+    assert.equal(qrRes.status, 200);
+    const owner = await qrRes.json();
+
+    // Seed one old transaction (>48h ago) and one recent transaction (now)
+    const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+    const recentDate = new Date().toISOString();
+
+    const oldIngest = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        amount: 2500,
+        payerName: 'Old Customer',
+        appName: 'Google Pay',
+        utr: 'UTRHIDETOTALSOLD01',
+        createdAt: oldDate,
+      }),
+    });
+    assert.equal(oldIngest.status, 201);
+
+    const newIngest = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        amount: 150,
+        payerName: 'Counter Customer',
+        appName: 'PhonePe',
+        utr: 'UTRHIDETOTALSNEW01',
+        createdAt: recentDate,
+      }),
+    });
+    assert.equal(newIngest.status, 201);
+
+    // 2. Pair two cashiers on the same shop: Cashier A (will be hidden) and Cashier B (remains full access)
+    const pairARes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: owner.merchant.pairingCode,
+        cashierPhone: '9876543212',
+        deviceName: 'Counter Locked Phone',
+        installationId: 'inst_hide_totals_a',
+      }),
+    });
+    assert.equal(pairARes.status, 200);
+    const cashierA = await pairARes.json();
+    assert.equal(cashierA.device.hideTotals, false);
+
+    const pairBRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: owner.merchant.pairingCode,
+        cashierPhone: '9876543213',
+        deviceName: 'Manager Staff Phone',
+        installationId: 'inst_hide_totals_b',
+      }),
+    });
+    assert.equal(pairBRes.status, 200);
+    const cashierB = await pairBRes.json();
+
+    // Cashier A connects over WebSocket
+    const wsA = new WebSocket(
+      `${srv.wsUrl}?merchantId=${cashierA.merchant.merchantId}&deviceId=${cashierA.device.deviceId}&role=cashier&token=${encodeURIComponent(cashierA.token)}`
+    );
+    await new Promise((r) => wsA.once('open', r));
+    const eventsA = [];
+    wsA.on('message', (raw) => eventsA.push(JSON.parse(raw.toString())));
+
+    // 3. Cashier cannot toggle settings themselves (ownerOnly -> 403)
+    const forbiddenToggle = await fetch(
+      `${srv.baseUrl}/api/devices/${cashierA.device.deviceId}/settings`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cashierA.token}`,
+        },
+        body: JSON.stringify({
+          merchantId: owner.merchant.merchantId,
+          hideTotals: true,
+        }),
+      }
+    );
+    assert.equal(forbiddenToggle.status, 403);
+
+    // 4. Owner turns ON Hide Total Revenue for Cashier A only
+    const enableRes = await fetch(
+      `${srv.baseUrl}/api/devices/${cashierA.device.deviceId}/settings`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${owner.token}`,
+        },
+        body: JSON.stringify({
+          merchantId: owner.merchant.merchantId,
+          hideTotals: true,
+        }),
+      }
+    );
+    assert.equal(enableRes.status, 200);
+    const enableData = await enableRes.json();
+    assert.equal(enableData.device.hideTotals, true);
+
+    await new Promise((r) => setTimeout(r, 80));
+    const settingsEvent = eventsA.find((e) => e.type === 'DEVICE_SETTINGS_UPDATED');
+    assert.ok(settingsEvent);
+    assert.equal(settingsEvent.hideTotals, true);
+
+    // 5. Cashier A sees zeroed summary, recent <=24h transaction only, and CSV export is 403
+    const txResA = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(owner.merchant.merchantId)}&from=${encodeURIComponent(oldDate)}`,
+      { headers: { Authorization: `Bearer ${cashierA.token}` } }
+    );
+    assert.equal(txResA.status, 200);
+    const txDataA = await txResA.json();
+    assert.equal(txDataA.summary.totalsHidden, true);
+    assert.equal(txDataA.summary.todayTotal, 0);
+    assert.equal(txDataA.summary.allTimeTotal, 0);
+    assert.equal(txDataA.transactions.length, 1);
+    assert.equal(txDataA.transactions[0].amount, 150);
+
+    const exportResA = await fetch(
+      `${srv.baseUrl}/api/transactions/export?merchantId=${encodeURIComponent(owner.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${cashierA.token}` } }
+    );
+    assert.equal(exportResA.status, 403);
+
+    // Assignment endpoint reflects hideTotals=true
+    const assignCheckA = await fetch(`${srv.baseUrl}/api/cashier/assignment`, {
+      headers: { Authorization: `Bearer ${cashierA.token}` },
+    });
+    assert.equal(assignCheckA.status, 200);
+    assert.equal((await assignCheckA.json()).device.hideTotals, true);
+
+    // 6. Cashier B still sees full totals, both transactions, and can export CSV
+    const txResB = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(owner.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${cashierB.token}` } }
+    );
+    assert.equal(txResB.status, 200);
+    const txDataB = await txResB.json();
+    assert.equal(txDataB.summary.allTimeTotal, 2650);
+    assert.equal(txDataB.transactions.length, 2);
+
+    const exportResB = await fetch(
+      `${srv.baseUrl}/api/transactions/export?merchantId=${encodeURIComponent(owner.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${cashierB.token}` } }
+    );
+    assert.equal(exportResB.status, 200);
+
+    // 7. Owner unlocks Cashier A -> Cashier A immediately regains full totals & CSV export
+    const disableRes = await fetch(
+      `${srv.baseUrl}/api/devices/${cashierA.device.deviceId}/settings`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${owner.token}`,
+        },
+        body: JSON.stringify({
+          merchantId: owner.merchant.merchantId,
+          hideTotals: false,
+        }),
+      }
+    );
+    assert.equal(disableRes.status, 200);
+    assert.equal((await disableRes.json()).device.hideTotals, false);
+
+    const unlockedTxA = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(owner.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${cashierA.token}` } }
+    );
+    assert.equal(unlockedTxA.status, 200);
+    assert.equal((await unlockedTxA.json()).summary.allTimeTotal, 2650);
+
+    wsA.close();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Admin login reactivates revoked/cashier-restricted deviceId and prioritizes passworded merchant rows', async () => {
+  const srv = await startTestServer({
+    allowUnauthenticatedDemo: false,
+    requireOtpOnboarding: false,
+  });
+
+  try {
+    // 1. Register an Admin account cleanly
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Jisnu Store',
+        phone: '9325174465',
+        password: '123456',
+        language: 'en-IN',
+        vpa: '9325174465@ptyes',
+        deviceName: 'Admin Primary Phone',
+        installationId: 'inst_admin_primary_1',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const regData = await regRes.json();
+
+    // Seed one historical transaction
+    const ingestRes = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regData.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: regData.merchant.merchantId,
+        amount: 420,
+        payerName: 'Ramesh',
+        appName: 'PhonePe',
+        source: 'android-notification',
+        utr: 'UTRADMINLOGIN001',
+      }),
+    });
+    assert.equal(ingestRes.status, 201);
+
+    // 2. Simulate an older deviceId that was previously revoked and had hideTotals=true as cashier
+    srv.store.data.devices.dev_revoked_cashier_1 = {
+      deviceId: 'dev_revoked_cashier_1',
+      merchantId: regData.merchant.merchantId,
+      deviceName: 'Old Cashier Phone',
+      role: 'cashier',
+      cashierPhone: '+919999888877',
+      installationId: 'inst_old_cashier_1',
+      hideTotals: true,
+      revoked: true,
+      lastSeenAt: new Date(Date.now() - 86_400_000).toISOString(),
+    };
+
+    // Also simulate a newer secondary passwordless row carrying the same ownerPhone
+    srv.store.data.merchants.qr_secondary_no_pw = {
+      merchantId: 'qr_secondary_no_pw',
+      businessName: 'Secondary No-Pass Row',
+      vpa: 'secondary@ybl',
+      merchantCode: '',
+      language: 'hi-IN',
+      pairingCode: 'ab1234',
+      pairingCodeExpiresAt: null,
+      ownerPhone: '+919325174465',
+      ownerPasswordHash: null,
+      updatedAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    // 3. Admin logs in passing the previously revoked/restricted deviceId
+    const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '9325174465',
+        password: '123456',
+        deviceId: 'dev_revoked_cashier_1',
+        installationId: 'inst_admin_relogin_2',
+        deviceName: 'Admin Relogin Phone',
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginData = await loginRes.json();
+    assert.equal(loginData.merchant.merchantId, regData.merchant.merchantId);
+    assert.equal(loginData.device.revoked, false);
+    assert.equal(loginData.device.role, 'owner');
+    assert.equal(loginData.device.hideTotals, false);
+
+    // 4. Immediately fetch history using the issued token -> must return 200 and full totals
+    const txRes = await fetch(
+      `${srv.baseUrl}/api/transactions?merchantId=${encodeURIComponent(loginData.merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${loginData.token}` } }
+    );
+    assert.equal(txRes.status, 200);
+    const txData = await txRes.json();
+    assert.equal(txData.transactions.length, 1);
+    assert.equal(txData.summary.allTimeTotal, 420);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('PostgresSoundboxStore SQL prioritizes passworded merchant and clears revoked/hideTotals on owner upsert', async () => {
+  const executedQueries = [];
+  const fakePgStore = {
+    _withMerchantWriteLock: (_merchantId, fn) => fn(),
+    pool: {
+      query: async (sql, params) => {
+        executedQueries.push({ sql: String(sql), params });
+        if (String(sql).includes('INSERT INTO devices')) {
+          return {
+            rows: [
+              {
+                device_id: params[0],
+                merchant_id: params[1],
+                device_name: params[2],
+                role: params[3],
+                cashier_phone: null,
+                installation_id: params[5],
+                hide_totals: false,
+                revoked: false,
+                last_seen_at: new Date(),
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    },
+  };
+
+  await PostgresSoundboxStore.prototype.findMerchantByPhone.call(fakePgStore, '9325174465');
+  assert.match(
+    executedQueries[0].sql,
+    /ORDER BY \(owner_password_hash IS NOT NULL\) DESC, updated_at DESC/
+  );
+
+  await PostgresSoundboxStore.prototype.registerDevice.call(fakePgStore, {
+    deviceId: 'dev_old_revoked',
+    installationId: 'inst_new_1',
+    merchantId: 'qr_123',
+    deviceName: 'Admin Phone',
+    role: 'owner',
+  });
+  const upsertQuery = executedQueries.find((q) => q.sql.includes('INSERT INTO devices'));
+  assert.ok(upsertQuery);
+  assert.match(upsertQuery.sql, /revoked = FALSE/);
+  assert.match(upsertQuery.sql, /hide_totals = CASE/);
+});
+
+test('Database quota errors (53000) return HTTP 503 cleanly on login and transactions', async () => {
+  const quotaErr = Object.assign(
+    new Error('Your account or project has exceeded the quota. Upgrade your plan to increase limits.'),
+    { code: '53000' }
+  );
+  const failingStore = {
+    findMerchantByPhone: async () => {
+      throw quotaErr;
+    },
+    isDeviceRevoked: async () => false,
+    getDeviceById: async () => null,
+    getTransactions: async () => {
+      throw quotaErr;
+    },
+    getDailySummary: async () => {
+      throw quotaErr;
+    },
+    listDevices: async () => [],
+  };
+  const app = createApp({
+    store: failingStore,
+    wsHub: null,
+    config: {
+      enableExpoPush: false,
+      jwtSecret: TEST_JWT_SECRET,
+      allowUnauthenticatedDemo: true,
+    },
+  });
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '9325174465', password: '123456' }),
+    });
+    assert.equal(loginRes.status, 503);
+    const loginBody = await loginRes.json();
+    assert.match(loginBody.error, /temporarily unavailable/i);
+
+    const txRes = await fetch(`${baseUrl}/api/transactions?merchantId=qr_test`);
+    assert.equal(txRes.status, 503);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });

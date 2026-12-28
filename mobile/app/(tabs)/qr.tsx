@@ -38,6 +38,7 @@ import { QrScannerModal } from '@/src/components/QrScannerModal';
 export default function QrStandeeScreen() {
   const {
     isSignedIn,
+    isCashierTotalsHidden,
     theme,
     merchant,
     settings,
@@ -92,6 +93,7 @@ export default function QrStandeeScreen() {
   const qrSwipeResponder = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, gesture) =>
+        !isCashier &&
         swipeStateRef.current.savedQrs.length > 1 &&
         Math.abs(gesture.dx) > 18 &&
         Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4,
@@ -315,8 +317,8 @@ export default function QrStandeeScreen() {
         </View>
       ) : (
         <>
-          {/* Multi-QR Switcher (accessible to Admin & Cashier) */}
-          {savedQrs.length > 0 ? (
+          {/* Multi-QR Switcher (Admin only — Cashiers stay locked to their assigned QR) */}
+          {!isCashier && savedQrs.length > 0 ? (
             <View style={styles.multiQrWrap}>
               <View style={styles.multiQrHeader}>
                 <Text style={[styles.multiQrTitle, { color: theme.textSecondary }]}>
@@ -366,6 +368,10 @@ export default function QrStandeeScreen() {
                       <Pressable
                         onPress={() => {
                           if (isActive) return;
+                          if (isCashierTotalsHidden) {
+                            showToast('QR switching is locked by Shop Admin', 'info');
+                            return;
+                          }
                           void Haptics.selectionAsync().catch(() => { });
                           void switchActiveQr(item.id)
                             .then(() => showToast(`Switched QR to ${item.vpa}`, 'success'))

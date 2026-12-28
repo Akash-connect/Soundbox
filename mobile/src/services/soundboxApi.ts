@@ -738,6 +738,34 @@ export async function fetchCashierAssignmentOnServer(
   return data;
 }
 
+export async function updateCashierDeviceSettingsOnServer(
+  baseUrl: string,
+  payload: {
+    deviceId: string;
+    merchantId: string;
+    hideTotals: boolean;
+  },
+  token?: string | null
+): Promise<{ ok: boolean; device: RegisteredDevice }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(
+    `${cleanUrl}/api/devices/${encodeURIComponent(payload.deviceId)}/settings`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        merchantId: payload.merchantId,
+        hideTotals: payload.hideTotals,
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Could not update cashier settings (${res.status})`);
+  }
+  return data;
+}
+
 export async function triggerSimulatedPayment(
   baseUrl: string,
   payload: {

@@ -100,12 +100,47 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
   app.use('/api/', apiLimiter);
 
+  const DB_UNAVAILABLE_CODES = new Set([
+    '53000', // PostgreSQL insufficient resources / Neon quota exceeded
+    '53300', // Too many connections
+    '57P01',
+    '57P02',
+    '57P03',
+    '08000',
+    '08003',
+    '08006',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'ENOTFOUND',
+  ]);
+
+  function isDatabaseUnavailableError(err) {
+    if (!err) return false;
+    if (err.code && DB_UNAVAILABLE_CODES.has(String(err.code))) return true;
+    const msg = String(err.message || '');
+    return /exceeded the quota|too many clients|connection terminated|timeout expired/i.test(msg);
+  }
+
+  function sendRouteError(res, err, fallbackStatus = 400) {
+    if (isDatabaseUnavailableError(err)) {
+      logger.error({ err: err?.message, code: err?.code }, 'Database unavailable');
+      return res.status(503).json({
+        error: 'Cloud database temporarily unavailable. Please retry in a moment.',
+      });
+    }
+    return res.status(err?.statusCode || fallbackStatus).json({
+      error: err?.message || 'Request failed',
+    });
+  }
+
   const deviceTouchCache = new Map();
   function touchDeviceThrottled(deviceId) {
     if (!deviceId || typeof store.touchDevice !== 'function') return;
     const now = Date.now();
     const prev = deviceTouchCache.get(deviceId) || 0;
-    if (now - prev < 60_000) return;
+    // Update DB last_seen_at at most once per hour on active HTTP traffic
+    // so Neon Free Tier compute can auto-suspend during idle periods.
+    if (now - prev < 3_600_000) return;
     deviceTouchCache.set(deviceId, now);
     if (deviceTouchCache.size > 5000) {
       deviceTouchCache.clear();
@@ -132,6 +167,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
             ...decoded,
             merchantId: liveDevice.merchantId,
             role: 'cashier',
+            hideTotals: Boolean(liveDevice.hideTotals),
           };
         }
         return decoded;
@@ -142,6 +178,10 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       touchDeviceThrottled(decoded.deviceId);
     }
     return decoded;
+  }
+
+  function isCashierTotalsHidden(req) {
+    return Boolean(req.auth && req.auth.role === 'cashier' && req.auth.hideTotals);
   }
 
   function requireMerchantAccess(req, res, targetMerchantId, { ownerOnly = false } = {}) {
@@ -286,7 +326,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       }
       res.json({ available: true, phone: normalized });
     } catch (err) {
-      res.status(400).json({ error: err.message });
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -347,7 +387,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
       res.status(201).json({ merchant, device, token, subscription });
     } catch (err) {
-      res.status(err.statusCode || 400).json({ error: err.message });
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -400,7 +440,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
       res.json({ merchant, device, token, subscription });
     } catch (err) {
-      res.status(err.statusCode || 400).json({ error: err.message });
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -515,7 +555,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       if (!cleanMerchantId) {
         return res.status(400).json({ error: 'merchantId is required' });
       }
-      if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
+      if (req.auth && (req.auth.merchantId !== cleanMerchantId || req.auth.role !== 'owner')) {
+        return res.status(403).json({ error: 'Forbidden for this merchant' });
+      }
+      const authRec = await store.getMerchantAuthRecord(cleanMerchantId);
+      const normalized = normalizeMobileNumber(phone);
+      if (authRec?.owner_phone && normalized && authRec.owner_phone !== normalized) {
+        return res.status(403).json({
+          error: 'This merchant ID is bound to a different owner mobile number',
+        });
+      }
       const result = await otp.requestOtp({ phone, merchantId: cleanMerchantId });
       res.json(result);
     } catch (err) {
@@ -539,7 +588,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       if (!cleanMerchantId) {
         return res.status(400).json({ error: 'merchantId is required' });
       }
-      if (!requireMerchantAccess(req, res, cleanMerchantId)) return;
+      if (req.auth && (req.auth.merchantId !== cleanMerchantId || req.auth.role !== 'owner')) {
+        return res.status(403).json({ error: 'Forbidden for this merchant' });
+      }
       const verified = await otp.verifyOtp({
         phone,
         otp: code,
@@ -581,7 +632,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
       res.json({ merchant, device, token });
     } catch (err) {
-      res.status(400).json({ error: err.message });
+      sendRouteError(res, err, 400);
     }
   });
 
@@ -1001,6 +1052,51 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     res.json(payload);
   });
 
+  app.post('/api/devices/:deviceId/settings', async (req, res) => {
+    const { merchantId, hideTotals } = req.body || {};
+    const cleanMerchantId = String(merchantId || req.auth?.merchantId || '').trim();
+    const targetDeviceId = String(req.params.deviceId || '').trim();
+    if (!cleanMerchantId || !targetDeviceId) {
+      return res.status(400).json({ error: 'merchantId and deviceId are required' });
+    }
+    if (!requireMerchantAccess(req, res, cleanMerchantId, { ownerOnly: true })) return;
+    if (typeof hideTotals !== 'boolean') {
+      return res.status(400).json({ error: 'hideTotals boolean is required' });
+    }
+
+    const existingDevice =
+      typeof store.getDeviceById === 'function'
+        ? await store.getDeviceById(targetDeviceId)
+        : null;
+    if (
+      !existingDevice ||
+      existingDevice.revoked ||
+      existingDevice.merchantId !== cleanMerchantId
+    ) {
+      return res.status(404).json({ error: 'Cashier device not found on this QR' });
+    }
+    if (existingDevice.role !== 'cashier') {
+      return res.status(400).json({ error: 'Only cashier device settings can be updated' });
+    }
+
+    const updatedDevice =
+      typeof store.updateDeviceSettings === 'function'
+        ? await store.updateDeviceSettings(cleanMerchantId, targetDeviceId, { hideTotals })
+        : null;
+    if (!updatedDevice) {
+      return res.status(404).json({ error: 'Could not update cashier device settings' });
+    }
+
+    if (wsHub && typeof wsHub.notifyDeviceSettingsUpdated === 'function') {
+      wsHub.notifyDeviceSettingsUpdated(updatedDevice.deviceId, {
+        device: updatedDevice,
+        hideTotals: Boolean(updatedDevice.hideTotals),
+      });
+    }
+
+    res.json({ ok: true, device: updatedDevice });
+  });
+
   app.get('/api/cashier/assignment', async (req, res) => {
     const deviceId = String(req.auth?.deviceId || req.query.deviceId || '').trim();
     if (!req.auth && !allowUnauthenticatedDemo) {
@@ -1095,16 +1191,49 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const to = req.query.to ? String(req.query.to) : undefined;
     const search = req.query.search ? String(req.query.search) : undefined;
 
+    const totalsHidden = isCashierTotalsHidden(req);
+    let effectiveFrom = from;
+    let effectiveLimit = limit;
+    let effectiveCursor = cursor;
+    if (totalsHidden) {
+      const minFromMs = Date.now() - 24 * 60 * 60 * 1000;
+      const parsedFrom = from ? new Date(from).getTime() : NaN;
+      effectiveFrom = new Date(
+        Number.isFinite(parsedFrom) ? Math.max(parsedFrom, minFromMs) : minFromMs
+      ).toISOString();
+      effectiveLimit = Math.min(50, Math.max(1, limit || 50));
+      effectiveCursor = null;
+    }
+
     const [txResult, summary, registeredDevices] = await Promise.all([
-      store.getTransactions(merchantId, { limit, cursor, appName, branchNote, from, to, search }),
-      store.getDailySummary(merchantId),
+      store.getTransactions(merchantId, {
+        limit: effectiveLimit,
+        cursor: effectiveCursor,
+        appName,
+        branchNote,
+        from: effectiveFrom,
+        to,
+        search,
+      }),
+      totalsHidden ? Promise.resolve(null) : store.getDailySummary(merchantId),
       store.listDevices(merchantId),
     ]);
     const connectedDevices = wsHub ? wsHub.getConnectedDevices(merchantId) : [];
+    const safeSummary = totalsHidden
+      ? {
+          todayTotal: 0,
+          todayCount: 0,
+          allTimeTotal: 0,
+          allTimeCount: 0,
+          byApp: {},
+          latestTransaction: txResult.transactions[0] || null,
+          totalsHidden: true,
+        }
+      : summary;
     res.json({
       transactions: txResult.transactions,
-      nextCursor: txResult.nextCursor,
-      summary,
+      nextCursor: totalsHidden ? null : txResult.nextCursor,
+      summary: safeSummary,
       connectedDevices,
       registeredDevices,
     });
@@ -1114,6 +1243,11 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const merchantId = String(req.query.merchantId || req.auth?.merchantId || '').trim();
     if (!merchantId) return res.status(400).json({ error: 'merchantId is required' });
     if (!requireMerchantAccess(req, res, merchantId)) return;
+    if (isCashierTotalsHidden(req)) {
+      return res.status(403).json({
+        error: 'Payment export is restricted by the shop owner',
+      });
+    }
 
     const appName = req.query.appName ? String(req.query.appName) : 'ALL';
     const branchNote = req.query.branchNote ? String(req.query.branchNote) : 'ALL';
@@ -1778,7 +1912,12 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.use((err, _req, res, _next) => {
-    logger.error({ err: err.message, stack: err.stack }, 'Unhandled API error');
+    logger.error({ err: err.message, code: err.code, stack: err.stack }, 'Unhandled API error');
+    if (isDatabaseUnavailableError(err)) {
+      return res.status(503).json({
+        error: 'Cloud database temporarily unavailable. Please retry in a moment.',
+      });
+    }
     res.status(500).json({ error: 'Internal server error' });
   });
 
