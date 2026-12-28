@@ -2025,16 +2025,15 @@ class SoundboxForegroundService : Service() {
                 if (isDestroyed || !UpiNotificationModule.isSoundboxActive(applicationContext)) {
                     return@scheduleWithFixedDelay
                 }
-                if (currentWsState == "connected") {
-                    return@scheduleWithFixedDelay
-                }
                 val now = System.currentTimeMillis()
-                if (now - lastCatchUpAttemptAtMs >= 45000L) {
+                val wsConnected = currentWsState == "connected"
+                val intervalMs = if (wsConnected) 12000L else 5000L
+                if (now - lastCatchUpAttemptAtMs >= intervalMs) {
                     catchUpMissedPaymentsAsync()
                 }
             } catch (_: Exception) {
             }
-        }, 15L, 15L, TimeUnit.SECONDS)
+        }, 4L, 4L, TimeUnit.SECONDS)
     }
 
     fun scheduleReconnectNow(resetBackoff: Boolean = true) {

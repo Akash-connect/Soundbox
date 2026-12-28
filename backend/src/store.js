@@ -177,17 +177,10 @@ export class SoundboxStore {
   async findMerchantByPhone(phone) {
     const normalized = normalizeMobileNumber(phone);
     if (!normalized) return null;
-    const matches = Object.values(this.data.merchants).filter(
+    const match = Object.values(this.data.merchants).find(
       (m) => m.ownerPhone && (m.ownerPhone === normalized || normalizeMobileNumber(m.ownerPhone) === normalized)
     );
-    if (matches.length === 0) return null;
-    const sorted = [...matches].sort((a, b) => {
-      const aHasPw = a.ownerPasswordHash ? 1 : 0;
-      const bHasPw = b.ownerPasswordHash ? 1 : 0;
-      if (aHasPw !== bHasPw) return bHasPw - aHasPw;
-      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
-    });
-    return sanitizeMerchant(sorted[0]);
+    return sanitizeMerchant(match || null);
   }
 
   async registerAdminAccount({
@@ -632,12 +625,9 @@ export class SoundboxStore {
       merchantId,
       deviceName: cleanName,
       role: cleanRole,
-      cashierPhone:
-        cleanRole === 'owner'
-          ? null
-          : cleanCashierPhone || prev?.cashierPhone || null,
+      cashierPhone: cleanCashierPhone || prev?.cashierPhone || null,
       installationId: cleanInstallId || prev?.installationId || null,
-      hideTotals: cleanRole === 'owner' ? false : Boolean(prev?.hideTotals),
+      hideTotals: Boolean(prev?.hideTotals),
       revoked: false,
       lastSeenAt: new Date().toISOString(),
     };

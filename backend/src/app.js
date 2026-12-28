@@ -100,47 +100,12 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
   app.use('/api/', apiLimiter);
 
-  const DB_UNAVAILABLE_CODES = new Set([
-    '53000', // PostgreSQL insufficient resources / Neon quota exceeded
-    '53300', // Too many connections
-    '57P01',
-    '57P02',
-    '57P03',
-    '08000',
-    '08003',
-    '08006',
-    'ECONNREFUSED',
-    'ETIMEDOUT',
-    'ENOTFOUND',
-  ]);
-
-  function isDatabaseUnavailableError(err) {
-    if (!err) return false;
-    if (err.code && DB_UNAVAILABLE_CODES.has(String(err.code))) return true;
-    const msg = String(err.message || '');
-    return /exceeded the quota|too many clients|connection terminated|timeout expired/i.test(msg);
-  }
-
-  function sendRouteError(res, err, fallbackStatus = 400) {
-    if (isDatabaseUnavailableError(err)) {
-      logger.error({ err: err?.message, code: err?.code }, 'Database unavailable');
-      return res.status(503).json({
-        error: 'Cloud database temporarily unavailable. Please retry in a moment.',
-      });
-    }
-    return res.status(err?.statusCode || fallbackStatus).json({
-      error: err?.message || 'Request failed',
-    });
-  }
-
   const deviceTouchCache = new Map();
   function touchDeviceThrottled(deviceId) {
     if (!deviceId || typeof store.touchDevice !== 'function') return;
     const now = Date.now();
     const prev = deviceTouchCache.get(deviceId) || 0;
-    // Update DB last_seen_at at most once per hour on active HTTP traffic
-    // so Neon Free Tier compute can auto-suspend during idle periods.
-    if (now - prev < 3_600_000) return;
+    if (now - prev < 60_000) return;
     deviceTouchCache.set(deviceId, now);
     if (deviceTouchCache.size > 5000) {
       deviceTouchCache.clear();
@@ -326,7 +291,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       }
       res.json({ available: true, phone: normalized });
     } catch (err) {
-      sendRouteError(res, err, 400);
+      res.status(400).json({ error: err.message });
     }
   });
 
@@ -387,7 +352,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
       res.status(201).json({ merchant, device, token, subscription });
     } catch (err) {
-      sendRouteError(res, err, 400);
+      res.status(err.statusCode || 400).json({ error: err.message });
     }
   });
 
@@ -440,7 +405,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
       res.json({ merchant, device, token, subscription });
     } catch (err) {
-      sendRouteError(res, err, 400);
+      res.status(err.statusCode || 400).json({ error: err.message });
     }
   });
 
@@ -632,7 +597,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
 
       res.json({ merchant, device, token });
     } catch (err) {
-      sendRouteError(res, err, 400);
+      res.status(400).json({ error: err.message });
     }
   });
 
@@ -1912,12 +1877,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
   });
 
   app.use((err, _req, res, _next) => {
-    logger.error({ err: err.message, code: err.code, stack: err.stack }, 'Unhandled API error');
-    if (isDatabaseUnavailableError(err)) {
-      return res.status(503).json({
-        error: 'Cloud database temporarily unavailable. Please retry in a moment.',
-      });
-    }
+    logger.error({ err: err.message, stack: err.stack }, 'Unhandled API error');
     res.status(500).json({ error: 'Internal server error' });
   });
 

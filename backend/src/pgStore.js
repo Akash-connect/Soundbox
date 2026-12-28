@@ -202,40 +202,6 @@ export class PostgresSoundboxStore {
         ON devices (merchant_id, installation_id)
         WHERE installation_id IS NOT NULL;
 
-      -- Purge legacy hardcoded demo merchant if it holds zero real transactions/subscriptions
-      DELETE FROM merchants m
-      WHERE m.merchant_id = 'demo-merchant'
-        AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.merchant_id = m.merchant_id)
-        AND NOT EXISTS (SELECT 1 FROM subscription_invoices si WHERE si.merchant_id = m.merchant_id);
-
-      -- Deduplicate historical duplicate devices keeping newest row per unique device identity
-      DELETE FROM devices
-      WHERE device_id NOT IN (
-        SELECT DISTINCT ON (
-          merchant_id,
-          revoked,
-          role,
-          COALESCE(
-            NULLIF(TRIM(installation_id), ''),
-            NULLIF(LOWER(TRIM(cashier_phone)), ''),
-            LOWER(TRIM(device_name))
-          )
-        )
-          device_id
-        FROM devices
-        ORDER BY
-          merchant_id,
-          revoked,
-          role,
-          COALESCE(
-            NULLIF(TRIM(installation_id), ''),
-            NULLIF(LOWER(TRIM(cashier_phone)), ''),
-            LOWER(TRIM(device_name))
-          ),
-          last_seen_at DESC,
-          created_at DESC
-      );
-
       CREATE TABLE IF NOT EXISTS push_tokens (
         id SERIAL PRIMARY KEY,
         merchant_id TEXT NOT NULL REFERENCES merchants(merchant_id) ON DELETE CASCADE,
@@ -294,6 +260,59 @@ export class PostgresSoundboxStore {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_inv_ext_pay
         ON subscription_invoices (merchant_id, external_payment_id)
         WHERE external_payment_id IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS account_deletion_requests (
+        id TEXT PRIMARY KEY,
+        phone TEXT NOT NULL,
+        vpa TEXT,
+        scope TEXT NOT NULL,
+        reason TEXT,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS admin_audit_logs (
+        id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      -- Purge legacy hardcoded demo merchant after all dependent tables exist
+      DELETE FROM merchants m
+      WHERE m.merchant_id = 'demo-merchant'
+        AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.merchant_id = m.merchant_id)
+        AND NOT EXISTS (SELECT 1 FROM subscription_invoices si WHERE si.merchant_id = m.merchant_id);
+
+      -- Deduplicate historical duplicate devices keeping newest row per unique device identity
+      DELETE FROM devices
+      WHERE device_id NOT IN (
+        SELECT DISTINCT ON (
+          merchant_id,
+          revoked,
+          role,
+          COALESCE(
+            NULLIF(TRIM(installation_id), ''),
+            NULLIF(LOWER(TRIM(cashier_phone)), ''),
+            LOWER(TRIM(device_name))
+          )
+        )
+          device_id
+        FROM devices
+        ORDER BY
+          merchant_id,
+          revoked,
+          role,
+          COALESCE(
+            NULLIF(TRIM(installation_id), ''),
+            NULLIF(LOWER(TRIM(cashier_phone)), ''),
+            LOWER(TRIM(device_name))
+          ),
+          last_seen_at DESC,
+          created_at DESC
+      );
     `);
 
     const legacyLocalRes = await this.pool.query(
@@ -461,7 +480,7 @@ export class PostgresSoundboxStore {
     const res = await this.pool.query(
       `SELECT * FROM merchants
        WHERE owner_phone = $1 OR owner_phone = $2
-       ORDER BY (owner_password_hash IS NOT NULL) DESC, updated_at DESC
+       ORDER BY updated_at DESC
        LIMIT 1`,
       [normalized, bareTen]
     );
@@ -1055,23 +1074,15 @@ export class PostgresSoundboxStore {
 
       const res = await this.pool.query(
         `INSERT INTO devices (
-           device_id, merchant_id, device_name, role, cashier_phone, installation_id, hide_totals, revoked, last_seen_at
+           device_id, merchant_id, device_name, role, cashier_phone, installation_id, revoked, last_seen_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, FALSE, FALSE, NOW())
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE, NOW())
          ON CONFLICT (device_id) DO UPDATE SET
            merchant_id = EXCLUDED.merchant_id,
            device_name = EXCLUDED.device_name,
            role = EXCLUDED.role,
-           cashier_phone = CASE
-             WHEN EXCLUDED.role = 'owner' THEN NULL
-             ELSE COALESCE(EXCLUDED.cashier_phone, devices.cashier_phone)
-           END,
+           cashier_phone = COALESCE(EXCLUDED.cashier_phone, devices.cashier_phone),
            installation_id = COALESCE(EXCLUDED.installation_id, devices.installation_id),
-           hide_totals = CASE
-             WHEN EXCLUDED.role = 'owner' THEN FALSE
-             ELSE devices.hide_totals
-           END,
-           revoked = FALSE,
            last_seen_at = NOW()
          RETURNING *`,
         [finalId, cleanMerchantId, cleanName, cleanRole, cleanCashierPhone, cleanInstallId]

@@ -558,9 +558,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const socketStateRef = useRef<SocketConnectionState>(socketState);
-  socketStateRef.current = socketState;
-  const lastServerRefreshAtRef = useRef<number>(0);
   const autoResolveRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoResolveAttemptRef = useRef(0);
   const pinBlockedVpaRef = useRef('');
@@ -2187,7 +2184,6 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       setIsSyncingInitial(false);
       return;
     }
-    lastServerRefreshAtRef.current = Date.now();
     try {
       let token = authRef.current.token;
       if (currentSettings.deviceRole === 'cashier' && (token || authRef.current.deviceId)) {
@@ -2465,10 +2461,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       const status = Number(err?.status || 0);
       if (status === 401 || status === 403) {
         await persistAuth({ token: null, deviceId: authRef.current.deviceId });
-        setSyncError('Session expired or device access revoked. Please log in again.');
-      } else {
-        setSyncError(err?.message || 'Offline mode (server unreachable)');
       }
+      setSyncError(err?.message || 'Offline mode (server unreachable)');
     } finally {
       setIsSyncingInitial(false);
     }
@@ -2843,19 +2837,17 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     persistAuth,
   ]);
 
-  // Foreground live sync fallback: initial sync on open, plus 45s polling only while WebSocket is disconnected
+  // Foreground live sync fallback: polls server every 5s while app is open so Cashier/Owner never miss payments or history
   useEffect(() => {
     if (!hydrated || !merchant.merchantId || merchant.merchantId.startsWith('local_') || !merchant.vpa.includes('@')) {
       return;
     }
     void refreshFromServer();
     const pollTimer = setInterval(() => {
-      if (AppState.currentState !== 'active') return;
-      if (socketStateRef.current === 'connected') return;
-      if (Date.now() - lastServerRefreshAtRef.current >= 45_000) {
+      if (AppState.currentState === 'active') {
         void refreshFromServer();
       }
-    }, 45_000);
+    }, 5000);
     return () => clearInterval(pollTimer);
   }, [hydrated, merchant.merchantId, merchant.vpa, authSession.token, refreshFromServer]);
 
@@ -3104,9 +3096,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     const appSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         void refreshAndroidDiagnostics();
-        if (Date.now() - lastServerRefreshAtRef.current >= 15_000) {
-          void refreshFromServer();
-        }
+        void refreshFromServer();
         setResolveRetryTick((prev) => prev + 1);
       }
     });
