@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
+import { createIpv4PgPool } from '@/lib/pgPool';
 
 let reqPool: Pool | null = null;
 
@@ -8,11 +9,7 @@ function getOptionalPool(): Pool | null {
   const url = process.env.DATABASE_URL?.trim();
   if (!url) return null;
   if (!reqPool) {
-    reqPool = new Pool({
-      connectionString: url,
-      max: 3,
-      ssl: url.includes('sslmode=disable') ? false : { rejectUnauthorized: false },
-    });
+    reqPool = createIpv4PgPool(url, 3);
   }
   return reqPool;
 }

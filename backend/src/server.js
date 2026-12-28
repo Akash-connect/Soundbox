@@ -1,7 +1,10 @@
 import 'dotenv/config';
+import dns from 'node:dns';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+
+dns.setDefaultResultOrder?.('ipv4first');
 import { fileURLToPath } from 'node:url';
 import Redis from 'ioredis';
 import { SoundboxStore } from './store.js';

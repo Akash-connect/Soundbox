@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
+import net from 'node:net';
 import pg from 'pg';
+
+dns.setDefaultResultOrder?.('ipv4first');
 import {
   deriveFixedPairingCode,
   deriveQrMerchantId,
@@ -84,6 +88,58 @@ function mapTransactionRow(row) {
   };
 }
 
+function ipv4FirstLookup(hostname, options, callback) {
+  if (typeof options === 'function') {
+    callback = options;
+    options = {};
+  }
+  const opts = typeof options === 'number' ? { family: options } : { ...(options || {}) };
+  dns.lookup(hostname, { ...opts, all: true }, (err, addresses) => {
+    if (err) {
+      return callback(err);
+    }
+    const list = Array.isArray(addresses) ? addresses : [];
+    if (list.length === 0) {
+      const notFound = new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+      notFound.code = 'ENOTFOUND';
+      return callback(notFound);
+    }
+    // Prefer IPv4 records when present so IPv6-disabled hosts (e.g. Render) never fail with ENETUNREACH.
+    const ipv4 = opts.family === 6 ? [] : list.filter((entry) => entry.family === 4);
+    const candidates = ipv4.length > 0 ? ipv4 : list;
+    if (opts.all) {
+      return callback(null, candidates);
+    }
+    return callback(null, candidates[0].address, candidates[0].family);
+  });
+}
+
+function createIpv4PreferredSocket() {
+  const socket = new net.Socket();
+  const originalConnect = socket.connect.bind(socket);
+  socket.connect = (portOrOptions, hostOrCb, cb) => {
+    if (typeof portOrOptions === 'object' && portOrOptions !== null) {
+      const opts = { ...portOrOptions };
+      if (typeof opts.host === 'string' && net.isIP(opts.host) === 0 && !opts.lookup) {
+        opts.lookup = ipv4FirstLookup;
+      }
+      return typeof hostOrCb === 'function'
+        ? originalConnect(opts, hostOrCb)
+        : originalConnect(opts);
+    }
+    if (typeof hostOrCb === 'string' && net.isIP(hostOrCb) === 0) {
+      const opts = {
+        port: portOrOptions,
+        host: hostOrCb,
+        lookup: ipv4FirstLookup,
+      };
+      return typeof cb === 'function' ? originalConnect(opts, cb) : originalConnect(opts);
+    }
+    return originalConnect(portOrOptions, hostOrCb, cb);
+  };
+  return socket;
+}
+
 export class PostgresSoundboxStore {
   constructor(databaseUrl) {
     const needsSsl =
@@ -96,6 +152,7 @@ export class PostgresSoundboxStore {
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 15000,
       ssl: needsSsl ? { rejectUnauthorized: true } : undefined,
+      stream: createIpv4PreferredSocket,
     });
     this._merchantWriteLocks = new Map();
   }

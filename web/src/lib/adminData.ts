@@ -1,4 +1,5 @@
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
+import { createIpv4PgPool } from './pgPool';
 
 export type AdminPlanId = 'none' | 'trial' | 'monthly' | 'quarterly' | 'annual';
 export type AdminSubscriptionStatus = 'none' | 'trial' | 'active' | 'cancelled' | 'expired';
@@ -143,11 +144,7 @@ function requirePool(): Pool {
     throw new Error('DATABASE_URL is not configured in web/.env.local or server environment.');
   }
   if (!globalPool) {
-    globalPool = new Pool({
-      connectionString: url,
-      max: 5,
-      ssl: url.includes('sslmode=disable') ? false : { rejectUnauthorized: false },
-    });
+    globalPool = createIpv4PgPool(url, 5);
   }
   return globalPool;
 }
