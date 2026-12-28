@@ -194,7 +194,7 @@ export class RazorpayBillingClient {
     const spec = RAZORPAY_PLAN_CATALOG[key];
     const razorpayPlanId = await this.ensurePlanId(key);
     const startAtSec = startWithTrial
-      ? Math.floor(Date.now() / 1000) + 24 * 60 * 60
+      ? Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60
       : undefined;
 
     const payload = {

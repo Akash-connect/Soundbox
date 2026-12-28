@@ -561,7 +561,7 @@ export async function getAdminDashboardSnapshot(): Promise<AdminDashboardSnapsho
     { planId: 'annual', label: 'Annual Pro' },
     { planId: 'quarterly', label: 'Quarterly Saver' },
     { planId: 'monthly', label: 'Monthly Pro' },
-    { planId: 'trial', label: '1-Day Trial' },
+    { planId: 'trial', label: '7-Day Trial' },
     ...(planCounts.none.count > 0
       ? [{ planId: 'none' as const, label: 'No Plan Assigned' }]
       : []),
@@ -675,7 +675,7 @@ export async function performMerchantAdminAction(input: {
   const now = new Date();
 
   if (input.action === 'extend_trial') {
-    const nextEnd = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const nextEnd = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
     await pool.query(
       `INSERT INTO merchant_subscriptions (
          merchant_id, plan_id, status, billing_mode, preferred_method, autopay_app_id,
@@ -685,8 +685,8 @@ export async function performMerchantAdminAction(input: {
        ON CONFLICT (merchant_id) DO UPDATE SET
          plan_id = 'trial',
          status = 'trial',
-         trial_ends_at = GREATEST(merchant_subscriptions.trial_ends_at, $2::timestamptz) + INTERVAL '1 day',
-         current_period_end = GREATEST(merchant_subscriptions.current_period_end, $2::timestamptz) + INTERVAL '1 day',
+         trial_ends_at = GREATEST(merchant_subscriptions.trial_ends_at, $2::timestamptz) + INTERVAL '7 days',
+         current_period_end = GREATEST(merchant_subscriptions.current_period_end, $2::timestamptz) + INTERVAL '7 days',
          cancelled_at = NULL,
          updated_at = NOW()`,
       [input.merchantId, now.toISOString(), nextEnd.toISOString()]

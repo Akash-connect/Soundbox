@@ -393,7 +393,7 @@ export function MerchantDrawer({
                 onClick={() => void runAction('extend_trial')}
                 className="adm-action-btn"
               >
-                +24h Trial
+                +7d Trial
               </button>
               <button
                 type="button"

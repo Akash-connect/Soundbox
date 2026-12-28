@@ -105,7 +105,7 @@ export function Navbar({ onStartTrial }: NavbarProps) {
               className="btn btn-primary btn-md"
               style={{ marginTop: 8, width: '100%' }}
             >
-              <span>Start 1-Day Trial at ₹0</span>
+              <span>Start 7-Day Trial at ₹0</span>
               <ArrowRight size={15} />
             </button>
           </div>

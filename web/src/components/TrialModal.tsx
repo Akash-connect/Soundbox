@@ -92,7 +92,7 @@ export function TrialModal({
           <div>
             <span className="modal-kicker">GET STARTED ON ANDROID</span>
             <h2 id="trial-modal-title" className="modal-title">
-              {submitted ? 'Your counter invite is ready' : 'Start 1-Day Trial at ₹0'}
+              {submitted ? 'Your counter invite is ready' : 'Start 7-Day Trial at ₹0'}
             </h2>
           </div>
           <button
@@ -207,7 +207,7 @@ export function TrialModal({
               <>
                 <div className="modal-field">
                   <label htmlFor="modal-plan-select" className="modal-label">
-                    PLAN AFTER 1-DAY ₹0 TRIAL
+                    PLAN AFTER 7-DAY ₹0 TRIAL
                   </label>
                   <select
                     id="modal-plan-select"
@@ -259,7 +259,7 @@ export function TrialModal({
               </span>
             </button>
             <p className="modal-footnote">
-              ₹0 charged today. Cancel anytime from Settings before your 24h trial
+              ₹0 charged today. Cancel anytime from Settings before your 7-day trial
               ends.
             </p>
           </form>

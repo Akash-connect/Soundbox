@@ -60,7 +60,7 @@ const VIEW_DESCRIPTIONS: Record<AdminView, string> = {
 
 const PLAN_LABELS: Record<AdminPlanId, string> = {
   none: 'No Plan',
-  trial: '1-Day Trial',
+  trial: '7-Day Trial',
   monthly: 'Monthly',
   quarterly: 'Quarterly',
   annual: 'Annual',
@@ -682,7 +682,7 @@ export function AdminShell({
                   <div className="adm-dist-list">
                     {[
                       { label: 'Active Paid', count: overview.activePaidCount, colorClass: 'is-mint' },
-                      { label: '1-Day Trial', count: overview.trialCount, colorClass: 'is-amber' },
+                      { label: '7-Day Trial', count: overview.trialCount, colorClass: 'is-amber' },
                       { label: 'Expired', count: overview.expiredCount, colorClass: 'is-rose' },
                       { label: 'Cancelled', count: overview.cancelledCount, colorClass: 'is-slate' },
                     ].map((row) => {

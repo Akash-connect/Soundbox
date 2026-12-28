@@ -193,7 +193,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           : 'paytm';
         const nowMs = Date.now();
         const trialStartIso = new Date(nowMs).toISOString();
-        const trialEndIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+        const trialEndIso = new Date(nowMs + 7 * 24 * 60 * 60 * 1000).toISOString();
         subscription = await store.upsertMerchantSubscription(id, {
           planId: 'trial',
           status: 'trial',
@@ -1535,7 +1535,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const nowIso = new Date(nowMs).toISOString();
     const isTrialMandate = cleanMode === 'autopay' && Boolean(startWithTrial);
     const periodEndIso = new Date(
-      nowMs + (isTrialMandate ? 1 : spec.durationDays) * 24 * 60 * 60 * 1000
+      nowMs + (isTrialMandate ? 7 : spec.durationDays) * 24 * 60 * 60 * 1000
     ).toISOString();
 
     const paidAmount = isTrialMandate
@@ -1591,7 +1591,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           externalPaymentId: paymentId,
           date: nowIso,
           title: isTrialMandate
-            ? `1-Day Trial AutoPay Authorized (${spec.name})`
+            ? `7-Day Trial AutoPay Authorized (${spec.name})`
             : cleanMode === 'autopay'
               ? `${spec.name} AutoPay Activated`
               : `${spec.name} One-Time Payment`,
@@ -1737,6 +1737,9 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       } else if (subParsed.event === 'subscription.authenticated') {
         const trialFuture =
           subParsed.startAtIso && new Date(subParsed.startAtIso).getTime() > Date.now();
+        const defaultEndIso =
+          subParsed.currentEndIso ||
+          new Date(Date.now() + spec.durationDays * 24 * 60 * 60 * 1000).toISOString();
         updates = {
           ...updates,
           planId: trialFuture ? 'trial' : cleanPlanKey,
@@ -1744,6 +1747,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           billingMode: 'autopay',
           mandateStatus: 'authenticated',
           autoRenew: true,
+          cancelledAt: null,
           ...(trialFuture
             ? {
               trialStartedAt: nowIso,
@@ -1751,7 +1755,10 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
               currentPeriodStart: nowIso,
               currentPeriodEnd: subParsed.startAtIso,
             }
-            : {}),
+            : {
+              currentPeriodStart: subParsed.currentStartIso || nowIso,
+              currentPeriodEnd: defaultEndIso,
+            }),
         };
       } else if (
         subParsed.event === 'subscription.activated' ||

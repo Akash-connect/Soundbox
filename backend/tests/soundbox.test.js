@@ -1261,8 +1261,11 @@ test('Cashier single-flow login validates cashier mobile number and shop pairing
   }
 });
 
-test('1-day trial created on register expires cleanly on /api/subscriptions/current until paid', async () => {
-  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+test('7-day trial created on register expires cleanly on /api/subscriptions/current until mandate activated', async () => {
+  const srv = await startTestServer({
+    allowUnauthenticatedDemo: false,
+    razorpayWebhookSecret: 'wh_sub_trial_secret',
+  });
   try {
     const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
       method: 'POST',
@@ -1284,9 +1287,29 @@ test('1-day trial created on register expires cleanly on /api/subscriptions/curr
     );
     assert.equal(activeTrialRes.status, 200);
     const activeTrialData = await activeTrialRes.json();
+    assert.equal(activeTrialData.trialEnabled, true);
     assert.equal(activeTrialData.subscription.status, 'trial');
+    const trialDays = Math.round(
+      (new Date(activeTrialData.subscription.trialEndsAt).getTime() -
+        new Date(activeTrialData.subscription.trialStartedAt).getTime()) /
+        (24 * 60 * 60 * 1000)
+    );
+    assert.equal(trialDays, 7);
 
-    // Backdate trial expiry past 24h in store and confirm GET reconciles to 'expired'
+    // Confirm trial stays active mid-trial (e.g. 4 days remaining)
+    const midTrialEndIso = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString();
+    await srv.store.upsertMerchantSubscription(merchant.merchantId, {
+      trialEndsAt: midTrialEndIso,
+      currentPeriodEnd: midTrialEndIso,
+    });
+    const midTrialRes = await fetch(
+      `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const midTrialData = await midTrialRes.json();
+    assert.equal(midTrialData.subscription.status, 'trial');
+
+    // Backdate trial expiry past 7 days in store and confirm GET reconciles to 'expired'
     const pastIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     await srv.store.upsertMerchantSubscription(merchant.merchantId, {
       trialEndsAt: pastIso,
@@ -1300,6 +1323,52 @@ test('1-day trial created on register expires cleanly on /api/subscriptions/curr
     assert.equal(expiredRes.status, 200);
     const expiredData = await expiredRes.json();
     assert.equal(expiredData.subscription.status, 'expired');
+
+    // Confirm subscription.authenticated webhook without future start_at sets future cycle end and stays active
+    const authPayload = JSON.stringify({
+      event: 'subscription.authenticated',
+      payload: {
+        subscription: {
+          entity: {
+            id: 'sub_mandate_live_1',
+            status: 'authenticated',
+            notes: {
+              merchantId: merchant.merchantId,
+              planKey: 'monthly',
+            },
+          },
+        },
+        payment: {
+          entity: {
+            id: 'pay_mandate_live_1',
+            amount: 7900,
+            method: 'upi',
+          },
+        },
+      },
+    });
+    const authSig = crypto
+      .createHmac('sha256', 'wh_sub_trial_secret')
+      .update(authPayload)
+      .digest('hex');
+    const whAuthRes = await fetch(`${srv.baseUrl}/api/webhooks/razorpay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-razorpay-signature': authSig,
+      },
+      body: authPayload,
+    });
+    assert.equal(whAuthRes.status, 200);
+
+    const resumedRes = await fetch(
+      `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(merchant.merchantId)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const resumedData = await resumedRes.json();
+    assert.equal(resumedData.subscription.status, 'active');
+    assert.equal(resumedData.subscription.planId, 'monthly');
+    assert.ok(new Date(resumedData.subscription.currentPeriodEnd).getTime() > Date.now());
   } finally {
     await srv.close();
   }
@@ -1419,7 +1488,7 @@ test('Strict org isolation keeps subscriptions separated across accounts, QR VPA
     assert.equal(verAData.subscription.planId, 'annual');
     assert.equal(verAData.subscription.status, 'active');
 
-    // 3. Shop B strictly remains on its own 1-day trial
+    // 3. Shop B strictly remains on its own 7-day trial
     const subBRes = await fetch(
       `${srv.baseUrl}/api/subscriptions/current?merchantId=${encodeURIComponent(shopB.merchant.merchantId)}`,
       { headers: headersB }

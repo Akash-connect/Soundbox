@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   DAY_MS,
   HOUR_MS,
+  SUBSCRIPTION_TRIAL_ENABLED,
+  TRIAL_DURATION_DAYS,
+  TRIAL_DURATION_MS,
   buildDefaultSubscription,
   calculateUpgradePreview,
   cancelSubscriptionAutopayState,
@@ -17,7 +20,10 @@ import {
   upgradeSubscriptionPlanState,
 } from '../src/utils/subscription.ts';
 
-test('creates a 1-day ₹0 free trial with selected UPI AutoPay app and initial invoice', () => {
+test('creates a 7-day ₹0 free trial with selected UPI AutoPay app and initial invoice', () => {
+  assert.equal(SUBSCRIPTION_TRIAL_ENABLED, true);
+  assert.equal(TRIAL_DURATION_DAYS, 7);
+
   const start = new Date('2026-12-12T05:00:00.000Z');
   const sub = buildDefaultSubscription(start, 'phonepe');
 
@@ -31,41 +37,42 @@ test('creates a 1-day ₹0 free trial with selected UPI AutoPay app and initial 
   assert.equal(sub.invoices[0].status, 'TRIAL');
   assert.equal(
     new Date(sub.trialEndsAt).getTime() - new Date(sub.trialStartedAt).getTime(),
-    DAY_MS
+    TRIAL_DURATION_MS
   );
 });
 
-test('generates Blinkist-style timeline milestones and upgrade window during active trial', () => {
+test('generates Blinkist-style timeline milestones and upgrade window during active 7-day trial', () => {
   const start = new Date('2026-12-12T05:00:00.000Z');
   const sub = buildDefaultSubscription(start, 'paytm');
 
-  // 2 hours into trial (22 hours left)
+  // Day 1 (2 hours into 7-day trial)
   const earlyNow = new Date(start.getTime() + 2 * HOUR_MS);
   const earlySnap = getSubscriptionTimelineSnapshot(sub, earlyNow);
   assert.equal(earlySnap.status, 'trial');
+  assert.equal(earlySnap.elapsedLabel, 'Day 1 of 7');
   assert.equal(earlySnap.upgradeWindow.urgency, 'optimal');
   assert.equal(earlySnap.upgradeWindow.recommendedPlanId, 'annual');
   assert.equal(earlySnap.milestones.length, 4);
   assert.equal(earlySnap.milestones[0].state, 'done');
   assert.equal(earlySnap.milestones[1].state, 'upcoming');
 
-  // 21 hours into trial (3 hours left -> final hours urgent reminder window)
-  const lateNow = new Date(start.getTime() + 21 * HOUR_MS);
+  // Final day (6h remaining -> urgent reminder window)
+  const lateNow = new Date(start.getTime() + 6 * DAY_MS + 18 * HOUR_MS);
   const lateSnap = getSubscriptionTimelineSnapshot(sub, lateNow);
   assert.equal(lateSnap.statusTone, 'warning');
   assert.equal(lateSnap.upgradeWindow.urgency, 'urgent');
   assert.equal(lateSnap.milestones[1].state, 'current');
-  assert.match(lateSnap.countdownHeadline, /3h/);
+  assert.match(lateSnap.countdownHeadline, /6h/);
 });
 
-test('expires 1-day trial after 24h without verified payment until subscription is paid', () => {
+test('expires 7-day trial after 7 days without verified payment until subscription is paid', () => {
   const start = new Date('2026-12-12T05:00:00.000Z');
   const sub = buildDefaultSubscription(start, 'gpay');
 
-  const midTrial = new Date(start.getTime() + 12 * HOUR_MS);
+  const midTrial = new Date(start.getTime() + 3 * DAY_MS);
   assert.equal(isSubscriptionPaymentRequired(sub, midTrial), false);
 
-  const afterTrial = new Date(start.getTime() + DAY_MS + 2 * HOUR_MS);
+  const afterTrial = new Date(start.getTime() + 7 * DAY_MS + 2 * HOUR_MS);
   const expiredAfterTrial = reconcileSubscriptionState(sub, afterTrial);
   assert.equal(expiredAfterTrial.status, 'expired');
   assert.equal(expiredAfterTrial.invoices.length, 1);

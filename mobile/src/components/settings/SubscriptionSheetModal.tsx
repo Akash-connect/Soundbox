@@ -124,6 +124,7 @@ export function SubscriptionSheetModal({
     subscriptionSnapshot,
     razorpayNativeAvailable,
     updateSubscriptionPreferences,
+    updateSettings,
     checkoutWithRazorpay,
     toggleSubscriptionReminder,
     cancelSubscriptionAutopay,
@@ -208,6 +209,9 @@ export function SubscriptionSheetModal({
         startWithTrial: false,
         applyProration: billingMode === 'manual',
       });
+      if (status === 'expired') {
+        await updateSettings({ isSoundboxActive: true });
+      }
       showToast(
         `${selectedPlan.name} activated (₹${res.amountPaid})`,
         'success'

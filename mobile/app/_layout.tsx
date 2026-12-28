@@ -65,8 +65,8 @@ function AppShell() {
     hydrated &&
     ((isTrialExpired && (!forceAuthForExpired || isSignedIn)) ||
       (!isSignedIn &&
-        !settings.hasSeenPreOnboarding &&
-        !settings.hasCompletedOnboarding));
+        !settings.hasCompletedOnboarding &&
+        (!settings.hasSeenPreOnboarding || !settings.subscription)));
   const onboardingOpen =
     hydrated &&
     !preOnboardingOpen &&

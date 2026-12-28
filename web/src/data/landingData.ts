@@ -216,7 +216,7 @@ export const PRICING_PLANS: PricingPlan[] = [
     price: 79,
     period: '/ month',
     effectiveNote: '₹2.63/day • Cancel anytime in 1 tap',
-    trialLabel: '1-Day Free Trial • ₹0 today',
+    trialLabel: '7-Day Free Trial • ₹0 today',
     features: [
       'Unlimited UPI counter voice alerts',
       'All 11 Indian languages & Male/Female voices',
@@ -232,7 +232,7 @@ export const PRICING_PLANS: PricingPlan[] = [
     price: 599,
     period: '/ year',
     effectiveNote: '₹49/mo effective • Saves ₹349 every year',
-    trialLabel: '1-Day Free Trial • ₹0 today',
+    trialLabel: '7-Day Free Trial • ₹0 today',
     featured: true,
     features: [
       'Everything in Monthly Pro included',
@@ -249,7 +249,7 @@ export const PRICING_PLANS: PricingPlan[] = [
     price: 199,
     period: '/ 3 months',
     effectiveNote: '₹66/mo effective • Save ₹38/quarter',
-    trialLabel: '1-Day Free Trial • ₹0 today',
+    trialLabel: '7-Day Free Trial • ₹0 today',
     features: [
       'Everything in Monthly Pro included',
       'Fewer billing cycles (4x/year)',
@@ -360,9 +360,9 @@ export const BENCHMARK_ROWS = [
 export const MERCHANT_FAQS: FaqItem[] = [
   {
     num: '01',
-    question: 'How does the ₹0 1-Day Trial work and what happens after 24 hours?',
+    question: 'How does the ₹0 7-Day Trial work and what happens after 7 days?',
     answer:
-      'You start using every feature—all 8 languages, screen-off alerts, and cashier counter sync—at ₹0 today. After 24 hours, your selected plan continues at ₹79/month (or ₹49/month effective on Annual Pro). You can cancel in one tap inside Settings anytime before renewal.',
+      'You start using every feature—all 11 languages, screen-off alerts, and cashier counter sync—at ₹0 today. After 7 days, your selected plan continues at ₹79/month (or ₹49/month effective on Annual Pro). You can cancel in one tap inside Settings anytime before renewal.',
   },
   {
     num: '02',

@@ -288,14 +288,19 @@ export class PostgresSoundboxStore {
         mandate_status TEXT NOT NULL DEFAULT 'pending',
         max_amount INTEGER NOT NULL DEFAULT 79,
         trial_started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        trial_ends_at TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '1 day',
+        trial_ends_at TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '7 days',
         current_period_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        current_period_end TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '1 day',
+        current_period_end TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '7 days',
         auto_renew BOOLEAN NOT NULL DEFAULT TRUE,
         reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
         cancelled_at TIMESTAMPTZ,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE merchant_subscriptions
+        ALTER COLUMN trial_ends_at SET DEFAULT NOW() + INTERVAL '7 days';
+      ALTER TABLE merchant_subscriptions
+        ALTER COLUMN current_period_end SET DEFAULT NOW() + INTERVAL '7 days';
 
       CREATE INDEX IF NOT EXISTS idx_merchant_subs_gw_sub
         ON merchant_subscriptions (gateway_subscription_id)
@@ -1495,7 +1500,7 @@ export class PostgresSoundboxStore {
 
     const existing = await this.getMerchantSubscription(id);
     const now = new Date();
-    const dayLater = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const trialLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
     const next = {
       planId: updates.planId ?? existing?.planId ?? 'trial',
@@ -1522,11 +1527,11 @@ export class PostgresSoundboxStore {
           ? Number(updates.maxAmount)
           : existing?.maxAmount ?? 79,
       trialStartedAt: updates.trialStartedAt ?? existing?.trialStartedAt ?? now.toISOString(),
-      trialEndsAt: updates.trialEndsAt ?? existing?.trialEndsAt ?? dayLater.toISOString(),
+      trialEndsAt: updates.trialEndsAt ?? existing?.trialEndsAt ?? trialLater.toISOString(),
       currentPeriodStart:
         updates.currentPeriodStart ?? existing?.currentPeriodStart ?? now.toISOString(),
       currentPeriodEnd:
-        updates.currentPeriodEnd ?? existing?.currentPeriodEnd ?? dayLater.toISOString(),
+        updates.currentPeriodEnd ?? existing?.currentPeriodEnd ?? trialLater.toISOString(),
       autoRenew:
         updates.autoRenew !== undefined
           ? Boolean(updates.autoRenew)

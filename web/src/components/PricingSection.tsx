@@ -134,7 +134,7 @@ export function PricingSection({
                     plan.featured ? 'btn-primary' : 'btn-ink'
                   }`}
                 >
-                  <span>Start 1-Day Trial at ₹0</span>
+                  <span>Start 7-Day Trial at ₹0</span>
                   <ArrowRight size={15} />
                 </button>
                 <div className="plan-trial-caption">{plan.trialLabel}</div>

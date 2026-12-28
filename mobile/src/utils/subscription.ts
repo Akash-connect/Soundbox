@@ -11,9 +11,11 @@ import type {
 
 export const HOUR_MS = 60 * 60 * 1000;
 export const DAY_MS = 24 * HOUR_MS;
+export const TRIAL_DURATION_DAYS = 7;
+export const TRIAL_DURATION_MS = TRIAL_DURATION_DAYS * DAY_MS;
 
-// Global toggle: keep trial/subscription & pre-onboarding paused until re-enabled.
-export const SUBSCRIPTION_TRIAL_ENABLED = false;
+// Global toggle: active 7-day trial, pre-onboarding, and post-trial subscription mandate.
+export const SUBSCRIPTION_TRIAL_ENABLED = true;
 
 export interface SubscriptionPlanMeta {
   id: SubscriptionPlanId;
@@ -32,12 +34,12 @@ export interface SubscriptionPlanMeta {
 export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanMeta> = {
   trial: {
     id: 'trial',
-    name: '1-Day Free Trial',
+    name: '7-Day Free Trial',
     shortName: 'Free Trial',
     price: 0,
     effectiveMonthlyPrice: 0,
-    durationDays: 1,
-    billingLabel: '₹0 today • 24h trial',
+    durationDays: TRIAL_DURATION_DAYS,
+    billingLabel: '₹0 today • 7-day trial',
     savingsPercent: 0,
     annualSavingsVsMonthly: 0,
     features: [
@@ -331,7 +333,7 @@ export function buildDefaultSubscription(
   merchantId?: string
 ): SubscriptionState {
   const startMs = now.getTime();
-  const endMs = startMs + DAY_MS;
+  const endMs = startMs + TRIAL_DURATION_MS;
   const appMeta = AUTOPAY_APPS[normalizeAutopayAppId(autopayAppId)];
   const cleanMode = normalizeBillingMode(billingMode);
   const cleanMethod = normalizePreferredMethod(preferredMethod);
@@ -365,8 +367,8 @@ export function buildDefaultSubscription(
         date: startIso,
         title:
           cleanMode === 'autopay'
-            ? '1-Day Free Trial Started (AutoPay Ready)'
-            : '1-Day Free Trial Started (Manual Mode)',
+            ? '7-Day Free Trial Started (AutoPay Ready)'
+            : '7-Day Free Trial Started (Manual Mode)',
         planId: 'trial',
         amount: 0,
         status: 'TRIAL',
@@ -400,7 +402,7 @@ export function reconcileSubscriptionState(
 
   // Trial expiry progression: never fabricate paid activation without real payment confirmation
   if (next.status === 'trial') {
-    const trialEndMs = parseMs(next.trialEndsAt || next.currentPeriodEnd, nowMs + DAY_MS);
+    const trialEndMs = parseMs(next.trialEndsAt || next.currentPeriodEnd, nowMs + TRIAL_DURATION_MS);
     if (nowMs >= trialEndMs) {
       changed = true;
       next = {
@@ -667,19 +669,13 @@ export function getSubscriptionTimelineSnapshot(
     sub.status === 'expired' ? 1 : Math.min(1, Math.max(0, elapsedMs / totalMs));
 
   const remainingShort = formatRemainingDuration(remainingMs);
-  const startDateLabel =
-    sub.planId === 'trial' ? formatDateTimeCompact(startMs) : formatShortDate(startMs);
-  const endDateLabel =
-    sub.planId === 'trial' ? formatDateTimeCompact(endMs) : formatShortDate(endMs);
-  const endShort =
-    sub.planId === 'trial' ? formatDateTimeCompact(endMs) : formatCompactDate(endMs);
+  const startDateLabel = formatShortDate(startMs);
+  const endDateLabel = formatShortDate(endMs);
+  const endShort = formatCompactDate(endMs);
 
   let elapsedLabel = '';
   if (sub.status === 'expired') {
     elapsedLabel = 'Cycle ended';
-  } else if (sub.planId === 'trial') {
-    const hrsElapsed = Math.min(24, Math.max(1, Math.floor(elapsedMs / HOUR_MS) + 1));
-    elapsedLabel = `Hour ${hrsElapsed} of 24`;
   } else {
     const daysElapsed = Math.min(
       plan.durationDays,
@@ -695,7 +691,7 @@ export function getSubscriptionTimelineSnapshot(
 
   if (sub.status === 'trial') {
     statusLabel = 'Free Trial Active';
-    statusTone = remainingMs <= 6 * HOUR_MS ? 'warning' : 'primary';
+    statusTone = remainingMs <= DAY_MS ? 'warning' : 'primary';
     countdownHeadline = `${remainingShort} in free trial`;
     nextActionSummary = sub.autoRenew
       ? `Continues at ₹79/mo on ${endShort} via ${autopayApp.label}`
@@ -745,10 +741,10 @@ export function getSubscriptionTimelineSnapshot(
       annualSavingsAmount: 349,
     };
   } else if (sub.status === 'trial') {
-    const finalHours = remainingMs <= 6 * HOUR_MS;
+    const finalHours = remainingMs <= DAY_MS;
     upgradeWindow = {
       urgency: finalHours ? 'urgent' : 'optimal',
-      badge: finalHours ? 'Final Trial Hours' : 'Best Time to Upgrade',
+      badge: finalHours ? 'Final Trial Day' : 'Best Time to Upgrade',
       title: `Upgrade before ${endShort} to save 38%`,
       advice: `Your ₹0 trial moves to ₹79/month on ${endShort}. Switch to Annual Pro (₹49/mo) before then to skip the ₹79 monthly debit and save ₹349/year.`,
       recommendedPlanId: 'annual',
@@ -796,16 +792,16 @@ export function getSubscriptionTimelineSnapshot(
   // Visual chronological timeline milestones (Blinkist / Headspace pattern)
   const milestones: TimelineMilestone[] = [];
   if (sub.status === 'trial') {
-    const reminderMs = Math.max(startMs + HOUR_MS, endMs - 4 * HOUR_MS);
+    const reminderMs = Math.max(startMs + DAY_MS, endMs - DAY_MS);
     const inReminderWindow = nowMs >= reminderMs;
     milestones.push(
       {
         id: 'trial-started',
         state: 'done',
         tag: 'TODAY',
-        title: '1-Day Free Trial Started',
-        subtitle: 'Full Pocket Soundbox, 8 voice languages & cashier sync unlocked.',
-        dateLabel: formatDateTimeCompact(startMs),
+        title: '7-Day Free Trial Started',
+        subtitle: 'Full Pocket Soundbox, 11 voice languages & cashier sync unlocked.',
+        dateLabel: formatCompactDate(startMs),
         amountLabel: '₹0 paid',
       },
       {
@@ -814,9 +810,9 @@ export function getSubscriptionTimelineSnapshot(
         tag: inReminderWindow ? 'NOW • UPGRADE WINDOW' : 'REMINDER',
         title: 'Upgrade / Cancel Reminder Window',
         subtitle: sub.reminderEnabled
-          ? 'Pre-billing check-in 4h before trial ends. Switch to Annual (₹49/mo) or cancel with zero charge.'
+          ? 'Pre-billing check-in 24h before trial ends. Switch to Annual (₹49/mo) or cancel with zero charge.'
           : 'Reminders paused — review your plan before trial ends to avoid surprise debit.',
-        dateLabel: formatDateTimeCompact(reminderMs),
+        dateLabel: formatCompactDate(reminderMs),
         amountLabel: 'Save 38%',
       },
       {
@@ -827,7 +823,7 @@ export function getSubscriptionTimelineSnapshot(
         subtitle: sub.autoRenew
           ? `Autopays ₹79/month via ${autopayApp.label} unless you switch plan or cancel.`
           : 'AutoPay disabled — upgrade anytime to restore uninterrupted voice alerts.',
-        dateLabel: formatDateTimeCompact(endMs),
+        dateLabel: formatCompactDate(endMs),
         amountLabel: sub.autoRenew ? '₹79/mo' : '₹0',
       },
       {

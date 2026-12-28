@@ -28,7 +28,7 @@ export function Footer({ onStartTrial }: FooterProps) {
           onClick={onStartTrial}
           className="btn btn-primary btn-lg"
         >
-          <span>Start 1-Day Trial at ₹0</span>
+          <span>Start 7-Day Trial at ₹0</span>
           <ArrowRight size={17} />
         </button>
       </div>

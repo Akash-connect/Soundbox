@@ -5,7 +5,7 @@ import '@/styles/global.css';
 export const metadata: Metadata = {
   title: 'BOL PAISA — The Pocket UPI Soundbox for Indian Counters',
   description:
-    'Speak every rupee aloud across PhonePe, Google Pay, Paytm, BHIM & 30+ UPI apps. Zero speaker hardware, 8 Indian voices, live cashier counter sync. Start your 1-day trial at ₹0.',
+    'Speak every rupee aloud across PhonePe, Google Pay, Paytm, BHIM & 30+ UPI apps. Zero speaker hardware, 11 Indian languages, live cashier counter sync. Start your 7-day trial at ₹0.',
   openGraph: {
     title: 'BOL PAISA — Acoustic UPI Ledger & Soundbox App',
     description:

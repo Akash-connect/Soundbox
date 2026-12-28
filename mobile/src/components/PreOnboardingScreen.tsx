@@ -99,8 +99,8 @@ const PAY_VIA_OPTIONS: Array<{
 
 const PREONBOARDING_FAQS = [
   {
-    q: 'How does the ₹0 Free Trial work?',
-    a: 'You start at ₹0 today with zero setup charges. After your trial ends, plans continue at ₹79/month and can be cancelled anytime in one tap.',
+    q: 'How does the ₹0 7-Day Free Trial work?',
+    a: 'You start with a 7-day free trial at ₹0 today with zero setup charges. After 7 days, plans continue at ₹79/month and can be cancelled anytime in one tap.',
   },
   {
     q: 'Do I need any physical soundbox hardware?',
@@ -261,6 +261,7 @@ export function PreOnboardingScreen({
         language: selectedLang,
         hasSeenPreOnboarding: true,
         hasCompletedOnboarding: true,
+        isSoundboxActive: true,
       });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => { });
       showToast(
@@ -358,7 +359,7 @@ export function PreOnboardingScreen({
         {isPaywall ? (
           <View style={styles.heroPricingWrap}>
             <Text style={styles.heroTrialHeadline}>
-              Your 1-day free trial has ended
+              Your 7-day free trial has ended
             </Text>
 
             <View style={styles.paywallPriceRow}>
@@ -518,7 +519,7 @@ export function PreOnboardingScreen({
         <Text style={styles.autopayCaption}>
           {isPaywall
             ? `Unlocks voice alerts & live sync immediately after ₹${activePaywallPlan.price} payment`
-            : 'Autopays ₹79 every month, cancel anytime'}
+            : '7 days free, then autopays ₹79 every month • Cancel anytime'}
         </Text>
 
         {/* 4-Column Feature Row */}
@@ -573,7 +574,7 @@ export function PreOnboardingScreen({
             <Text style={styles.payViaSub}>
               {isPaywall
                 ? `${activePaywallPlan.billingLabel} • Instant unlock`
-                : '₹0 today • ₹79/month after trial'}
+                : '₹0 for 7 days • ₹79/month after trial'}
             </Text>
           </View>
 
@@ -633,7 +634,7 @@ export function PreOnboardingScreen({
             <>
               <Text style={styles.primaryCtaText}>
                 {!isPaywall
-                  ? 'START 1-DAY FREE TRIAL'
+                  ? 'START 7-DAY FREE TRIAL'
                   : !isSignedIn
                     ? `SIGN IN & PAY ₹${activePaywallPlan.price}`
                     : settings.deviceRole === 'cashier'

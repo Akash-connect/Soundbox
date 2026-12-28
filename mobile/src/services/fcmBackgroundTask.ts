@@ -6,6 +6,10 @@ import { soundboxAudio } from './soundboxAudio';
 import { buildAnnouncementText } from '../utils/voiceTemplates';
 import { isNearDuplicatePayment } from '../utils/upiParser';
 import {
+  SUBSCRIPTION_TRIAL_ENABLED,
+  reconcileSubscriptionState,
+} from '../utils/subscription';
+import {
   isNativeAndroidListenerAvailable,
   speakViaNativeAndroid,
   tryClaimRemotePayment,
@@ -122,7 +126,12 @@ if (Platform.OS !== 'web' && _Notifications) {
           .slice(0, 300);
         await AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify(updatedTx));
 
-        if (isLockedCashier || settings.isSoundboxActive !== false) {
+        const isSubscriptionExpired =
+          SUBSCRIPTION_TRIAL_ENABLED &&
+          reconcileSubscriptionState(settings.subscription, new Date()).status ===
+            'expired';
+
+        if (!isSubscriptionExpired && (isLockedCashier || settings.isSoundboxActive !== false)) {
           const lang = settings.language ?? 'hi-IN';
           const playChime = settings.playChime ?? true;
           const rate = settings.speechRate ?? 0.95;
