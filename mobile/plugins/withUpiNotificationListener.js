@@ -197,6 +197,23 @@ object UpiTextParser {
         """^(?:[A-Z]{2}-)?[A-Z0-9]{2,12}-P$""",
         RegexOption.IGNORE_CASE
     )
+    private val personalMobileTitleRegex = Regex("""^(?:\\+?91|0)?[6-9]\\d{9}$""")
+    private val nonBankSmsContextRegex = Regex(
+        """\\b(?:credited|deposited|added|loaded)\\s+(?:to|in|into|on)\\s+(?:your\\s+)?(?:[A-Za-z0-9&.\\s]{0,20}?)(?:wallet|paytm\\s+wallet|amazon\\s+pay(?:\\s+balance)?|fastag|gift(?:\\s+balance|\\s+card)?|bonus|reward|points?|coins?|game|dream11|rummy|my11circle|loan|credit\\s+limit|demat|trading)\\b|\\b(?:recharge|prepaid|postpaid|broadband|dth|data\\s+pack|electricity(?:\\s+bill)?|water\\s+bill|gas\\s+bill|policy\\s+premium|challan|ticket|pnr|parcel|courier|package)\\b.{0,45}\\b(?:received|successful|credited|done|confirmed|processed)\\b|\\b(?:received|credited|confirmed)\\b.{0,35}\\b(?:recharge|dth|postpaid|broadband|policy|premium|order|shipment|booking|complaint|ticket|parcel)\\b|\\b(?:min(?:imum)?\\s+(?:avg\\.?\\s*)?bal(?:ance)?|amb\\s+requirement|mab\\s+requirement|cheque\\s+(?:no\\.?|stopped|bounced|returned)|kyc\\s+(?:pending|update|required|request|verified)|passbook|e-?statement|account\\s+statement)\\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val bankSmsAccountRefRegex = Regex(
+        """\\b(?:a/?c|acct?|account)\\b(?:\\s*(?:no\\.?|number|num|ending(?:\\s+with)?|#))?[\\s:.-]*(?:(?:[x*]{1,}[-\\s]*\\d{2,8})|(?:\\d{2,8}[x*]{1,})|(?:\\d{4,8}))\\b|\\b(?:a/?c|acct?|account)\\b(?:\\s*(?:no\\.?|#))?[\\s:.-]*[x*]{2,}[x*\\d-]{2,}\\b|\\b(?:hdfc|icici|sbi|state\\s+bank|axis|kotak|kmb|pnb|punjab\\s+national|bob|bank\\s+of\\s+baroda|canara|union\\s+bank|idfc|indusind|yes\\s+bank|federal|rbl|ippb|airtel\\s+payments\\s+bank|paytm\\s+payments\\s+bank|fino|indian\\s+bank|central\\s+bank|bandhan|karur|karnataka|south\\s+indian|au\\s+bank|j&k\\s+bank|bank)\\b[^.\\n]{0,40}\\b(?:a/?c|acct?|account|savings|current)\\b|\\b(?:your|ur)\\s+(?:savings|current|bank)\\s+(?:a/?c|acct?|account)\\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val bankSmsCreditRegex = Regex(
+        """\\b(?:credited|cr\\.?\\s+by|cr\\.?\\s+to|has\\s+(?:a\\s+)?credit|credit\\s+(?:of|by|alert)|upi/cr/)\\b|\\bdeposited\\s+(?:to|in|into)\\s+(?:your\\s+)?(?:[A-Za-z0-9&.\\s]{0,30})?(?:bank|a/?c|acct?)\\b|\\b(?:received|recieved)\\s+(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+(?:in|to|into)\\s+(?:your\\s+)?(?:[A-Za-z0-9&.\\s]{0,25})?(?:bank|a/?c|acct?)\\b|(?:जमा|प्राप्त\\s+हुए)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val balanceSectionSplitRegex = Regex(
+        """\\b(?:avl\\.?\\s*bal(?:ance)?|available\\s+bal(?:ance)?|closing\\s+bal(?:ance)?|ledger\\s+bal(?:ance)?|clear\\s+bal(?:ance)?|net\\s+bal(?:ance)?|total\\s+bal(?:ance)?|upd\\.?\\s*bal(?:ance)?)\\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val promoOfferOrSpamRegex = Regex(
         """\\b(offer|offers|promo|promos|promotional|discount|discounts|flat\\s+\\d+%|flat\\s+(?:₹|rs\\.?|inr\\.?)|up\\s*to\\s+(?:₹|rs\\.?|inr\\.?)|upto\\s+(?:₹|rs\\.?|inr\\.?)|save\\s+(?:up\\s*to\\s+|flat\\s+|extra\\s+)?(?:₹|rs\\.?|inr\\.?|\\d+%)|worth\\s+(?:up\\s*to\\s+)?(?:₹|rs\\.?|inr\\.?)|(?:\\d+%|(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?)\\s+off|off\\s+on\\b|flat\\s+off|instant\\s+off|coupon|coupons|voucher|vouchers|gift\\s*card|e-?gift|promo\\s*code|coupon\\s*code|deal\\s+of|deals|flash\\s+sale|mega\\s+sale|festive\\s+sale|bonanza|jackpot|bumper|lucky\\s+draw|giveaway|limited\\s+(?:time|period|offer)|hurry|ending\\s+soon|expires?\\s+(?:today|soon|on|in)|last\\s+chance|exclusive\\s+offer|special\\s+offer|t\\s*&\\s*c|t&c|terms\\s*(?:and|&)\\s*conditions?\\s+apply|cashback|cash\\s+back|scratch\\s*card|scratch\\s*(?:and|&)\\s*win|reward|rewards|rewarded|bonus|supercoins?|cred\\s+coins?|(?:reward|loyalty|paytm|cred|super|bonus)\\s+(?:points|coins)|spin\\s*(?:and|&|the)\\s*(?:win|wheel)|win\\s+(?:up\\s*to\\s+|upto\\s+)?(?:₹|rs\\.?|inr\\.?|cashback|reward|rewards|prize|prizes|gold|voucher)|won\\s+(?:₹|rs\\.?|inr\\.?|a\\s+(?:scratch|cashback|reward|prize|voucher|gift|coupon))|unlock(?:ed)?\\s+(?:a\\s+|your\\s+)?(?:₹|rs\\.?|reward|scratch|cashback|offer|voucher|deal)|claim\\s+(?:now|your|this|₹|rs\\.?|reward|cashback|bonus|voucher|prize)|redeem|congratulations|congrats|refer\\s*(?:and|&)?\\s*earn|referral|invite\\s+(?:friends|your\\s+friends)|earn\\s+(?:up\\s*to\\s+|upto\\s+|flat\\s+|extra\\s+)?(?:₹|rs\\.?|inr\\.?|\\d+%|cashback|reward|rewards|coins|points)|get\\s+(?:flat|instant|up\\s*to|upto|guaranteed|extra|free|your)?\\s*(?:₹|rs\\.?|inr\\.?|\\d+%)|get\\s+(?:flat|instant|free|extra)?\\s*(?:cashback|reward|rewards|loan|discount|voucher|vouchers|coupon|coins)|assured\\s+(?:₹|rs\\.?|cashback|reward|gift)|free\\s+(?:voucher|coupon|gift|reward|cashback|delivery|soundbox|subscription|plan|pack|recharge|gold|loan)|pre-?approved|pre\\s+approved|(?:personal|business|instant|home|gold|car|bike|education)\\s+loan|loan\\s+(?:of|up\\s*to|upto|offer|offers|approved|sanctioned|disbursed|credited|eligibility|amount|emi)|loans|credit\\s+limit|credit\\s+line|credit\\s+score|cibil|pay\\s+later|postpaid|no-?cost\\s+emi|emi\\s+(?:starts|starting|plan|offer)|apply\\s+now|zero\\s+(?:processing\\s+)?fee|processing\\s+fee|interest\\s+rate|per\\s+annum|p\\.a\\.|mutual\\s+fund|sip\\s+(?:plan|installment|investment|amount|due|started|starting)|invest\\s+(?:in\\s+)?(?:mutual\\s+fund|sip|digital\\s+gold|stocks)|digital\\s+gold|24k\\s+gold|insurance|term\\s+plan|health\\s+cover|policy\\s+premium|demat|ipo\\b|fixed\\s+deposit|complete\\s+(?:your\\s+)?kyc|kyc\\s+(?:pending|update|required)|soundbox\\s+(?:plan|rental|offer)|subscription\\s+(?:plan|pack|renewal)|add\\s+to\\s+cart|added\\s+to\\s+(?:your\\s+)?cart|wishlist|price\\s+drop|back\\s+in\\s+stock|order\\s+(?:placed|confirmed|shipped|dispatched|delivered|received)|out\\s+for\\s+delivery|shipment|tracking\\s+id|booking\\s+confirmed|bill\\s+received|invoice\\s+received|recharge\\s+(?:now|pack|plan|offer|with)|(?:mobile|dth|fastag)\\s+recharge\\s+offer|validity|unlimited\\s+calls|dream11|rummy|fantasy|poker|casino|betting|tournament|contest|prize\\s+pool|daily\\s+summary|weekly\\s+summary|monthly\\s+summary|today'?s\\s+(?:collection|total|sales|earnings|summary)|yesterday'?s\\s+(?:collection|total|sales|summary)|total\\s+(?:collection|sales|earnings)\\s+(?:for|today)|eod\\s+report|business\\s+report|shop\\s+now|buy\\s+now|order\\s+now|book\\s+now|grab\\s+now|avail\\s+now|play\\s+now|join\\s+now|know\\s+more|tap\\s+here|click\\s+here|install\\s+now|download\\s+(?:now|the\\s+app)|subscribe\\s+now|upgrade\\s+now|activate\\s+now|(?:i|we|they)\\s+(?:have\\s+|had\\s+|just\\s+|already\\s+)?received|(?:did\\s+you|have\\s+you)\\s+receive|please\\s+(?:send|pay|transfer))\\b|(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?\\s*(?:-|–|to)\\s*(?:₹|rs\\.?|inr\\.?)\\s*[\\d,]+(?:\\.\\d{1,2})?|https?://|www\\.|\\b(?:bit\\.ly|goo\\.gl|tinyurl\\.com|amzn\\.to|fkrt\\.it)/|(?:कैशबैक|ऑफर|इनाम|पुरस्कार|स्क्रैच\\s+कार्ड|लोन|बोनस|वाउचर|छूट|जीते|जीतें|क्लेम\\s+करें|रिचार्ज\\s+ऑफर)""",
@@ -224,11 +241,15 @@ object UpiTextParser {
         RegexOption.IGNORE_CASE
     )
     private val amountRegexPrimary = Regex(
-        """(?:₹|rs\\.?|inr\\.?)\\s*([\\d,]+(?:\\.\\d{1,2})?)""",
+        """(?:₹|rs\\.?|inr\\.?)\\s*([\\d,]+(?:\\.\\d{1,2})?)(?!\\s*[-/]\\d)""",
         RegexOption.IGNORE_CASE
     )
-    private val amountRegexFallback = Regex(
-        """(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited)\\s*[:\\s]*(?:₹|rs\\.?|inr\\.?)?\\s*([\\d,]+(?:\\.\\d{1,2})?)""",
+    private val amountRegexCreditFallback = Regex(
+        """(?:credited(?:\\s+(?:by|with|for|amt))?|credit\\s+(?:by|of)|deposited(?:\\s+(?:by|with|of))?)\\s*[:\\s]*(?:₹|rs\\.?|inr\\.?)?\\s*([\\d,]+(?:\\.\\d{1,2})?)(?![\\d-/])""",
+        RegexOption.IGNORE_CASE
+    )
+    private val amountRegexUpiAppFallback = Regex(
+        """(?:received|recieved|paid\\s+you|sent\\s+you|paid\\s+by)\\s*[:\\s]*(?:₹|rs\\.?|inr\\.?)?\\s*([\\d,]+(?:\\.\\d{1,2})?)(?![\\d-/])""",
         RegexOption.IGNORE_CASE
     )
     private val vpaRegex = Regex("""\\b([a-zA-Z0-9._-]+@[a-zA-Z0-9]{2,})\\b""")
@@ -652,6 +673,13 @@ object UpiTextParser {
             return NativeParseOutcome(rejectionReason = "Promotional SMS (-P) ignored")
         }
 
+        if (isSmsPkg && title.isNotBlank()) {
+            val compactSender = title.replace(Regex("""[\\s\\-()]"""), "")
+            if (personalMobileTitleRegex.matches(compactSender)) {
+                return NativeParseOutcome(rejectionReason = "Personal SMS sender ignored")
+            }
+        }
+
         if (promoOfferOrSpamRegex.containsMatchIn(rawText)) {
             return NativeParseOutcome(rejectionReason = "Promotional offer, cashback, loan, or non-payment alert ignored")
         }
@@ -660,9 +688,22 @@ object UpiTextParser {
             return NativeParseOutcome(rejectionReason = "Debit, request, OTP, settlement, or failed alert ignored")
         }
 
-        val hasCredit = creditRegex.containsMatchIn(rawText)
+        if (isSmsPkg) {
+            if (nonBankSmsContextRegex.containsMatchIn(rawText)) {
+                return NativeParseOutcome(rejectionReason = "Non-bank recharge, wallet, bill, or order SMS ignored")
+            }
+            if (!bankSmsAccountRefRegex.containsMatchIn(rawText)) {
+                return NativeParseOutcome(rejectionReason = "SMS missing explicit bank account reference")
+            }
+            if (!bankSmsCreditRegex.containsMatchIn(rawText)) {
+                return NativeParseOutcome(rejectionReason = "SMS missing bank account credit confirmation")
+            }
+        }
+
+        val hasCredit = if (isSmsPkg) true else creditRegex.containsMatchIn(rawText)
 
         val knownUpiShortFormat =
+            !isSmsPkg &&
             KNOWN_UPI_PACKAGES.contains(packageName) &&
             amountRegexPrimary.containsMatchIn(rawText) &&
             (knownUpiPaidShortRegex.containsMatchIn(rawText) || knownUpiFromShortRegex.containsMatchIn(rawText))
@@ -675,18 +716,27 @@ object UpiTextParser {
             return NativeParseOutcome(rejectionReason = "Missing currency or UPI/account signal")
         }
 
-        val match = amountRegexPrimary.find(rawText) ?: amountRegexFallback.find(rawText)
-            ?: return NativeParseOutcome(rejectionReason = "No positive INR amount found")
-
-        val cleaned = match.groupValues.getOrNull(1)?.replace(",", "")
-            ?: return NativeParseOutcome(rejectionReason = "Invalid amount match")
-        val parsed = cleaned.toDoubleOrNull()
-            ?: return NativeParseOutcome(rejectionReason = "Amount not numeric")
-        if (!parsed.isFinite() || parsed <= 0.0) {
-            return NativeParseOutcome(rejectionReason = "Amount <= 0")
+        val preBalanceText = rawText.split(balanceSectionSplitRegex, limit = 2).firstOrNull()?.takeIf { it.isNotBlank() } ?: rawText
+        var amount = 0.0
+        for (scanText in listOf(preBalanceText, rawText)) {
+            val primaryMatch = amountRegexPrimary.find(scanText)
+            val fallbackMatch = if (primaryMatch == null) {
+                amountRegexCreditFallback.find(scanText)
+                    ?: if (!isSmsPkg) amountRegexUpiAppFallback.find(scanText) else null
+            } else {
+                null
+            }
+            val candidateMatch = primaryMatch ?: fallbackMatch
+            val cleaned = candidateMatch?.groupValues?.getOrNull(1)?.replace(",", "")
+            val parsedVal = cleaned?.toDoubleOrNull()
+            if (parsedVal != null && parsedVal.isFinite() && parsedVal > 0.0 && (primaryMatch != null || parsedVal < 10_000_000.0)) {
+                amount = (parsedVal * 100.0).roundToInt() / 100.0
+                break
+            }
         }
-
-        val amount = (parsed * 100.0).roundToInt() / 100.0
+        if (amount <= 0.0) {
+            return NativeParseOutcome(rejectionReason = "No positive INR amount found")
+        }
         val vpa = extractSenderVpa(rawText)
         val payerName = extractPayerName(title, body, rawText, vpa)
         val extractedUtr = utrRegex.find(rawText)?.groupValues?.getOrNull(1)
@@ -2115,6 +2165,7 @@ class SoundboxForegroundService : Service() {
                     }
                     updateWsState("connected")
                     refreshNotificationStatus(connected = true)
+                    syncMultiSubscriptionsIfConnected(webSocket)
                     catchUpMissedPaymentsAsync()
                 }
 
@@ -2137,7 +2188,19 @@ class SoundboxForegroundService : Service() {
                     }
                     updateWsState("disconnected")
                     refreshNotificationStatus(connected = false)
-                    if (code != 1000 && code != 4401 && code != 4403) {
+                    if (code == 4401) {
+                        val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
+                        if (cfg.role == "cashier" && cfg.authToken.isNotBlank()) {
+                            catchUpExecutor.execute {
+                                val nextMerchantId = UpiNotificationModule.refreshCashierAssignmentSync(applicationContext)
+                                if (nextMerchantId.isNotBlank()) {
+                                    scheduleReconnectNow(resetBackoff = true)
+                                }
+                            }
+                        }
+                        return
+                    }
+                    if (code != 1000 && code != 4403) {
                         scheduleBackoffReconnect()
                     }
                 }
@@ -2225,6 +2288,43 @@ class SoundboxForegroundService : Service() {
         return 0L
     }
 
+    fun syncMultiSubscriptionsOnMain() {
+        mainHandler.post {
+            synchronized(wsLock) {
+                syncMultiSubscriptionsIfConnected(activeWebSocket)
+            }
+        }
+    }
+
+    private fun syncMultiSubscriptionsIfConnected(webSocket: WebSocket?) {
+        val socket = webSocket ?: return
+        val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
+        if (cfg.role != "owner") return
+        val activeMerchant = cfg.merchantId.trim()
+        val roster = UpiNotificationModule.getQrRoster(applicationContext)
+        val channels = JSONArray()
+        val seen = HashSet<String>()
+        for (entry in roster) {
+            val mId = entry.merchantId.trim()
+            if (mId.isBlank() || mId.startsWith("local_") || mId == activeMerchant) continue
+            if (entry.authToken.isBlank() || !seen.add(mId)) continue
+            channels.put(
+                JSONObject().apply {
+                    put("merchantId", mId)
+                    put("token", entry.authToken)
+                }
+            )
+        }
+        if (channels.length() == 0) return
+        val frame = JSONObject().apply {
+            put("type", "SUBSCRIBE_MULTI")
+            put("channels", channels)
+        }
+        try {
+            socket.send(frame.toString())
+        } catch (_: Exception) {}
+    }
+
     private fun catchUpMissedPaymentsAsync() {
         val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
         val cleanBase = cfg.backendUrl.trim().trimEnd('/')
@@ -2233,43 +2333,67 @@ class SoundboxForegroundService : Service() {
         if (!UpiNotificationModule.isSoundboxActive(applicationContext)) return
         if (catchUpInFlight) return
 
+        val targets = LinkedHashMap<String, String>()
+        targets[cleanMerchant] = cfg.authToken
+        if (cfg.role == "owner") {
+            for (entry in UpiNotificationModule.getQrRoster(applicationContext)) {
+                val mId = entry.merchantId.trim()
+                if (mId.isNotBlank() && !mId.startsWith("local_") && entry.authToken.isNotBlank() && !targets.containsKey(mId)) {
+                    targets[mId] = entry.authToken
+                }
+            }
+        }
+
         catchUpInFlight = true
         lastCatchUpAttemptAtMs = System.currentTimeMillis()
         catchUpExecutor.execute {
-            var conn: HttpURLConnection? = null
             try {
-                val url = URL("\${cleanBase}/api/transactions?merchantId=\${Uri.encode(cleanMerchant)}&limit=10")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 20000
-                    readTimeout = 20000
-                    if (cfg.authToken.isNotBlank()) {
-                        setRequestProperty("Authorization", "Bearer " + cfg.authToken)
-                    }
-                }
-                if (conn.responseCode !in 200..299) return@execute
-                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-                val root = JSONObject(body)
-                val list = root.optJSONArray("transactions") ?: return@execute
-                val nowMs = System.currentTimeMillis()
-                val minTimeMs = maxOf(serviceStartedAtMs - 60000L, nowMs - 180000L)
-                val maxTimeMs = nowMs + 300000L
-
-                for (i in (list.length() - 1) downTo 0) {
-                    val tx = list.optJSONObject(i) ?: continue
-                    val createdMs = parseIsoTimestampMs(tx.optString("createdAt", ""))
-                    if (createdMs in minTimeMs..maxTimeMs) {
-                        val syntheticFrame = JSONObject().apply {
-                            put("type", "PAYMENT_RECEIVED")
-                            put("transaction", tx)
+                for ((targetMerchantId, targetToken) in targets.entries) {
+                    var conn: HttpURLConnection? = null
+                    try {
+                        val url = URL("\${cleanBase}/api/transactions?merchantId=\${Uri.encode(targetMerchantId)}&limit=10")
+                        conn = (url.openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 20000
+                            readTimeout = 20000
+                            if (targetToken.isNotBlank()) {
+                                setRequestProperty("Authorization", "Bearer " + targetToken)
+                            }
                         }
-                        handleIncomingWsMessage(syntheticFrame.toString())
+                        val statusCode = conn.responseCode
+                        if (cfg.role == "cashier" && (statusCode == 401 || statusCode == 403)) {
+                            val nextMerchantId = UpiNotificationModule.refreshCashierAssignmentSync(applicationContext)
+                            if (nextMerchantId.isNotBlank() && nextMerchantId != targetMerchantId) {
+                                scheduleReconnectNow(resetBackoff = true)
+                            }
+                            break
+                        }
+                        if (statusCode !in 200..299) continue
+                        val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                        val root = JSONObject(body)
+                        val list = root.optJSONArray("transactions") ?: continue
+                        val nowMs = System.currentTimeMillis()
+                        val minTimeMs = maxOf(serviceStartedAtMs - 60000L, nowMs - 180000L)
+                        val maxTimeMs = nowMs + 300000L
+
+                        for (i in (list.length() - 1) downTo 0) {
+                            val tx = list.optJSONObject(i) ?: continue
+                            val createdMs = parseIsoTimestampMs(tx.optString("createdAt", ""))
+                            if (createdMs in minTimeMs..maxTimeMs) {
+                                val syntheticFrame = JSONObject().apply {
+                                    put("type", "PAYMENT_RECEIVED")
+                                    put("transaction", tx)
+                                }
+                                handleIncomingWsMessage(syntheticFrame.toString())
+                            }
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        conn?.disconnect()
                     }
                 }
-            } catch (_: Exception) {
             } finally {
                 catchUpInFlight = false
-                conn?.disconnect()
             }
         }
     }
@@ -2382,15 +2506,20 @@ class SoundboxForegroundService : Service() {
                     val nextMerchantId = m?.optString("merchantId", "")?.trim().orEmpty()
                     val nextToken = msg.optString("token", "").trim()
                     val nextBranch = m?.optString("branchNote", "")?.trim().orEmpty()
+                    val nextBusiness = m?.optString("businessName", "")?.trim().orEmpty()
                     if (nextMerchantId.isNotEmpty()) {
+                        val prevCfg = UpiNotificationModule.getBackendConfig(applicationContext)
                         UpiNotificationModule.applyAssignedMerchantConfig(
                             context = applicationContext,
                             merchantId = nextMerchantId,
                             authToken = nextToken,
-                            branchNote = nextBranch
+                            branchNote = nextBranch,
+                            businessName = nextBusiness
                         )
                         UpiNotificationModule.emitDeviceAssignedQr(rawText)
-                        scheduleReconnectNow(resetBackoff = true)
+                        if (prevCfg.merchantId.trim() != nextMerchantId || (nextToken.isNotEmpty() && prevCfg.authToken.trim() != nextToken)) {
+                            scheduleReconnectNow(resetBackoff = true)
+                        }
                     }
                 }
                 "DEVICE_SETTINGS_UPDATED" -> {
@@ -2480,6 +2609,10 @@ class SoundboxForegroundService : Service() {
         fun reconnectIfRunning(context: Context) {
             activeInstance?.scheduleReconnectNow(resetBackoff = true)
         }
+
+        fun syncMultiSubscriptionsIfRunning(context: Context) {
+            activeInstance?.syncMultiSubscriptionsOnMain()
+        }
     }
 }
 `;
@@ -2560,27 +2693,37 @@ class UpiNotificationListenerService : NotificationListenerService() {
         val titleBasic = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val title = titleBig.ifEmpty { titleBasic }
 
+        val isSmsSource = UpiNotificationModule.isSmsSourcePackage(context = applicationContext, pkg = pkg)
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val plainText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
-        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        val rawTextLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
-            ?.joinToString(" | ")
             .orEmpty()
-        val msgLines = extractMessagingStyleLines(extras)
+        val latestMsgLine = extractLatestMessagingStyleLine(extras)
         val ticker = notification.tickerText?.toString()?.trim().orEmpty()
 
-        val bodyParts = linkedSetOf<String>()
-        if (bigText.isNotEmpty()) bodyParts.add(bigText)
-        if (plainText.isNotEmpty()) bodyParts.add(plainText)
-        if (lines.isNotEmpty()) bodyParts.add(lines)
-        if (msgLines.isNotEmpty()) bodyParts.add(msgLines)
-        if (subText.isNotEmpty()) bodyParts.add(subText)
-        if (summaryText.isNotEmpty()) bodyParts.add(summaryText)
-        if (ticker.isNotEmpty() && ticker != title) bodyParts.add(ticker)
-
-        val body = bodyParts.joinToString(" ").trim()
+        val body = if (isSmsSource) {
+            // For SMS apps, isolate the newest single incoming SMS rather than concatenating historical thread lines
+            val primarySms = bigText
+                .ifEmpty { latestMsgLine }
+                .ifEmpty { plainText }
+                .ifEmpty { rawTextLines.lastOrNull().orEmpty() }
+                .ifEmpty { if (ticker != title) ticker else "" }
+            primarySms.ifEmpty { listOf(subText, summaryText).filter { it.isNotEmpty() }.joinToString(" ") }.trim()
+        } else {
+            val lines = rawTextLines.joinToString(" | ")
+            val bodyParts = linkedSetOf<String>()
+            if (bigText.isNotEmpty()) bodyParts.add(bigText)
+            if (plainText.isNotEmpty()) bodyParts.add(plainText)
+            if (lines.isNotEmpty()) bodyParts.add(lines)
+            if (latestMsgLine.isNotEmpty()) bodyParts.add(latestMsgLine)
+            if (subText.isNotEmpty()) bodyParts.add(subText)
+            if (summaryText.isNotEmpty()) bodyParts.add(summaryText)
+            if (ticker.isNotEmpty() && ticker != title) bodyParts.add(ticker)
+            bodyParts.joinToString(" ").trim()
+        }
         if (title.isBlank() && body.isBlank()) return
 
         if (!markOsNotificationKeyIfNew(sbn.key ?: pkg, title, body)) {
@@ -2596,11 +2739,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
     }
 
     @Suppress("DEPRECATION")
-    private fun extractMessagingStyleLines(extras: Bundle): String {
+    private fun extractLatestMessagingStyleLine(extras: Bundle): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return ""
         return try {
             val parcelables = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return ""
-            parcelables.mapNotNull { item ->
+            val messages = parcelables.mapNotNull { item ->
                 val b = item as? Bundle ?: return@mapNotNull null
                 val sender = b.getCharSequence("sender")?.toString()?.trim().orEmpty()
                 val text = b.getCharSequence("text")?.toString()?.trim().orEmpty()
@@ -2609,7 +2752,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     text.isNotEmpty() -> text
                     else -> null
                 }
-            }.joinToString(" | ")
+            }
+            messages.lastOrNull().orEmpty()
         } catch (_: Exception) {
             ""
         }
@@ -3036,6 +3180,22 @@ class UpiNotificationListenerService : NotificationListenerService() {
             return null
         }
 
+        private fun extractMentionedAccountLast4Set(rawText: String): Set<String> {
+            val matches = HashSet<String>()
+            if (rawText.isBlank()) return matches
+            val patterns = arrayOf(
+                Regex("""\\b(?:a/?c|acct?|account|ac)(?:\\s+no\\.?)?(?:\\s+ending(?:\\s+with)?)?[\\s:.-]*(?:[x*]+\\s*)?(\\d{4})\\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?:[x*]{2,}|\\bending(?:\\s+with)?\\s+)(\\d{4})\\b""", RegexOption.IGNORE_CASE)
+            )
+            for (re in patterns) {
+                for (m in re.findAll(rawText)) {
+                    val last4 = m.groupValues.getOrNull(1).orEmpty()
+                    if (last4.length == 4) matches.add(last4)
+                }
+            }
+            return matches
+        }
+
         private fun resolveRouteForPayment(
             context: Context,
             pkg: String,
@@ -3054,6 +3214,12 @@ class UpiNotificationListenerService : NotificationListenerService() {
 
             val rawLower = parsed.rawText.lowercase(Locale.ROOT).replace(Regex("""\\s+"""), " ").trim()
             val payerVpaLower = parsed.payerVpa.trim().lowercase(Locale.ROOT)
+            val pkgLower = pkg.trim().lowercase(Locale.ROOT)
+            val isSmsSignal = UpiNotificationModule.isSmsSourcePackage(context, pkg) ||
+                pkgLower == "sms.bank" ||
+                parsed.appName.trim().lowercase(Locale.ROOT) == "bank sms" ||
+                parsed.appName.trim().lowercase(Locale.ROOT).endsWith(" bank") ||
+                parsed.appName.trim().lowercase(Locale.ROOT) == "sbi"
 
             if (rawLower.isNotEmpty()) {
                 for (qr in roster) {
@@ -3068,6 +3234,40 @@ class UpiNotificationListenerService : NotificationListenerService() {
                     }
                 }
 
+                val mentionedLast4 = extractMentionedAccountLast4Set(parsed.rawText)
+                if (mentionedLast4.isNotEmpty()) {
+                    val last4Matches = roster.filter { qr ->
+                        qr.linkedAccountLast4.length == 4 && mentionedLast4.contains(qr.linkedAccountLast4)
+                    }
+                    if (last4Matches.size == 1) {
+                        val qr = last4Matches[0]
+                        return ResolvedQrRoute(
+                            merchantId = qr.merchantId,
+                            branchNote = qr.branchNote,
+                            authToken = qr.authToken.ifBlank { defaultRoute.authToken }
+                        )
+                    }
+                }
+            }
+
+            if (pkgLower.isNotEmpty() || isSmsSignal) {
+                val pkgMatches = roster.filter { qr ->
+                    val pkgs = qr.preferredPackages
+                    if (pkgs.isEmpty()) false
+                    else if (pkgLower.isNotEmpty() && pkgs.contains(pkgLower)) true
+                    else isSmsSignal && pkgs.contains("sms.bank")
+                }
+                if (pkgMatches.size == 1) {
+                    val qr = pkgMatches[0]
+                    return ResolvedQrRoute(
+                        merchantId = qr.merchantId,
+                        branchNote = qr.branchNote,
+                        authToken = qr.authToken.ifBlank { defaultRoute.authToken }
+                    )
+                }
+            }
+
+            if (rawLower.isNotEmpty()) {
                 val withNotes = roster
                     .map { it to it.branchNote.replace(Regex("""\\s+"""), " ").trim().lowercase(Locale.ROOT) }
                     .filter { it.second.length >= 2 }
@@ -3659,7 +3859,11 @@ import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -4310,6 +4514,7 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
     fun setQrRoster(qrsJson: String?, promise: Promise) {
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_QR_ROSTER, qrsJson ?: "[]").apply()
+        SoundboxForegroundService.syncMultiSubscriptionsIfRunning(reactContext)
         promise.resolve(null)
     }
 
@@ -4436,7 +4641,9 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             val vpa: String,
             val businessName: String,
             val branchNote: String,
-            val authToken: String
+            val authToken: String,
+            val linkedAccountLast4: String = "",
+            val preferredPackages: List<String> = emptyList()
         )
 
         fun getQrRoster(context: Context): List<NativeQrRosterEntry> {
@@ -4448,13 +4655,25 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
                 val obj = arr.optJSONObject(i) ?: continue
                 val vpa = obj.optString("vpa", "").trim()
                 if (!vpa.contains("@")) continue
+                val pkgArr = obj.optJSONArray("preferredPackages") ?: obj.optJSONArray("qrAllowedPackages")
+                val pkgs = mutableListOf<String>()
+                if (pkgArr != null) {
+                    for (j in 0 until pkgArr.length()) {
+                        val p = pkgArr.optString(j, "").trim().lowercase(Locale.ROOT)
+                        if (p.isNotEmpty()) pkgs.add(p)
+                    }
+                }
                 result.add(
                     NativeQrRosterEntry(
                         merchantId = obj.optString("merchantId", "").trim(),
                         vpa = vpa,
                         businessName = obj.optString("businessName", "").trim(),
                         branchNote = obj.optString("branchNote", "").trim(),
-                        authToken = obj.optString("authToken", "").trim()
+                        authToken = obj.optString("authToken", "").trim(),
+                        linkedAccountLast4 = obj.optString("linkedAccountLast4", "")
+                            .filter { it.isDigit() }
+                            .takeLast(4),
+                        preferredPackages = pkgs.distinct()
                     )
                 )
             }
@@ -4465,7 +4684,8 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             context: Context,
             merchantId: String,
             authToken: String,
-            branchNote: String
+            branchNote: String,
+            businessName: String = ""
         ) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val editor = prefs.edit()
@@ -4475,8 +4695,54 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             if (authToken.isNotBlank()) {
                 editor.putString(KEY_AUTH_TOKEN, authToken.trim())
             }
+            if (businessName.isNotBlank()) {
+                editor.putString(KEY_BUSINESS_NAME, businessName.trim())
+            }
             editor.putString(KEY_BRANCH_NOTE, branchNote.trim())
             editor.commit()
+        }
+
+        fun refreshCashierAssignmentSync(context: Context): String {
+            val cfg = getBackendConfig(context)
+            if (cfg.role != "cashier") return ""
+            val cleanBase = cfg.backendUrl.trim().trimEnd('/')
+            if (cleanBase.isBlank() || cfg.authToken.isBlank()) return ""
+            var conn: HttpURLConnection? = null
+            return try {
+                val qs = if (cfg.deviceId.isNotBlank()) "?deviceId=" + Uri.encode(cfg.deviceId) else ""
+                val url = URL("\${cleanBase}/api/cashier/assignment\${qs}")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 12000
+                    readTimeout = 12000
+                    setRequestProperty("Authorization", "Bearer " + cfg.authToken)
+                }
+                if (conn.responseCode !in 200..299) {
+                    return ""
+                }
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val root = JSONObject(body)
+                val merchant = root.optJSONObject("merchant") ?: return ""
+                val nextMerchantId = merchant.optString("merchantId", "").trim()
+                val nextToken = root.optString("token", "").trim()
+                val nextBranch = merchant.optString("branchNote", "").trim()
+                val nextBusiness = merchant.optString("businessName", "").trim()
+                if (nextMerchantId.isNotBlank()) {
+                    applyAssignedMerchantConfig(
+                        context = context,
+                        merchantId = nextMerchantId,
+                        authToken = nextToken,
+                        branchNote = nextBranch,
+                        businessName = nextBusiness
+                    )
+                    emitDeviceAssignedQr(body)
+                }
+                nextMerchantId
+            } catch (_: Exception) {
+                ""
+            } finally {
+                conn?.disconnect()
+            }
         }
 
         fun getBranchNote(context: Context): String {
@@ -4714,10 +4980,30 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
         if (!amount.isFinite() || amount <= 0.0) return
 
         val incomingMerchantId = (data["merchantId"] ?: "").trim()
-        val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
-        val activeMerchantId = cfg.merchantId.trim()
+        var cfg = UpiNotificationModule.getBackendConfig(applicationContext)
+        var activeMerchantId = cfg.merchantId.trim()
+        var matchedRosterBranch = ""
         if (incomingMerchantId.isNotEmpty() && activeMerchantId.isNotEmpty() && incomingMerchantId != activeMerchantId) {
-            return
+            if (cfg.role == "cashier") {
+                val syncedMerchantId = UpiNotificationModule.refreshCashierAssignmentSync(applicationContext)
+                if (syncedMerchantId != incomingMerchantId) {
+                    return
+                }
+                cfg = UpiNotificationModule.getBackendConfig(applicationContext)
+                activeMerchantId = cfg.merchantId.trim()
+            } else {
+                val rosterMatch = UpiNotificationModule.getQrRoster(applicationContext).firstOrNull {
+                    it.merchantId.isNotEmpty() && it.merchantId == incomingMerchantId
+                } ?: return
+                matchedRosterBranch = rosterMatch.branchNote
+            }
+        }
+
+        val resolvedMerchantId = incomingMerchantId.ifBlank { activeMerchantId }
+        val resolvedBranchNote = (data["branchNote"] ?: "").trim().ifBlank {
+            if (matchedRosterBranch.isNotBlank()) matchedRosterBranch
+            else if (resolvedMerchantId == activeMerchantId) UpiNotificationModule.getBranchNote(applicationContext)
+            else ""
         }
 
         val appName = (data["appName"] ?: "UPI").ifBlank { "UPI" }
@@ -4775,7 +5061,7 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
 
         val txJson = JSONObject().apply {
             put("id", txId.ifBlank { "fcm_\${utr.ifBlank { System.currentTimeMillis().toString() }}" })
-            put("merchantId", activeMerchantId.ifBlank { incomingMerchantId })
+            put("merchantId", resolvedMerchantId)
             put("amount", amount)
             put("currency", "INR")
             put("payerName", payerName)
@@ -4783,6 +5069,9 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
             put("appName", appName)
             put("source", "fcm-push")
             put("utr", utr)
+            if (resolvedBranchNote.isNotBlank()) {
+                put("branchNote", resolvedBranchNote)
+            }
             put("rawText", "Cloud push payment ₹\$amount")
         }
 
@@ -4799,6 +5088,12 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
             val existingRaw = prefs.getString(UpiNotificationListenerService.KEY_PENDING_TX, "[]") ?: "[]"
             val arr = try { JSONArray(existingRaw) } catch (_: Exception) { JSONArray() }
             arr.put(JSONObject().apply {
+                if (resolvedMerchantId.isNotBlank()) {
+                    put("merchantId", resolvedMerchantId)
+                }
+                if (resolvedBranchNote.isNotBlank()) {
+                    put("branchNote", resolvedBranchNote)
+                }
                 put("amount", amount)
                 put("payerName", payerName)
                 put("payerVpa", "")

@@ -31,6 +31,7 @@ import { useSoundbox } from '@/src/context/SoundboxContext';
 import {
   buildUpiQrUri,
   resolveSenderDisplayName,
+  WATCHED_UPI_APPS,
 } from '@/src/utils/upiParser';
 import { QrPinRequiredError } from '@/src/services/soundboxApi';
 import { QrScannerModal } from '@/src/components/QrScannerModal';
@@ -60,8 +61,11 @@ export default function QrStandeeScreen() {
   const [showAmountModal, setShowAmountModal] = useState(false);
   const [showBranchModal, setShowBranchModal] = useState(false);
   const [draftBranchNote, setDraftBranchNote] = useState('');
+  const [draftLinkedAccountLast4, setDraftLinkedAccountLast4] = useState('');
+  const [draftAllowedPackages, setDraftAllowedPackages] = useState<string[]>([]);
   const [savingBranchNote, setSavingBranchNote] = useState(false);
   const [isBranchInputFocused, setIsBranchInputFocused] = useState(false);
+  const [isLast4Focused, setIsLast4Focused] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [showFullscreen, setShowFullscreen] = useState(false);
 
@@ -136,24 +140,66 @@ export default function QrStandeeScreen() {
     if (isCashier) return;
     void Haptics.selectionAsync().catch(() => { });
     setDraftBranchNote(merchant.branchNote || '');
+    setDraftLinkedAccountLast4(merchant.linkedAccountLast4 || '');
+    setDraftAllowedPackages(
+      Array.isArray(merchant.qrAllowedPackages) ? merchant.qrAllowedPackages : []
+    );
     setIsBranchInputFocused(false);
+    setIsLast4Focused(false);
     setShowBranchModal(true);
+  };
+
+  const qrRoutingAppOptions = useMemo(() => {
+    const seenPkg = new Set<string>();
+    const options: Array<{ label: string; packageName: string }> = [];
+    for (const app of WATCHED_UPI_APPS) {
+      if (app.packageName === 'sms.bank') continue;
+      if (seenPkg.has(app.packageName)) continue;
+      seenPkg.add(app.packageName);
+      options.push({ label: app.label, packageName: app.packageName });
+    }
+    options.push({ label: 'Bank SMS', packageName: 'sms.bank' });
+    return options;
+  }, []);
+
+  const toggleDraftAllowedPackage = (pkg: string) => {
+    void Haptics.selectionAsync().catch(() => { });
+    setDraftAllowedPackages((prev) =>
+      prev.includes(pkg) ? prev.filter((item) => item !== pkg) : [...prev, pkg]
+    );
   };
 
   const handleSaveBranchNote = async (explicitValue?: string) => {
     if (savingBranchNote || isCashier) return;
+    const isClear = explicitValue === '';
     const raw = explicitValue !== undefined ? explicitValue : draftBranchNote;
     const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
+    const cleanedLast4 = isClear
+      ? ''
+      : draftLinkedAccountLast4.replace(/\D/g, '').slice(-4);
+    if (!isClear && draftLinkedAccountLast4.trim() && cleanedLast4.length !== 4) {
+      showToast('Enter exact 4 digits for Bank A/c Last 4, or leave blank', 'error');
+      return;
+    }
+    const nextPackages = isClear ? [] : draftAllowedPackages;
     setSavingBranchNote(true);
     try {
-      await saveMerchantProfile({ branchNote: cleaned });
+      await saveMerchantProfile({
+        branchNote: cleaned,
+        linkedAccountLast4: cleanedLast4,
+        qrAllowedPackages: nextPackages,
+      });
       setShowBranchModal(false);
       showToast(
-        cleaned ? `Branch note saved: ${cleaned}` : 'Branch note cleared',
+        isClear
+          ? 'QR counter settings cleared'
+          : cleaned
+            ? `QR settings saved: ${cleaned}`
+            : 'QR routing settings saved',
         'success'
       );
     } catch (err: any) {
-      showToast(err?.message || 'Could not save branch note', 'error');
+      showToast(err?.message || 'Could not save QR settings', 'error');
     } finally {
       setSavingBranchNote(false);
     }
@@ -588,18 +634,31 @@ export default function QrStandeeScreen() {
               </View>
 
               <View style={styles.branchCopyCol}>
-                {merchant.branchNote ? (
+                {merchant.branchNote ||
+                merchant.linkedAccountLast4 ||
+                (merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0) ? (
                   <>
                     <Text
                       style={[styles.branchEyebrow, { color: theme.textMuted }]}
                     >
-                      Branch / Counter Note
+                      Branch / Counter Settings
                     </Text>
                     <Text
                       style={[styles.branchValue, { color: theme.text }]}
                       numberOfLines={1}
                     >
-                      {merchant.branchNote}
+                      {[
+                        merchant.branchNote,
+                        merchant.linkedAccountLast4
+                          ? `A/c ••••${merchant.linkedAccountLast4}`
+                          : '',
+                        merchant.qrAllowedPackages &&
+                        merchant.qrAllowedPackages.length > 0
+                          ? `${merchant.qrAllowedPackages.length} bound app${merchant.qrAllowedPackages.length > 1 ? 's' : ''}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' • ')}
                     </Text>
                   </>
                 ) : (
@@ -613,13 +672,15 @@ export default function QrStandeeScreen() {
                       style={[styles.branchSub, { color: theme.textMuted }]}
                       numberOfLines={1}
                     >
-                      Assign a label to track counter payments
+                      Assign a label, bank A/c last 4, or app to route alerts
                     </Text>
                   </>
                 )}
               </View>
 
-              {merchant.branchNote ? (
+              {merchant.branchNote ||
+              merchant.linkedAccountLast4 ||
+              (merchant.qrAllowedPackages && merchant.qrAllowedPackages.length > 0) ? (
                 <View style={styles.branchEditAccessory}>
                   <Text
                     style={[
@@ -1122,6 +1183,136 @@ export default function QrStandeeScreen() {
                   )}
                 </View>
 
+                <View style={styles.branchFieldHeader}>
+                  <Text
+                    style={[
+                      styles.branchSectionLabel,
+                      { color: theme.textMuted, marginTop: 18 },
+                    ]}
+                  >
+                    BANK A/C LAST 4 DIGITS (OPTIONAL)
+                  </Text>
+                  <Text
+                    style={[
+                      styles.branchCharCount,
+                      tabularNumsStyle,
+                      { color: theme.textMuted, marginTop: 18 },
+                    ]}
+                  >
+                    {draftLinkedAccountLast4.replace(/\D/g, '').length}/4
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.branchInputShell,
+                    {
+                      backgroundColor: theme.background,
+                      borderColor: isLast4Focused
+                        ? theme.primaryAccent
+                        : theme.border,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="bank-outline"
+                    size={17}
+                    color={isLast4Focused ? theme.primaryAccent : theme.textMuted}
+                  />
+                  <TextInput
+                    value={draftLinkedAccountLast4}
+                    onChangeText={(txt) =>
+                      setDraftLinkedAccountLast4(txt.replace(/\D/g, '').slice(0, 4))
+                    }
+                    onFocus={() => setIsLast4Focused(true)}
+                    onBlur={() => setIsLast4Focused(false)}
+                    placeholder="e.g. 4321 (for Bank SMS routing)"
+                    placeholderTextColor={theme.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    returnKeyType="done"
+                    style={[styles.branchInputText, tabularNumsStyle, { color: theme.text }]}
+                  />
+                  {draftLinkedAccountLast4.length > 0 ? (
+                    <Pressable
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => { });
+                        setDraftLinkedAccountLast4('');
+                      }}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear bank last 4 digits"
+                    >
+                      <MaterialCommunityIcons
+                        name="close-circle"
+                        size={17}
+                        color={theme.textMuted}
+                      />
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <Text
+                  style={[
+                    styles.branchSectionLabel,
+                    {
+                      color: theme.textMuted,
+                      marginTop: 18,
+                      marginBottom: 8,
+                    },
+                  ]}
+                >
+                  BOUND APPS FOR THIS QR (OPTIONAL)
+                </Text>
+
+                <View style={styles.branchAppChipsRow}>
+                  {qrRoutingAppOptions.map((opt) => {
+                    const selected = draftAllowedPackages.includes(opt.packageName);
+                    return (
+                      <Pressable
+                        key={opt.packageName}
+                        onPress={() => toggleDraftAllowedPackage(opt.packageName)}
+                        style={({ pressed }) => [
+                          styles.branchAppChip,
+                          {
+                            backgroundColor: selected
+                              ? theme.primaryLight
+                              : theme.surface,
+                            borderColor: selected
+                              ? theme.primaryAccent
+                              : theme.border,
+                            opacity: pressed ? 0.85 : 1,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.branchAppChipText,
+                            {
+                              color: selected
+                                ? theme.primaryAccent
+                                : theme.textSecondary,
+                              fontFamily: selected
+                                ? FontFamily.semiBold
+                                : FontFamily.medium,
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {opt.label}
+                        </Text>
+                        {selected ? (
+                          <MaterialCommunityIcons
+                            name="check"
+                            size={13}
+                            color={theme.primaryAccent}
+                          />
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
                 <View
                   style={[
                     styles.branchInfoStrip,
@@ -1140,7 +1331,7 @@ export default function QrStandeeScreen() {
                       { color: theme.textSecondary },
                     ]}
                   >
-                    Shown on Receipts, History search, and CSV exports. Encoded in unsigned QRs automatically.
+                    Helps route multi-QR payments &amp; assigned cashiers accurately. Leave A/c or apps empty to match automatically.
                   </Text>
                 </View>
 
@@ -1149,7 +1340,12 @@ export default function QrStandeeScreen() {
                     onPress={() => void handleSaveBranchNote('')}
                     disabled={
                       savingBranchNote ||
-                      (!merchant.branchNote && !draftBranchNote.trim())
+                      (!merchant.branchNote &&
+                        !merchant.linkedAccountLast4 &&
+                        !(merchant.qrAllowedPackages?.length) &&
+                        !draftBranchNote.trim() &&
+                        !draftLinkedAccountLast4.trim() &&
+                        draftAllowedPackages.length === 0)
                     }
                     style={({ pressed }) => [
                       styles.branchClearBtn,
@@ -1158,7 +1354,12 @@ export default function QrStandeeScreen() {
                         borderColor: theme.border,
                         opacity:
                           savingBranchNote ||
-                          (!merchant.branchNote && !draftBranchNote.trim())
+                          (!merchant.branchNote &&
+                            !merchant.linkedAccountLast4 &&
+                            !(merchant.qrAllowedPackages?.length) &&
+                            !draftBranchNote.trim() &&
+                            !draftLinkedAccountLast4.trim() &&
+                            draftAllowedPackages.length === 0)
                             ? 0.45
                             : pressed
                               ? 0.8
@@ -1191,7 +1392,7 @@ export default function QrStandeeScreen() {
                       <ActivityIndicator size="small" color="#FFFFFF" />
                     ) : null}
                     <Text style={styles.branchSaveText}>
-                      {savingBranchNote ? 'Saving...' : 'Save Note'}
+                      {savingBranchNote ? 'Saving...' : 'Save Settings'}
                     </Text>
                   </Pressable>
                 </View>
@@ -2043,6 +2244,24 @@ const styles = StyleSheet.create({
   branchPresetText: {
     fontSize: 13,
     lineHeight: 17,
+  },
+  branchAppChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  branchAppChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  branchAppChipText: {
+    fontSize: 12.5,
+    lineHeight: 16,
   },
   branchInfoStrip: {
     flexDirection: 'row',

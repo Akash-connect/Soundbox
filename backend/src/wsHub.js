@@ -57,6 +57,7 @@ export class SoundboxWsHub {
       let merchantId = requestedMerchantId;
       let resolvedRole = role;
       let resolvedDeviceId = deviceId;
+      let reassignedAssignment = null;
 
       if (this.authValidator) {
         const auth = await this.authValidator({
@@ -71,6 +72,7 @@ export class SoundboxWsHub {
         if (auth.merchantId) merchantId = auth.merchantId;
         if (auth.role) resolvedRole = auth.role;
         if (auth.deviceId) resolvedDeviceId = auth.deviceId;
+        if (auth.reassignedAssignment) reassignedAssignment = auth.reassignedAssignment;
       }
 
       if (!merchantId) {
@@ -84,6 +86,7 @@ export class SoundboxWsHub {
         deviceId: resolvedDeviceId || null,
         ws,
         merchantId,
+        extraMerchantIds: new Set(),
         deviceName,
         role: resolvedRole,
         isAlive: true,
@@ -101,6 +104,12 @@ export class SoundboxWsHub {
         role: resolvedRole,
         serverTime: new Date().toISOString(),
       });
+      if (reassignedAssignment) {
+        this._send(ws, {
+          type: 'DEVICE_ASSIGNED_QR',
+          ...reassignedAssignment,
+        });
+      }
       this.broadcastPresence(merchantId);
 
       ws.on('pong', () => {
@@ -130,6 +139,30 @@ export class SoundboxWsHub {
               this.broadcastPresence(prevMerchant);
             }
             this.broadcastPresence(clientInfo.merchantId);
+          } else if (msg?.type === 'SUBSCRIBE_MULTI' && Array.isArray(msg.channels)) {
+            const addedMerchantIds = [];
+            for (const item of msg.channels.slice(0, 30)) {
+              const targetMerchantId = String(item?.merchantId || '').trim();
+              if (!targetMerchantId || targetMerchantId === clientInfo.merchantId) continue;
+              if (this.authValidator) {
+                const auth = await this.authValidator({
+                  token: item?.token || token,
+                  merchantId: targetMerchantId,
+                });
+                if (!auth.allowed) continue;
+              }
+              if (!clientInfo.extraMerchantIds.has(targetMerchantId)) {
+                clientInfo.extraMerchantIds.add(targetMerchantId);
+                addedMerchantIds.push(targetMerchantId);
+              }
+            }
+            this._send(ws, {
+              type: 'SUBSCRIBED_MULTI',
+              merchantIds: [clientInfo.merchantId, ...Array.from(clientInfo.extraMerchantIds)],
+            });
+            for (const mId of addedMerchantIds) {
+              this.broadcastPresence(mId);
+            }
           } else if (msg?.type === 'PING') {
             if (clientInfo.deviceId && this.onDeviceTouch) {
               this.onDeviceTouch(clientInfo.deviceId);
@@ -146,6 +179,13 @@ export class SoundboxWsHub {
         this.clients.delete(ws);
         if (closed) {
           this.broadcastPresence(closed.merchantId);
+          if (closed.extraMerchantIds) {
+            for (const mId of closed.extraMerchantIds) {
+              if (mId !== closed.merchantId) {
+                this.broadcastPresence(mId);
+              }
+            }
+          }
         }
       });
     });
@@ -156,6 +196,13 @@ export class SoundboxWsHub {
           ws.terminate();
           this.clients.delete(ws);
           this.broadcastPresence(info.merchantId);
+          if (info.extraMerchantIds) {
+            for (const mId of info.extraMerchantIds) {
+              if (mId !== info.merchantId) {
+                this.broadcastPresence(mId);
+              }
+            }
+          }
           continue;
         }
         info.isAlive = false;
@@ -199,6 +246,9 @@ export class SoundboxWsHub {
           ...payload,
         });
         info.merchantId = nextMerchantId;
+        if (info.extraMerchantIds) {
+          info.extraMerchantIds.clear();
+        }
         if (prevMerchantId && prevMerchantId !== nextMerchantId) {
           this.broadcastPresence(prevMerchantId);
         }
@@ -270,10 +320,16 @@ export class SoundboxWsHub {
     }
   }
 
+  _clientHasMerchant(info, merchantId) {
+    if (!info || !merchantId) return false;
+    if (info.merchantId === merchantId) return true;
+    return Boolean(info.extraMerchantIds && info.extraMerchantIds.has(merchantId));
+  }
+
   getConnectedDevices(merchantId) {
     const byKey = new Map();
     for (const info of this.clients.values()) {
-      if (info.merchantId === merchantId && info.ws.readyState === WebSocket.OPEN) {
+      if (this._clientHasMerchant(info, merchantId) && info.ws.readyState === WebSocket.OPEN) {
         const key = info.deviceId || info.id;
         byKey.set(key, {
           id: info.id,
@@ -290,7 +346,7 @@ export class SoundboxWsHub {
   broadcastPresence(merchantId) {
     const devices = this.getConnectedDevices(merchantId);
     for (const info of this.clients.values()) {
-      if (info.merchantId === merchantId) {
+      if (this._clientHasMerchant(info, merchantId)) {
         this._send(info.ws, {
           type: 'DEVICE_PRESENCE',
           merchantId,
@@ -309,7 +365,7 @@ export class SoundboxWsHub {
       serverTime: new Date().toISOString(),
     };
     for (const info of this.clients.values()) {
-      if (info.merchantId === merchantId && info.ws.readyState === WebSocket.OPEN) {
+      if (this._clientHasMerchant(info, merchantId) && info.ws.readyState === WebSocket.OPEN) {
         this._send(info.ws, payload);
         delivered += 1;
       }

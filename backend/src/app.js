@@ -350,7 +350,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         jwtSecret
       );
 
-      res.status(201).json({ merchant, device, token, subscription });
+      const ownedQrs = await buildOwnedQrsBundle({
+        ownerPhone: cleanPhone,
+        primaryMerchant: merchant,
+        primaryDevice: device,
+        primaryToken: token,
+        installationId,
+        deviceName,
+      });
+
+      res.status(201).json({ merchant, device, token, subscription, ownedQrs });
     } catch (err) {
       res.status(err.statusCode || 400).json({ error: err.message });
     }
@@ -403,7 +412,16 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         jwtSecret
       );
 
-      res.json({ merchant, device, token, subscription });
+      const ownedQrs = await buildOwnedQrsBundle({
+        ownerPhone: normalizedPhone,
+        primaryMerchant: merchant,
+        primaryDevice: device,
+        primaryToken: token,
+        installationId,
+        deviceName,
+      });
+
+      res.json({ merchant, device, token, subscription, ownedQrs });
     } catch (err) {
       res.status(err.statusCode || 400).json({ error: err.message });
     }
@@ -660,6 +678,106 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     }
   });
 
+  async function buildOwnedQrsBundle({
+    ownerPhone,
+    primaryMerchant = null,
+    primaryDevice = null,
+    primaryToken = null,
+    installationId,
+    deviceName = 'Mobile Device',
+  }) {
+    const cleanPhone = normalizeMobileNumber(ownerPhone);
+    if (!cleanPhone || typeof store.listMerchantsByOwnerPhone !== 'function') {
+      return [];
+    }
+    const ownedList = await store.listMerchantsByOwnerPhone(cleanPhone);
+    const result = [];
+    for (const m of ownedList) {
+      if (primaryMerchant && m.merchantId === primaryMerchant.merchantId && primaryDevice && primaryToken) {
+        result.push({ merchant: m, device: primaryDevice, token: primaryToken });
+        continue;
+      }
+      const dev = await store.registerDevice({
+        installationId,
+        merchantId: m.merchantId,
+        deviceName,
+        role: 'owner',
+      });
+      const tok = signJwt(
+        {
+          merchantId: m.merchantId,
+          deviceId: dev.deviceId,
+          role: 'owner',
+        },
+        jwtSecret
+      );
+      result.push({ merchant: m, device: dev, token: tok });
+    }
+    return result;
+  }
+
+  app.get('/api/merchants/owned', async (req, res) => {
+    if (!req.auth) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (req.auth.role !== 'owner') {
+      return res.status(403).json({ error: 'Owner permission required' });
+    }
+    const callerAuth = await store.getMerchantAuthRecord(req.auth.merchantId);
+    const installationId = req.query.installationId
+      ? String(req.query.installationId).trim()
+      : undefined;
+    const deviceName = String(req.query.deviceName || 'Mobile Device').trim();
+    if (!callerAuth?.owner_phone) {
+      return res.json({ ownedQrs: [] });
+    }
+    const ownedQrs = await buildOwnedQrsBundle({
+      ownerPhone: callerAuth.owner_phone,
+      installationId,
+      deviceName,
+    });
+    res.json({ ownedQrs });
+  });
+
+  app.post('/api/merchants/owned/link', async (req, res) => {
+    if (!req.auth) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    if (req.auth.role !== 'owner') {
+      return res.status(403).json({ error: 'Owner permission required' });
+    }
+    const { vpas, installationId, deviceName = 'Mobile Device' } = req.body || {};
+    const callerAuth = await store.getMerchantAuthRecord(req.auth.merchantId);
+    if (!callerAuth?.owner_phone) {
+      return res.json({ ownedQrs: [] });
+    }
+    const normalizedOwnerPhone = normalizeMobileNumber(callerAuth.owner_phone);
+    if (normalizedOwnerPhone && Array.isArray(vpas)) {
+      for (const rawVpa of vpas.slice(0, 20)) {
+        const cleanVpa = String(rawVpa || '').trim().toLowerCase();
+        if (!cleanVpa || !cleanVpa.includes('@')) continue;
+        const found = await store.findMerchantByVpa(cleanVpa);
+        if (!found) continue;
+        const targetAuth = await store.getMerchantAuthRecord(found.merchantId);
+        if (
+          !targetAuth?.owner_phone &&
+          !targetAuth?.owner_password_hash &&
+          !targetAuth?.owner_pin_hash
+        ) {
+          await store.updateMerchant(found.merchantId, {
+            ownerPhone: normalizedOwnerPhone,
+          });
+        }
+      }
+    }
+    const ownedQrs = await buildOwnedQrsBundle({
+      ownerPhone: callerAuth.owner_phone,
+      installationId,
+      deviceName,
+    });
+    res.json({ ownedQrs });
+  });
+
   app.get('/api/merchants/:merchantId', async (req, res) => {
     const merchantId = req.params.merchantId;
     if (!requireMerchantAccess(req, res, merchantId)) return;
@@ -737,6 +855,13 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       }
 
       const existing = await store.findMerchantByVpa(cleanVpa);
+      const callerAuth =
+        req.auth?.role === 'owner'
+          ? await store.getMerchantAuthRecord(req.auth.merchantId)
+          : null;
+      const callerOwnerPhone = callerAuth?.owner_phone
+        ? normalizeMobileNumber(callerAuth.owner_phone)
+        : null;
       let merchant;
       let created = false;
 
@@ -746,8 +871,13 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           req.auth &&
           req.auth.merchantId === existing.merchantId &&
           req.auth.role === 'owner';
+        const isSameOwnerAccount = Boolean(
+          callerOwnerPhone &&
+          authRec?.owner_phone &&
+          normalizeMobileNumber(authRec.owner_phone) === callerOwnerPhone
+        );
 
-        if (!alreadyOwnerOnThisMerchant && authRec?.owner_password_hash) {
+        if (!alreadyOwnerOnThisMerchant && !isSameOwnerAccount && authRec?.owner_password_hash) {
           if (!authRec?.owner_pin_hash || !ownerPin || !verifyPin(ownerPin, authRec.owner_pin_hash)) {
             return res.status(401).json({
               error: authRec?.owner_pin_hash
@@ -763,7 +893,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           }
         }
 
-        if (authRec?.owner_pin_hash && !alreadyOwnerOnThisMerchant) {
+        if (authRec?.owner_pin_hash && !alreadyOwnerOnThisMerchant && !isSameOwnerAccount) {
           if (!ownerPin || !verifyPin(ownerPin, authRec.owner_pin_hash)) {
             return res.status(401).json({
               error: ownerPin
@@ -779,13 +909,29 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         const verifiedPinOwner = Boolean(
           authRec?.owner_pin_hash && ownerPin && verifyPin(ownerPin, authRec.owner_pin_hash)
         );
+        const shouldAttachOwnerPhone = Boolean(
+          callerOwnerPhone &&
+          !authRec?.owner_phone &&
+          !authRec?.owner_password_hash &&
+          (!authRec?.owner_pin_hash || verifiedPinOwner)
+        );
         const canUpdateExistingMetadata =
           alreadyOwnerOnThisMerchant ||
+          isSameOwnerAccount ||
           (Boolean(updateMetadata) &&
             !authRec?.owner_password_hash &&
             (!authRec?.owner_pin_hash || verifiedPinOwner));
 
-        if (canUpdateExistingMetadata && (updateMetadata || ownerPin || pairingCode !== undefined || branchNote !== undefined)) {
+        if (
+          (canUpdateExistingMetadata &&
+            (updateMetadata ||
+              ownerPin ||
+              pairingCode !== undefined ||
+              branchNote !== undefined ||
+              linkedAccountLast4 !== undefined ||
+              qrAllowedPackages !== undefined)) ||
+          shouldAttachOwnerPhone
+        ) {
           merchant = await store.updateMerchant(existing.merchantId, {
             businessName: businessName || undefined,
             merchantCode: merchantCode || undefined,
@@ -795,6 +941,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
             linkedAccountLast4,
             qrAllowedPackages,
             branchNote,
+            ownerPhone: shouldAttachOwnerPhone ? callerOwnerPhone : undefined,
             ownerPinHash:
               ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : undefined,
           });
@@ -812,6 +959,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
           linkedAccountLast4,
           qrAllowedPackages,
           branchNote,
+          ownerPhone: callerOwnerPhone,
           ownerPinHash:
             ownerPin && String(ownerPin).length >= 4 ? hashPin(ownerPin) : null,
         });
@@ -942,6 +1090,23 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     if (!requireMerchantAccess(req, res, cleanCurrentMerchantId, { ownerOnly: true })) return;
 
     if (cleanTargetMerchantId !== cleanCurrentMerchantId) {
+      let authorizedSameOwner = false;
+      if (!targetAuthToken && req.auth?.role === 'owner') {
+        const [currentAuthRec, targetAuthRec] = await Promise.all([
+          store.getMerchantAuthRecord(cleanCurrentMerchantId),
+          store.getMerchantAuthRecord(cleanTargetMerchantId),
+        ]);
+        const currentPhone = currentAuthRec?.owner_phone
+          ? normalizeMobileNumber(currentAuthRec.owner_phone)
+          : null;
+        const targetPhone = targetAuthRec?.owner_phone
+          ? normalizeMobileNumber(targetAuthRec.owner_phone)
+          : null;
+        if (currentPhone && targetPhone && currentPhone === targetPhone) {
+          authorizedSameOwner = true;
+        }
+      }
+
       if (targetAuthToken) {
         const targetDecoded = verifyJwt(String(targetAuthToken).trim(), jwtSecret);
         if (
@@ -954,7 +1119,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
             error: 'Owner authorization required for the target QR',
           });
         }
-      } else if (req.auth || !allowUnauthenticatedDemo) {
+      } else if (!authorizedSameOwner && (req.auth || !allowUnauthenticatedDemo)) {
         return res.status(403).json({
           error: 'Target QR owner authorization token is required',
         });

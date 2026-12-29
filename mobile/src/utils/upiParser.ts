@@ -290,6 +290,20 @@ const KNOWN_UPI_FROM_SHORT_REGEX =
 
 const PROMO_SMS_HEADER_REGEX = /^(?:[A-Z]{2}-)?[A-Z0-9]{2,12}-P$/i;
 
+const PERSONAL_MOBILE_TITLE_REGEX = /^(?:\+?91|0)?[6-9]\d{9}$/;
+
+const NON_BANK_SMS_CONTEXT_REGEX =
+  /\b(?:credited|deposited|added|loaded)\s+(?:to|in|into|on)\s+(?:your\s+)?(?:[A-Za-z0-9&.\s]{0,20}?)(?:wallet|paytm\s+wallet|amazon\s+pay(?:\s+balance)?|fastag|gift(?:\s+balance|\s+card)?|bonus|reward|points?|coins?|game|dream11|rummy|my11circle|loan|credit\s+limit|demat|trading)\b|\b(?:recharge|prepaid|postpaid|broadband|dth|data\s+pack|electricity(?:\s+bill)?|water\s+bill|gas\s+bill|policy\s+premium|challan|ticket|pnr|parcel|courier|package)\b.{0,45}\b(?:received|successful|credited|done|confirmed|processed)\b|\b(?:received|credited|confirmed)\b.{0,35}\b(?:recharge|dth|postpaid|broadband|policy|premium|order|shipment|booking|complaint|ticket|parcel)\b|\b(?:min(?:imum)?\s+(?:avg\.?\s*)?bal(?:ance)?|amb\s+requirement|mab\s+requirement|cheque\s+(?:no\.?|stopped|bounced|returned)|kyc\s+(?:pending|update|required|request|verified)|passbook|e-?statement|account\s+statement)\b/i;
+
+const BANK_SMS_ACCOUNT_REF_REGEX =
+  /\b(?:a\/?c|acct?|account)\b(?:\s*(?:no\.?|number|num|ending(?:\s+with)?|#))?[\s:.-]*(?:(?:[x*]{1,}[-\s]*\d{2,8})|(?:\d{2,8}[x*]{1,})|(?:\d{4,8}))\b|\b(?:a\/?c|acct?|account)\b(?:\s*(?:no\.?|#))?[\s:.-]*[x*]{2,}[x*\d-]{2,}\b|\b(?:hdfc|icici|sbi|state\s+bank|axis|kotak|kmb|pnb|punjab\s+national|bob|bank\s+of\s+baroda|canara|union\s+bank|idfc|indusind|yes\s+bank|federal|rbl|ippb|airtel\s+payments\s+bank|paytm\s+payments\s+bank|fino|indian\s+bank|central\s+bank|bandhan|karur|karnataka|south\s+indian|au\s+bank|j&k\s+bank|bank)\b[^.\n]{0,40}\b(?:a\/?c|acct?|account|savings|current)\b|\b(?:your|ur)\s+(?:savings|current|bank)\s+(?:a\/?c|acct?|account)\b/i;
+
+const BANK_SMS_CREDIT_REGEX =
+  /\b(?:credited|cr\.?\s+by|cr\.?\s+to|has\s+(?:a\s+)?credit|credit\s+(?:of|by|alert)|upi\/cr\/)\b|\bdeposited\s+(?:to|in|into)\s+(?:your\s+)?(?:[A-Za-z0-9&.\s]{0,30})?(?:bank|a\/?c|acct?)\b|\b(?:received|recieved)\s+(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?\s+(?:in|to|into)\s+(?:your\s+)?(?:[A-Za-z0-9&.\s]{0,25})?(?:bank|a\/?c|acct?)\b|(?:जमा|प्राप्त\s+हुए)/i;
+
+const BALANCE_SECTION_SPLIT_REGEX =
+  /\b(?:avl\.?\s*bal(?:ance)?|available\s+bal(?:ance)?|closing\s+bal(?:ance)?|ledger\s+bal(?:ance)?|clear\s+bal(?:ance)?|net\s+bal(?:ance)?|total\s+bal(?:ance)?|upd\.?\s*bal(?:ance)?)\b/i;
+
 const STOP_SENDER_WORDS = new Set([
   'upi', 'vpa', 'you', 'your', 'customer', 'merchant', 'bank', 'payment', 'payments',
   'money', 'credit', 'credited', 'debit', 'debited', 'alert', 'info', 'account',
@@ -737,7 +751,14 @@ export function parseUpiNotification(input: {
   }
 
   const cleanPkgLower = (input.packageName || '').trim().toLowerCase();
-  if (cleanPkgLower && SMS_NOTIFICATION_PACKAGES.has(cleanPkgLower) && title && PROMO_SMS_HEADER_REGEX.test(title)) {
+  const isSmsPkg = Boolean(
+    cleanPkgLower &&
+    (SMS_NOTIFICATION_PACKAGES.has(cleanPkgLower) ||
+      cleanPkgLower.includes('messaging') ||
+      cleanPkgLower.includes('smsorganizer') ||
+      cleanPkgLower.endsWith('.mms'))
+  );
+  if (isSmsPkg && title && PROMO_SMS_HEADER_REGEX.test(title)) {
     return {
       isPaymentCredit: false,
       amount: 0,
@@ -748,6 +769,22 @@ export function parseUpiNotification(input: {
       rawText,
       reason: 'Promotional SMS header (-P) ignored',
     };
+  }
+
+  if (isSmsPkg && title) {
+    const compactTitleSender = title.replace(/[\s\-()]/g, '');
+    if (PERSONAL_MOBILE_TITLE_REGEX.test(compactTitleSender)) {
+      return {
+        isPaymentCredit: false,
+        amount: 0,
+        payerName: '',
+        payerVpa: '',
+        appName,
+        utr: '',
+        rawText,
+        reason: 'Personal SMS sender ignored',
+      };
+    }
   }
 
   if (PROMO_OFFER_OR_SPAM_KEYWORDS.test(rawText)) {
@@ -776,9 +813,49 @@ export function parseUpiNotification(input: {
     };
   }
 
-  const hasCredit = CREDIT_KEYWORDS.test(rawText);
+  if (isSmsPkg) {
+    if (NON_BANK_SMS_CONTEXT_REGEX.test(rawText)) {
+      return {
+        isPaymentCredit: false,
+        amount: 0,
+        payerName: '',
+        payerVpa: '',
+        appName,
+        utr: '',
+        rawText,
+        reason: 'Non-bank recharge, wallet, bill, or order SMS ignored',
+      };
+    }
+    if (!BANK_SMS_ACCOUNT_REF_REGEX.test(rawText)) {
+      return {
+        isPaymentCredit: false,
+        amount: 0,
+        payerName: '',
+        payerVpa: '',
+        appName,
+        utr: '',
+        rawText,
+        reason: 'SMS missing explicit bank account reference',
+      };
+    }
+    if (!BANK_SMS_CREDIT_REGEX.test(rawText)) {
+      return {
+        isPaymentCredit: false,
+        amount: 0,
+        payerName: '',
+        payerVpa: '',
+        appName,
+        utr: '',
+        rawText,
+        reason: 'SMS missing bank account credit confirmation',
+      };
+    }
+  }
+
+  const hasCredit = isSmsPkg ? true : CREDIT_KEYWORDS.test(rawText);
 
   const knownUpiShortFormat =
+    !isSmsPkg &&
     Boolean(cleanPkgLower && KNOWN_UPI_PACKAGES.has(cleanPkgLower)) &&
     /(?:₹|rs\.?|inr\.?)\s*[\d,]+(?:\.\d{1,2})?/i.test(rawText) &&
     (KNOWN_UPI_PAID_SHORT_REGEX.test(rawText) || KNOWN_UPI_FROM_SHORT_REGEX.test(rawText));
@@ -810,21 +887,43 @@ export function parseUpiNotification(input: {
     };
   }
 
-  const amountPatterns = [
-    /(?:₹|rs\.?|inr\.?)\s*([\d,]+(?:\.\d{1,2})?)/i,
-    /(?:received|recieved|credited with|credited by|credited for|credited amt|credited|paid you|sent you|paid by|deposited)\s*[:\s]*(?:₹|rs\.?|inr\.?)?\s*([\d,]+(?:\.\d{1,2})?)/i,
+  const preBalanceText = rawText.split(BALANCE_SECTION_SPLIT_REGEX)[0] || rawText;
+  const amountPatterns: Array<{ regex: RegExp; currencyPrefixed: boolean }> = [
+    {
+      regex: /(?:₹|rs\.?|inr\.?)\s*([\d,]+(?:\.\d{1,2})?)(?!\s*[-/]\d)/i,
+      currencyPrefixed: true,
+    },
+    {
+      regex:
+        /(?:credited(?:\s+(?:by|with|for|amt))?|credit\s+(?:by|of)|deposited(?:\s+(?:by|with|of))?)\s*[:\s]*(?:₹|rs\.?|inr\.?)?\s*([\d,]+(?:\.\d{1,2})?)(?![\d-/])/i,
+      currencyPrefixed: false,
+    },
   ];
+  if (!isSmsPkg) {
+    amountPatterns.push({
+      regex:
+        /(?:received|recieved|paid you|sent you|paid by)\s*[:\s]*(?:₹|rs\.?|inr\.?)?\s*([\d,]+(?:\.\d{1,2})?)(?![\d-/])/i,
+      currencyPrefixed: false,
+    });
+  }
 
   let amount = 0;
-  for (const regex of amountPatterns) {
-    const match = rawText.match(regex);
-    if (match?.[1]) {
-      const parsed = Number(match[1].replace(/,/g, ''));
-      if (Number.isFinite(parsed) && parsed > 0) {
-        amount = Math.round(parsed * 100) / 100;
-        break;
+  for (const scanText of [preBalanceText, rawText]) {
+    for (const { regex, currencyPrefixed } of amountPatterns) {
+      const match = scanText.match(regex);
+      if (match?.[1]) {
+        const parsed = Number(match[1].replace(/,/g, ''));
+        if (
+          Number.isFinite(parsed) &&
+          parsed > 0 &&
+          (currencyPrefixed || parsed < 10_000_000)
+        ) {
+          amount = Math.round(parsed * 100) / 100;
+          break;
+        }
       }
     }
+    if (amount > 0) break;
   }
 
   if (amount <= 0) {
@@ -1443,6 +1542,9 @@ export interface QrRouteTarget {
   vpa: string;
   businessName?: string;
   branchNote?: string;
+  linkedAccountLast4?: string;
+  preferredPackages?: string[];
+  qrAllowedPackages?: string[];
 }
 
 const RECEIVER_PACKAGE_PROVIDER_BUCKETS: Record<string, string> = {
@@ -1504,6 +1606,32 @@ function containsWholePhrase(haystackLower: string, needleLower: string): boolea
   return re.test(haystackLower);
 }
 
+export function extractMentionedAccountLast4Set(rawText?: string): Set<string> {
+  const matches = new Set<string>();
+  const text = String(rawText || '');
+  if (!text) return matches;
+  const patterns = [
+    /\b(?:a\/?c|acct?|account|ac)(?:\s+no\.?)?(?:\s+ending(?:\s+with)?)?[\s:.-]*(?:[x*]+\s*)?(\d{4})\b/gi,
+    /(?:[x*]{2,}|\bending(?:\s+with)?\s+)(\d{4})\b/gi,
+  ];
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      if (m[1]) matches.add(m[1]);
+    }
+  }
+  return matches;
+}
+
+function normalizeQrPackageTags(qr: QrRouteTarget): string[] {
+  const list = Array.isArray(qr.preferredPackages)
+    ? qr.preferredPackages
+    : Array.isArray(qr.qrAllowedPackages)
+      ? qr.qrAllowedPackages
+      : [];
+  return list.map((p) => String(p || '').trim().toLowerCase()).filter(Boolean);
+}
+
 function inferReceiverProviderBucket(
   packageName?: string,
   appName?: string,
@@ -1539,11 +1667,21 @@ export function matchPaymentToSavedQr<T extends QrRouteTarget>(
   if (candidates.length === 0) return fallback || null;
   if (candidates.length === 1) return fallback || candidates[0];
 
-  const rawLower = String(signal.rawText || '')
+  const rawText = String(signal.rawText || '');
+  const rawLower = rawText
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
   const payerVpaLower = String(signal.payerVpa || '').trim().toLowerCase();
+  const pkgLower = String(signal.packageName || '').trim().toLowerCase();
+  const appLower = String(signal.appName || '').trim().toLowerCase();
+  const isSmsSignal =
+    pkgLower === 'sms.bank' ||
+    appLower === 'bank sms' ||
+    appLower.endsWith(' bank') ||
+    appLower === 'sbi' ||
+    pkgLower.includes('messaging') ||
+    pkgLower.includes('smsorganizer');
 
   // 1. Exact receiver VPA match inside notification/SMS text (excluding sender VPA)
   if (rawLower) {
@@ -1556,7 +1694,34 @@ export function matchPaymentToSavedQr<T extends QrRouteTarget>(
     }
   }
 
-  // 2. Branch / Counter Note phrase match (longest first so "Counter 12" wins over "Counter 1")
+  // 2. Exact linked bank account last-4 digits match (e.g. "A/c XX4321" in Bank SMS)
+  if (rawText) {
+    const mentionedLast4 = extractMentionedAccountLast4Set(rawText);
+    if (mentionedLast4.size > 0) {
+      const last4Matches = candidates.filter((qr) => {
+        const cleanLast4 = String(qr.linkedAccountLast4 || '').replace(/\D/g, '').slice(-4);
+        return cleanLast4.length === 4 && mentionedLast4.has(cleanLast4);
+      });
+      if (last4Matches.length === 1) {
+        return last4Matches[0];
+      }
+    }
+  }
+
+  // 3. Unique bound payment app / SMS package tag match
+  if (pkgLower || isSmsSignal) {
+    const pkgMatches = candidates.filter((qr) => {
+      const tags = normalizeQrPackageTags(qr);
+      if (tags.length === 0) return false;
+      if (pkgLower && tags.includes(pkgLower)) return true;
+      return isSmsSignal && tags.includes('sms.bank');
+    });
+    if (pkgMatches.length === 1) {
+      return pkgMatches[0];
+    }
+  }
+
+  // 4. Branch / Counter Note phrase match (longest first so "Counter 12" wins over "Counter 1")
   if (rawLower) {
     const withNotes = candidates
       .map((qr) => ({
@@ -1573,7 +1738,7 @@ export function matchPaymentToSavedQr<T extends QrRouteTarget>(
     }
   }
 
-  // 3. Unique shop / business name mention in notification text
+  // 5. Unique shop / business name mention in notification text
   if (rawLower) {
     const genericNames = new Set(['shop qr', 'soundbox shop', 'merchant', 'store', 'my shop']);
     const nameMatches = candidates.filter((qr) => {
@@ -1586,7 +1751,7 @@ export function matchPaymentToSavedQr<T extends QrRouteTarget>(
     }
   }
 
-  // 4. Unique business receiver app / bank handle match
+  // 6. Unique business receiver app / bank handle match
   const bucket = inferReceiverProviderBucket(signal.packageName, signal.appName, rawLower);
   if (bucket) {
     const bucketMatches = candidates.filter((qr) => {

@@ -11,7 +11,7 @@ import { SoundboxStore } from './store.js';
 import { PostgresSoundboxStore } from './pgStore.js';
 import { SoundboxWsHub } from './wsHub.js';
 import { createApp } from './app.js';
-import { verifyJwt } from './auth.js';
+import { signJwt, verifyJwt } from './auth.js';
 import { OtpService } from './otpService.js';
 import { logger } from './logger.js';
 
@@ -105,6 +105,39 @@ wsHub.attach(server, {
       const effectiveMerchantId =
         liveDevice?.role === 'cashier' ? liveDevice.merchantId : decoded.merchantId;
       if (effectiveMerchantId !== merchantId) {
+        if (
+          liveDevice?.role === 'cashier' &&
+          decoded.merchantId === merchantId &&
+          liveDevice.merchantId
+        ) {
+          const [merchant, subscription] = await Promise.all([
+            store.getOrCreateMerchant(liveDevice.merchantId),
+            typeof store.getMerchantSubscription === 'function'
+              ? store.getMerchantSubscription(liveDevice.merchantId)
+              : null,
+          ]);
+          const freshToken = signJwt(
+            {
+              merchantId: liveDevice.merchantId,
+              deviceId: liveDevice.deviceId,
+              role: 'cashier',
+            },
+            jwtSecret
+          );
+          return {
+            allowed: true,
+            merchantId: liveDevice.merchantId,
+            deviceId: decoded.deviceId || liveDevice.deviceId,
+            role: 'cashier',
+            reassignedAssignment: {
+              ok: true,
+              merchant,
+              device: liveDevice,
+              token: freshToken,
+              subscription,
+            },
+          };
+        }
         return { allowed: false, reason: 'Merchant mismatch' };
       }
       return {

@@ -505,6 +505,8 @@ export interface NativeQrRosterEntry {
   businessName: string;
   branchNote: string;
   authToken: string;
+  linkedAccountLast4?: string;
+  preferredPackages?: string[];
 }
 
 export async function syncQrRosterToNative(

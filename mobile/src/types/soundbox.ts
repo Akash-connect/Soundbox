@@ -123,6 +123,8 @@ export interface MerchantProfile {
   ownerPhone?: string | null;
   hasOwnerPin?: boolean;
   rawQrUri?: string;
+  linkedAccountLast4?: string;
+  qrAllowedPackages?: string[];
   branchNote?: string;
 }
 
@@ -208,6 +210,8 @@ export interface SavedShopQr {
   businessName: string;
   merchantCode?: string;
   rawQrUri?: string;
+  linkedAccountLast4?: string;
+  qrAllowedPackages?: string[];
   branchNote?: string;
   createdAt: string;
 }

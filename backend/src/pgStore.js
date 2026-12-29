@@ -542,11 +542,26 @@ export class PostgresSoundboxStore {
     const res = await this.pool.query(
       `SELECT * FROM merchants
        WHERE owner_phone = $1 OR owner_phone = $2
-       ORDER BY updated_at DESC
+       ORDER BY (owner_password_hash IS NOT NULL AND owner_password_hash <> '') DESC,
+                updated_at DESC
        LIMIT 1`,
       [normalized, bareTen]
     );
     return mapMerchantRow(res.rows[0]);
+  }
+
+  async listMerchantsByOwnerPhone(phone) {
+    const normalized = normalizeMobileNumber(phone);
+    if (!normalized) return [];
+    const bareTen = normalized.replace(/^\+91/, '');
+    const res = await this.pool.query(
+      `SELECT * FROM merchants
+       WHERE owner_phone = $1 OR owner_phone = $2
+       ORDER BY (owner_password_hash IS NOT NULL AND owner_password_hash <> '') DESC,
+                created_at ASC`,
+      [normalized, bareTen]
+    );
+    return res.rows.map((r) => mapMerchantRow(r));
   }
 
   async registerAdminAccount({
@@ -752,6 +767,7 @@ export class PostgresSoundboxStore {
     merchantCode = '',
     language = 'hi-IN',
     ownerPinHash = null,
+    ownerPhone = null,
     rawQrUri,
     linkedAccountLast4,
     qrAllowedPackages,
@@ -784,13 +800,14 @@ export class PostgresSoundboxStore {
     const cleanPkgs = normalizeAllowedPackages(qrAllowedPackages);
     const pkgsJson = cleanPkgs && cleanPkgs.length > 0 ? JSON.stringify(cleanPkgs) : null;
     const cleanBranchNote = normalizeBranchNote(branchNote) || '';
+    const cleanOwnerPhone = ownerPhone ? normalizeMobileNumber(ownerPhone) : null;
 
     const inserted = await this.pool.query(
       `INSERT INTO merchants (
         merchant_id, business_name, vpa, merchant_code, language,
-        pairing_code, pairing_code_expires_at, owner_pin_hash,
+        pairing_code, pairing_code_expires_at, owner_pin_hash, owner_phone,
         raw_qr_uri, linked_account_last4, qr_allowed_packages, branch_note
-      ) VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10, $11)
+      ) VALUES ($1, $2, $3, $4, $5, $6, NULL, $7, $8, $9, $10, $11, $12)
       ON CONFLICT (merchant_id) DO UPDATE SET updated_at = merchants.updated_at
       RETURNING *`,
       [
@@ -801,6 +818,7 @@ export class PostgresSoundboxStore {
         String(language || 'hi-IN').trim() || 'hi-IN',
         fixedCode,
         ownerPinHash || null,
+        cleanOwnerPhone,
         cleanRawQr,
         cleanLast4,
         pkgsJson,

@@ -6,7 +6,7 @@ import WebSocket from 'ws';
 import { SoundboxStore } from '../src/store.js';
 import { SoundboxWsHub } from '../src/wsHub.js';
 import { createApp } from '../src/app.js';
-import { verifyJwt } from '../src/auth.js';
+import { signJwt, verifyJwt } from '../src/auth.js';
 import { RazorpayBillingClient } from '../src/razorpayService.js';
 
 const TEST_JWT_SECRET = 'test_jwt_secret_0123456789abcdef';
@@ -34,15 +34,51 @@ async function startTestServer(config = {}) {
       if (token) {
         const decoded = verifyJwt(token, jwtSecret);
         if (!decoded) return { allowed: false, reason: 'Invalid token' };
-        if (decoded.merchantId !== merchantId) return { allowed: false, reason: 'Mismatch' };
         if (decoded.deviceId && (await store.isDeviceRevoked(decoded.deviceId))) {
           return { allowed: false, reason: 'Revoked' };
         }
+        const liveDevice = decoded.deviceId ? await store.getDeviceById(decoded.deviceId) : null;
+        if (
+          liveDevice?.role === 'cashier' &&
+          liveDevice.merchantId !== merchantId &&
+          decoded.merchantId === merchantId
+        ) {
+          const [merchant, subscription] = await Promise.all([
+            store.getOrCreateMerchant(liveDevice.merchantId),
+            store.getMerchantSubscription
+              ? store.getMerchantSubscription(liveDevice.merchantId)
+              : null,
+          ]);
+          const freshToken = signJwt(
+            {
+              merchantId: liveDevice.merchantId,
+              deviceId: liveDevice.deviceId,
+              role: 'cashier',
+            },
+            jwtSecret
+          );
+          return {
+            allowed: true,
+            merchantId: liveDevice.merchantId,
+            deviceId: liveDevice.deviceId,
+            role: 'cashier',
+            reassignedAssignment: {
+              ok: true,
+              merchant,
+              device: liveDevice,
+              token: freshToken,
+              subscription,
+            },
+          };
+        }
+        const effectiveMerchantId =
+          liveDevice?.role === 'cashier' ? liveDevice.merchantId : decoded.merchantId;
+        if (effectiveMerchantId !== merchantId) return { allowed: false, reason: 'Mismatch' };
         return {
           allowed: true,
-          merchantId: decoded.merchantId,
+          merchantId: effectiveMerchantId,
           deviceId: decoded.deviceId,
-          role: decoded.role,
+          role: liveDevice?.role || decoded.role,
         };
       }
       if (allowUnauthenticatedDemo) return { allowed: true };
@@ -2185,6 +2221,194 @@ test('per-cashier Hide Total Revenue toggle restricts totals, history window, CS
 
     wsA.close();
   } finally {
+    await srv.close();
+  }
+});
+
+test('multi-QR Admin cloud ownership, SUBSCRIBE_MULTI live events, and offline cashier WS reassignment recovery', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  let adminWs = null;
+  let cashierWs = null;
+  try {
+    // 1. Admin registers primary shop QR (Branch 1)
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Multi Branch Store',
+        phone: '9876543210',
+        password: 'password123',
+        vpa: 'branch1@ybl',
+        language: 'hi-IN',
+        installationId: 'inst_admin_multi',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const primarySession = await regRes.json();
+    assert.ok(Array.isArray(primarySession.ownedQrs));
+    assert.equal(primarySession.ownedQrs.length, 1);
+
+    // 2. Admin adds Branch 2 QR with owner token -> persists owner_phone, linkedAccountLast4, qrAllowedPackages
+    const qr2Res = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${primarySession.token}`,
+      },
+      body: JSON.stringify({
+        vpa: 'branch2@ibl',
+        businessName: 'Multi Branch Store',
+        branchNote: 'Counter 2',
+        linkedAccountLast4: '9876',
+        qrAllowedPackages: ['com.paytm.business', 'sms.bank'],
+        updateMetadata: true,
+        installationId: 'inst_admin_multi',
+      }),
+    });
+    assert.equal(qr2Res.status, 200);
+    const qr2Session = await qr2Res.json();
+    assert.equal(qr2Session.merchant.linkedAccountLast4, '9876');
+    assert.deepEqual(qr2Session.merchant.qrAllowedPackages, ['com.paytm.business', 'sms.bank']);
+
+    // 3. Re-login on a new device restores BOTH owned QRs and keeps primary login working
+    const reloginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '9876543210',
+        password: 'password123',
+        installationId: 'inst_admin_second_phone',
+      }),
+    });
+    assert.equal(reloginRes.status, 200);
+    const reloginData = await reloginRes.json();
+    assert.equal(reloginData.merchant.vpa, 'branch1@ybl');
+    assert.equal(reloginData.ownedQrs.length, 2);
+    const restoredBranch2 = reloginData.ownedQrs.find((o) => o.merchant.vpa === 'branch2@ibl');
+    assert.ok(restoredBranch2);
+    assert.equal(restoredBranch2.merchant.linkedAccountLast4, '9876');
+    assert.equal(restoredBranch2.merchant.branchNote, 'Counter 2');
+
+    // Also test GET /api/merchants/owned
+    const ownedGetRes = await fetch(`${srv.baseUrl}/api/merchants/owned`, {
+      headers: { Authorization: `Bearer ${reloginData.token}` },
+    });
+    assert.equal(ownedGetRes.status, 200);
+    const ownedGetJson = await ownedGetRes.json();
+    assert.equal(ownedGetJson.ownedQrs.length, 2);
+
+    // 4. Pair a cashier to Branch 1, disconnect it (offline), then reassign Branch 1 -> Branch 2 WITHOUT targetAuthToken (same owner)
+    const pairRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: primarySession.merchant.pairingCode,
+        deviceName: 'Cashier Desk 2',
+      }),
+    });
+    assert.equal(pairRes.status, 200);
+    const staleCashier = await pairRes.json();
+
+    const assignRes = await fetch(
+      `${srv.baseUrl}/api/devices/${staleCashier.device.deviceId}/assign-qr`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${reloginData.token}`,
+        },
+        body: JSON.stringify({
+          merchantId: primarySession.merchant.merchantId,
+          targetMerchantId: qr2Session.merchant.merchantId,
+        }),
+      }
+    );
+    assert.equal(assignRes.status, 200);
+
+    // 5. Connect Admin WS on Branch 1 + SUBSCRIBE_MULTI for Branch 2
+    const adminWsEvents = [];
+    adminWs = new WebSocket(
+      `${srv.wsUrl}?merchantId=${encodeURIComponent(primarySession.merchant.merchantId)}&token=${encodeURIComponent(reloginData.token)}&role=owner`
+    );
+    adminWs.on('message', (raw) => adminWsEvents.push(JSON.parse(raw.toString())));
+    await new Promise((resolve, reject) => {
+      adminWs.once('open', resolve);
+      adminWs.once('error', reject);
+    });
+    adminWs.send(
+      JSON.stringify({
+        type: 'SUBSCRIBE_MULTI',
+        channels: [
+          {
+            merchantId: restoredBranch2.merchant.merchantId,
+            token: restoredBranch2.token,
+          },
+        ],
+      })
+    );
+
+    // 6. Connect offline Cashier later using its STALE Branch 1 token & merchantId -> server auto-switches & sends DEVICE_ASSIGNED_QR
+    const cashierEvents = [];
+    cashierWs = new WebSocket(
+      `${srv.wsUrl}?merchantId=${encodeURIComponent(primarySession.merchant.merchantId)}&token=${encodeURIComponent(staleCashier.token)}&role=cashier`
+    );
+    cashierWs.on('message', (raw) => cashierEvents.push(JSON.parse(raw.toString())));
+    await new Promise((resolve, reject) => {
+      cashierWs.once('open', resolve);
+      cashierWs.once('error', reject);
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    const connectedMsg = cashierEvents.find((e) => e.type === 'CONNECTED');
+    const assignedMsg = cashierEvents.find((e) => e.type === 'DEVICE_ASSIGNED_QR');
+    assert.equal(connectedMsg?.merchantId, qr2Session.merchant.merchantId);
+    assert.equal(assignedMsg?.merchant?.merchantId, qr2Session.merchant.merchantId);
+    assert.ok(assignedMsg?.token);
+
+    // 7. Ingest a payment on Branch 2 -> BOTH Admin (via SUBSCRIBE_MULTI) AND recovered Cashier (Branch 2) receive it live
+    const ingestB2 = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${restoredBranch2.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: qr2Session.merchant.merchantId,
+        amount: 425,
+        payerName: 'Meera',
+        appName: 'Paytm',
+        utr: `UTR_MULTI_${Date.now()}`,
+      }),
+    });
+    assert.equal(ingestB2.status, 201);
+
+    // Ingest a payment on Branch 1 -> Admin receives it, Branch 2 Cashier does NOT
+    const ingestB1 = await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${reloginData.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: primarySession.merchant.merchantId,
+        amount: 110,
+        payerName: 'Raju',
+        appName: 'PhonePe',
+        utr: `UTR_B1_${Date.now()}`,
+      }),
+    });
+    assert.equal(ingestB1.status, 201);
+
+    await new Promise((r) => setTimeout(r, 120));
+    const adminPayments = adminWsEvents.filter((e) => e.type === 'PAYMENT_RECEIVED');
+    const cashierPayments = cashierEvents.filter((e) => e.type === 'PAYMENT_RECEIVED');
+    assert.equal(adminPayments.some((p) => p.merchantId === qr2Session.merchant.merchantId && p.transaction.amount === 425), true);
+    assert.equal(adminPayments.some((p) => p.merchantId === primarySession.merchant.merchantId && p.transaction.amount === 110), true);
+    assert.equal(cashierPayments.length, 1);
+    assert.equal(cashierPayments[0].transaction.amount, 425);
+  } finally {
+    try { adminWs?.terminate(); } catch {}
+    try { cashierWs?.terminate(); } catch {}
     await srv.close();
   }
 });

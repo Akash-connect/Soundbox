@@ -177,10 +177,32 @@ export class SoundboxStore {
   async findMerchantByPhone(phone) {
     const normalized = normalizeMobileNumber(phone);
     if (!normalized) return null;
-    const match = Object.values(this.data.merchants).find(
+    const matches = Object.values(this.data.merchants).filter(
       (m) => m.ownerPhone && (m.ownerPhone === normalized || normalizeMobileNumber(m.ownerPhone) === normalized)
     );
-    return sanitizeMerchant(match || null);
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => {
+      const aPwd = a.ownerPasswordHash ? 1 : 0;
+      const bPwd = b.ownerPasswordHash ? 1 : 0;
+      if (aPwd !== bPwd) return bPwd - aPwd;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+    return sanitizeMerchant(matches[0]);
+  }
+
+  async listMerchantsByOwnerPhone(phone) {
+    const normalized = normalizeMobileNumber(phone);
+    if (!normalized) return [];
+    const matches = Object.values(this.data.merchants).filter(
+      (m) => m.ownerPhone && (m.ownerPhone === normalized || normalizeMobileNumber(m.ownerPhone) === normalized)
+    );
+    matches.sort((a, b) => {
+      const aPwd = a.ownerPasswordHash ? 1 : 0;
+      const bPwd = b.ownerPasswordHash ? 1 : 0;
+      if (aPwd !== bPwd) return bPwd - aPwd;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+    return matches.map((m) => sanitizeMerchant(m));
   }
 
   async registerAdminAccount({
@@ -340,6 +362,7 @@ export class SoundboxStore {
     merchantCode = '',
     language = 'hi-IN',
     ownerPinHash = null,
+    ownerPhone = null,
     rawQrUri,
     linkedAccountLast4,
     qrAllowedPackages,
@@ -371,6 +394,7 @@ export class SoundboxStore {
     const cleanLast4 = normalizeAccountLast4(linkedAccountLast4);
     const cleanPkgs = normalizeAllowedPackages(qrAllowedPackages);
     const cleanBranchNote = normalizeBranchNote(branchNote);
+    const cleanOwnerPhone = ownerPhone ? normalizeMobileNumber(ownerPhone) : null;
 
     this.data.merchants[merchantId] = {
       merchantId,
@@ -381,7 +405,7 @@ export class SoundboxStore {
       pairingCode: fixedCode,
       pairingCodeExpiresAt: null,
       ownerPinHash: ownerPinHash || null,
-      ownerPhone: null,
+      ownerPhone: cleanOwnerPhone,
       ...(cleanRawQr ? { rawQrUri: cleanRawQr } : {}),
       ...(cleanLast4 ? { linkedAccountLast4: cleanLast4 } : {}),
       ...(cleanPkgs && cleanPkgs.length > 0 ? { qrAllowedPackages: cleanPkgs } : {}),

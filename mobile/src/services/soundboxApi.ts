@@ -320,6 +320,8 @@ export async function resolveQrChannelOnServer(
     ownerPin?: string;
     pairingCode?: string;
     rawQrUri?: string;
+    linkedAccountLast4?: string;
+    qrAllowedPackages?: string[];
     branchNote?: string;
     deviceName?: string;
     deviceId?: string;
@@ -355,6 +357,50 @@ export async function resolveQrChannelOnServer(
     throw err;
   }
   return data;
+}
+
+export interface OwnedQrSessionEntry {
+  merchant: MerchantProfile;
+  device: RegisteredDevice;
+  token: string;
+}
+
+export async function fetchOwnedQrsFromServer(
+  baseUrl: string,
+  params: { installationId?: string; deviceName?: string },
+  token?: string | null
+): Promise<{ ownedQrs: OwnedQrSessionEntry[] }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const qs = new URLSearchParams();
+  if (params.installationId) qs.set('installationId', params.installationId);
+  if (params.deviceName) qs.set('deviceName', params.deviceName);
+  const res = await fetchWithTimeout(
+    `${cleanUrl}/api/merchants/owned${qs.toString() ? `?${qs.toString()}` : ''}`,
+    { headers: authHeaders(token) }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Could not load owned QRs (${res.status})`);
+  }
+  return { ownedQrs: Array.isArray(data.ownedQrs) ? data.ownedQrs : [] };
+}
+
+export async function linkOwnedQrsOnServer(
+  baseUrl: string,
+  payload: { vpas: string[]; installationId?: string; deviceName?: string },
+  token?: string | null
+): Promise<{ ownedQrs: OwnedQrSessionEntry[] }> {
+  const cleanUrl = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithTimeout(`${cleanUrl}/api/merchants/owned/link`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Could not sync owned QRs (${res.status})`);
+  }
+  return { ownedQrs: Array.isArray(data.ownedQrs) ? data.ownedQrs : [] };
 }
 
 export async function updateMerchantOnServer(
@@ -550,6 +596,7 @@ export async function registerAdminOnServer(
   device: RegisteredDevice;
   token: string;
   subscription?: SubscriptionState | null;
+  ownedQrs?: OwnedQrSessionEntry[];
 }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/auth/register`, {
@@ -580,6 +627,7 @@ export async function loginAdminOnServer(
   device: RegisteredDevice;
   token: string;
   subscription?: SubscriptionState | null;
+  ownedQrs?: OwnedQrSessionEntry[];
 }> {
   const cleanUrl = normalizeBaseUrl(baseUrl);
   const res = await fetchWithTimeout(`${cleanUrl}/api/auth/login`, {

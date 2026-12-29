@@ -12,14 +12,22 @@ import {
 import {
   isNativeAndroidListenerAvailable,
   speakViaNativeAndroid,
+  syncBackendConfigToNative,
+  syncBranchNoteToNative,
   tryClaimRemotePayment,
 } from './androidNotificationListener';
+import {
+  fetchCashierAssignmentOnServer,
+  getDefaultBackendUrl,
+} from './soundboxApi';
 
 export const BACKGROUND_NOTIFICATION_TASK = 'SOUNDBOX_FCM_BACKGROUND_TASK';
 
 const STORAGE_SETTINGS_KEY = 'soundbox.settings.v1';
 const STORAGE_TRANSACTIONS_KEY = 'soundbox.transactions.v1';
 const STORAGE_MERCHANT_KEY = 'soundbox.merchant.v1';
+const STORAGE_AUTH_KEY = 'soundbox.auth.v1';
+const STORAGE_SAVED_QRS_KEY = '@soundbox/saved_qrs_v1';
 
 export function extractPaymentFromRemoteData(
   rawData: Record<string, unknown> | null | undefined
@@ -77,21 +85,96 @@ if (Platform.OS !== 'web' && _Notifications) {
       }
 
       try {
-        const [sRaw, tRaw, mRaw] = await Promise.all([
+        const [sRaw, tRaw, mRaw, authRaw, savedRaw] = await Promise.all([
           AsyncStorage.getItem(STORAGE_SETTINGS_KEY),
           AsyncStorage.getItem(STORAGE_TRANSACTIONS_KEY),
           AsyncStorage.getItem(STORAGE_MERCHANT_KEY),
+          AsyncStorage.getItem(STORAGE_AUTH_KEY),
+          AsyncStorage.getItem(STORAGE_SAVED_QRS_KEY),
         ]);
 
-        const storedMerchant = mRaw ? JSON.parse(mRaw) : null;
+        let storedMerchant = mRaw ? JSON.parse(mRaw) : null;
         if (!storedMerchant?.merchantId || !storedMerchant?.vpa) {
           return _Notifications.BackgroundNotificationTaskResult.NoData;
         }
+
+        const settings: Partial<SoundboxSettings> = sRaw ? JSON.parse(sRaw) : {};
+        const parsedAuth = authRaw ? JSON.parse(authRaw) : null;
+        let existingTx: PaymentTransaction[] = tRaw ? JSON.parse(tRaw) : [];
+
         if (tx.merchantId && storedMerchant.merchantId !== tx.merchantId) {
-          return _Notifications.BackgroundNotificationTaskResult.NoData;
+          if (settings.deviceRole === 'cashier') {
+            if (!parsedAuth?.token) {
+              return _Notifications.BackgroundNotificationTaskResult.NoData;
+            }
+            const backendUrl = settings.backendUrl || getDefaultBackendUrl();
+            const assigned = await fetchCashierAssignmentOnServer(
+              backendUrl,
+              parsedAuth.token,
+              parsedAuth.deviceId
+            ).catch(() => null);
+            if (!assigned?.merchant?.merchantId || assigned.merchant.merchantId !== tx.merchantId) {
+              return _Notifications.BackgroundNotificationTaskResult.NoData;
+            }
+            storedMerchant = assigned.merchant;
+            const nextToken = assigned.token || parsedAuth.token;
+            const nextDeviceId = assigned.device?.deviceId || parsedAuth.deviceId || null;
+            const assignedSavedQr = [
+              {
+                id: (assigned.merchant.vpa || assigned.merchant.merchantId).trim().toLowerCase(),
+                merchantId: assigned.merchant.merchantId,
+                vpa: assigned.merchant.vpa,
+                businessName: assigned.merchant.businessName,
+                merchantCode: assigned.merchant.merchantCode || '',
+                rawQrUri: assigned.merchant.rawQrUri || '',
+                linkedAccountLast4: assigned.merchant.linkedAccountLast4 || '',
+                qrAllowedPackages: assigned.merchant.qrAllowedPackages,
+                branchNote: assigned.merchant.branchNote || '',
+                createdAt: new Date().toISOString(),
+              },
+            ];
+            existingTx = [];
+            await Promise.all([
+              AsyncStorage.setItem(STORAGE_MERCHANT_KEY, JSON.stringify(assigned.merchant)),
+              AsyncStorage.setItem(
+                STORAGE_AUTH_KEY,
+                JSON.stringify({ token: nextToken, deviceId: nextDeviceId })
+              ),
+              AsyncStorage.setItem(STORAGE_SAVED_QRS_KEY, JSON.stringify(assignedSavedQr)),
+              AsyncStorage.setItem(STORAGE_TRANSACTIONS_KEY, JSON.stringify([])),
+              syncBackendConfigToNative({
+                backendUrl,
+                merchantId: assigned.merchant.merchantId,
+                authToken: nextToken,
+                deviceRole: 'cashier',
+                deviceName: settings.deviceName || 'Counter Android',
+                deviceId: nextDeviceId,
+              }),
+              syncBranchNoteToNative(assigned.merchant.branchNote || ''),
+            ]);
+            if (!tx.branchNote && assigned.merchant.branchNote) {
+              tx.branchNote = assigned.merchant.branchNote;
+            }
+          } else {
+            let savedList: Array<{ merchantId?: string; branchNote?: string }> = [];
+            try {
+              const parsedSaved = savedRaw ? JSON.parse(savedRaw) : [];
+              if (Array.isArray(parsedSaved)) savedList = parsedSaved;
+            } catch {
+              savedList = [];
+            }
+            const matchedSaved = savedList.find(
+              (item) => item?.merchantId && item.merchantId === tx.merchantId
+            );
+            if (!matchedSaved) {
+              return _Notifications.BackgroundNotificationTaskResult.NoData;
+            }
+            if (!tx.branchNote && matchedSaved.branchNote) {
+              tx.branchNote = matchedSaved.branchNote;
+            }
+          }
         }
 
-        const existingTx: PaymentTransaction[] = tRaw ? JSON.parse(tRaw) : [];
         const isDuplicate = existingTx.some(
           (item) =>
             item.id === tx.id ||
@@ -115,7 +198,6 @@ if (Platform.OS !== 'web' && _Notifications) {
           }
         }
 
-        const settings: Partial<SoundboxSettings> = sRaw ? JSON.parse(sRaw) : {};
         const isLockedCashier =
           settings.deviceRole === 'cashier' && Boolean(settings.cashierHideTotals);
         const cutoffIso = isLockedCashier

@@ -8,6 +8,7 @@ import {
   isNearDuplicatePayment,
   dedupeTransactionsList,
   matchPaymentToSavedQr,
+  extractMentionedAccountLast4Set,
 } from '../src/utils/upiParser.ts';
 import { buildAnnouncementText } from '../src/utils/voiceTemplates.ts';
 
@@ -729,4 +730,163 @@ test('prefers UPI app notification over companion Bank SMS even with differing T
     createdAt: new Date(t0 + 4_000).toISOString(),
   };
   assert.equal(isNearDuplicatePayment(appCandidate, secondAppCandidate), false);
+});
+
+test('routes ambiguous multi-QR payments accurately via linked bank A/c last 4 and bound app package tags', () => {
+  const qrs = [
+    {
+      id: 'qr_1',
+      merchantId: 'm_branch_a',
+      vpa: 'brancha@ybl',
+      businessName: 'Gupta Mart',
+      branchNote: 'Branch A',
+      linkedAccountLast4: '4321',
+      preferredPackages: ['com.phonepe.app.business'],
+    },
+    {
+      id: 'qr_2',
+      merchantId: 'm_branch_b',
+      vpa: 'branchb@ibl',
+      businessName: 'Gupta Mart',
+      branchNote: 'Branch B',
+      linkedAccountLast4: '9876',
+      preferredPackages: ['com.paytm.business', 'sms.bank'],
+    },
+  ];
+
+  // Extract account last-4 formats cleanly
+  const extracted = extractMentionedAccountLast4Set(
+    'Your A/c XX9876 is credited by INR 650.00 via UPI Ref 611122223333'
+  );
+  assert.equal(extracted.has('9876'), true);
+
+  // Two PhonePe QRs (@ybl vs @ibl): Bank SMS mentions A/c XX9876 -> routes accurately to Branch B
+  const byLast4 = matchPaymentToSavedQr(
+    {
+      packageName: 'com.google.android.apps.messaging',
+      rawText: 'Your A/c XX9876 is credited by INR 650.00 via UPI Ref 611122223333',
+      appName: 'HDFC Bank',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(byLast4?.merchantId, 'm_branch_b');
+
+  // Notification from PhonePe Business without branch name/VPA matches Branch A bound app package
+  const byAppPkgA = matchPaymentToSavedQr(
+    {
+      packageName: 'com.phonepe.app.business',
+      rawText: 'Received ₹200 from Amit',
+      appName: 'PhonePe',
+    },
+    qrs,
+    qrs[1]
+  );
+  assert.equal(byAppPkgA?.merchantId, 'm_branch_a');
+
+  // Bank SMS without A/c last 4 routes to Branch B because 'sms.bank' is uniquely bound to Branch B
+  const byBoundSms = matchPaymentToSavedQr(
+    {
+      packageName: 'com.google.android.apps.messaging',
+      rawText: 'Dear UPI user, account credited by INR 150.00',
+      appName: 'Bank SMS',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(byBoundSms?.merchantId, 'm_branch_b');
+
+  // Unmatched generic notification falls back cleanly to active QR without dropping alert
+  const fallback = matchPaymentToSavedQr(
+    {
+      packageName: 'com.dreamplug.androidapp',
+      rawText: 'Received ₹120 on CRED UPI',
+      appName: 'CRED',
+    },
+    qrs,
+    qrs[0]
+  );
+  assert.equal(fallback?.merchantId, 'm_branch_a');
+});
+
+test('strictly rejects random SMS containing numbers/amounts like 1220 unless explicitly credited to user bank account', () => {
+  const randomSmsFalsePositives = [
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: '+919876543210',
+      body: 'Bhai received Rs 1220 for items',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'Rahul',
+      body: 'You got 1220 rs in total',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'VM-JIOINF',
+      body: 'Recharge of Rs 1220 received successfully on your Jio number 9876543210',
+    },
+    {
+      packageName: 'com.samsung.android.messaging',
+      title: 'AD-AIRTEL',
+      body: 'Payment of Rs. 1220 received towards your Airtel postpaid bill.',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'VK-DELHVR',
+      body: 'Order 1220 received. Package worth Rs. 1220 will be delivered tomorrow.',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'AD-PAYTMB',
+      body: 'Rs. 1220 credited to your Paytm Wallet successfully',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'AX-DREAM1',
+      body: 'Congrats! Rs 1220 credited to your Dream11 account',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'AD-HDFCBK',
+      body: 'Your HDFC Bank A/c XX1234 minimum balance requirement is Rs. 1220.00',
+    },
+    {
+      packageName: 'com.google.android.apps.messaging',
+      title: 'VK-HDFCBK',
+      body: 'We received your KYC request for A/c XX1234 Ref 1220',
+    },
+    {
+      packageName: 'com.truecaller',
+      title: 'VM-ICICIB',
+      body: 'We received 1220 queries on your UPI account today.',
+    },
+  ];
+
+  for (const sms of randomSmsFalsePositives) {
+    const parsed = parseUpiNotification(sms);
+    assert.equal(
+      parsed.isPaymentCredit,
+      false,
+      `Expected false for non-bank-credit SMS (${sms.title}: ${sms.body}), got true (amount=${parsed.amount}, reason=${parsed.reason})`
+    );
+  }
+
+  // Real Indian Bank credit SMS with 1220 AND trailing Avl Bal must extract 1220 (never Avl Bal)
+  const realSbiWithBal = parseUpiNotification({
+    packageName: 'com.google.android.apps.messaging',
+    title: 'VK-SBIUPI',
+    body: 'Dear UPI user A/c X4321 credited by 1220.0 on date 29Dec26 Refno 635123456789. Avl Bal Rs 25,400.00',
+  });
+  assert.equal(realSbiWithBal.isPaymentCredit, true);
+  assert.equal(realSbiWithBal.amount, 1220);
+
+  const realHdfcCredit = parseUpiNotification({
+    packageName: 'com.google.android.apps.messaging',
+    title: 'AD-HDFCBK',
+    body: 'Credit Alert! Rs. 1,220.00 credited to HDFC Bank A/c XX4321 on 29-12-26 from VPA amit@ybl (UPI Ref 635123456789). Avl Bal Rs. 45,670.00',
+  });
+  assert.equal(realHdfcCredit.isPaymentCredit, true);
+  assert.equal(realHdfcCredit.amount, 1220);
+  assert.equal(realHdfcCredit.payerName, 'Amit');
 });

@@ -110,6 +110,28 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
     assert.equal(authAfterReset.owner_password_hash, 'salt:updatedhash');
     const foundByPhone = await store.findMerchantByPhone(regPhone);
     assert.equal(foundByPhone.merchantId, registered.merchantId);
+
+    const extraQr = await store.resolveOrCreateQrMerchant({
+      vpa: `pgshop_branch2_${crypto.randomUUID().slice(0, 6)}@ibl`,
+      businessName: 'PG Admin Store Branch 2',
+      ownerPhone: regPhone,
+      linkedAccountLast4: '8899',
+      qrAllowedPackages: ['com.paytm.business'],
+      branchNote: 'Counter 2 PG',
+    });
+    assert.equal(extraQr.created, true);
+    assert.equal(extraQr.merchant.linkedAccountLast4, '8899');
+    assert.deepEqual(extraQr.merchant.qrAllowedPackages, ['com.paytm.business']);
+
+    // Primary login still resolves the passworded merchant first even after adding extra owned QRs
+    const primaryAfterExtra = await store.findMerchantByPhone(regPhone);
+    assert.equal(primaryAfterExtra.merchantId, registered.merchantId);
+
+    const ownedMerchants = await store.listMerchantsByOwnerPhone(regPhone);
+    assert.equal(ownedMerchants.length, 2);
+    assert.ok(ownedMerchants.some((m) => m.merchantId === extraQr.merchant.merchantId));
+
+    await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [extraQr.merchant.merchantId]);
     await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [registered.merchantId]);
 
     // Cashier QR assignment + push_tokens atomic migration on Neon PostgreSQL
