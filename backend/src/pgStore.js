@@ -1383,9 +1383,20 @@ export class PostgresSoundboxStore {
   }
 
   async registerPushToken(merchantId, token, deviceName = 'Phone', deviceId = null) {
-    if (!token) return;
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) return;
     await this.getOrCreateMerchant(merchantId);
     const cleanDeviceId = deviceId ? String(deviceId).trim() || null : null;
+    const isExpoToken = cleanToken.startsWith('ExponentPushToken[');
+
+    // Ensure a physical token never lingers under an old shop if the phone switches QR/accounts
+    await this.pool.query(
+      `DELETE FROM push_tokens
+        WHERE token = $1
+          AND merchant_id <> $2`,
+      [cleanToken, merchantId]
+    );
+
     if (cleanDeviceId) {
       await this.pool.query(
         `DELETE FROM push_tokens
@@ -1393,6 +1404,26 @@ export class PostgresSoundboxStore {
             AND merchant_id <> $2`,
         [cleanDeviceId, merchantId]
       );
+      // Replace any rotated token of the same kind (Expo vs direct FCM) for this deviceId
+      if (isExpoToken) {
+        await this.pool.query(
+          `DELETE FROM push_tokens
+            WHERE merchant_id = $1
+              AND device_id = $2
+              AND token <> $3
+              AND token LIKE 'ExponentPushToken[%'`,
+          [merchantId, cleanDeviceId, cleanToken]
+        );
+      } else {
+        await this.pool.query(
+          `DELETE FROM push_tokens
+            WHERE merchant_id = $1
+              AND device_id = $2
+              AND token <> $3
+              AND token NOT LIKE 'ExponentPushToken[%'`,
+          [merchantId, cleanDeviceId, cleanToken]
+        );
+      }
     }
     await this.pool.query(
       `INSERT INTO push_tokens (merchant_id, token, device_name, device_id, updated_at)
@@ -1401,18 +1432,19 @@ export class PostgresSoundboxStore {
          device_name = EXCLUDED.device_name,
          device_id = COALESCE(EXCLUDED.device_id, push_tokens.device_id),
          updated_at = NOW()`,
-      [merchantId, token, deviceName, cleanDeviceId]
+      [merchantId, cleanToken, deviceName, cleanDeviceId]
     );
   }
 
   async getPushTokens(merchantId) {
     const res = await this.pool.query(
-      'SELECT token, device_name, updated_at FROM push_tokens WHERE merchant_id = $1',
+      'SELECT token, device_name, device_id, updated_at FROM push_tokens WHERE merchant_id = $1',
       [merchantId]
     );
     return res.rows.map((r) => ({
       token: r.token,
       deviceName: r.device_name,
+      deviceId: r.device_id || null,
       updatedAt: new Date(r.updated_at).toISOString(),
     }));
   }

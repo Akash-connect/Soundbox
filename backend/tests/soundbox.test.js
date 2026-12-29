@@ -2458,7 +2458,17 @@ test('pushService includes full payment IDs/branchNote, cleans up unregistered t
     });
     const cashier = await pairRes.json();
 
-    // Register both an invalid stale Expo token and a valid Expo token
+    const pairRes2 = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: owner.merchant.pairingCode,
+        deviceName: 'Counter Phone 2',
+      }),
+    });
+    const cashier2 = await pairRes2.json();
+
+    // Register both an invalid stale Expo token on device 1 and a valid Expo token on device 2
     await fetch(`${srv.baseUrl}/api/devices/push-token`, {
       method: 'POST',
       headers: {
@@ -2475,12 +2485,12 @@ test('pushService includes full payment IDs/branchNote, cleans up unregistered t
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${cashier.token}`,
+        Authorization: `Bearer ${cashier2.token}`,
       },
       body: JSON.stringify({
         merchantId: owner.merchant.merchantId,
         token: 'ExponentPushToken[valid-token-2]',
-        deviceName: 'Counter Phone',
+        deviceName: 'Counter Phone 2',
       }),
     });
 
@@ -2568,6 +2578,188 @@ test('pushService includes full payment IDs/branchNote, cleans up unregistered t
   } finally {
     globalThis.fetch = originalFetch;
     try { cashierWs?.terminate(); } catch {}
+    await srv.close();
+  }
+});
+
+test('pushService prioritizes direct FCM v1, skips redundant Expo for FCM-delivered device, prunes 404 UNREGISTERED and foreign PUSH_TOO_MANY_EXPERIENCE_IDS tokens', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  const originalFetch = globalThis.fetch;
+  try {
+    const ownerRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'fcmopt@ybl',
+        businessName: 'FCM Priority Shop',
+        deviceName: 'Admin',
+      }),
+    });
+    const owner = await ownerRes.json();
+
+    const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pemKey = privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+    const pair1 = await (
+      await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pairingCode: owner.merchant.pairingCode, deviceName: 'Counter 1' }),
+      })
+    ).json();
+    const pair2 = await (
+      await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pairingCode: owner.merchant.pairingCode, deviceName: 'Counter 2' }),
+      })
+    ).json();
+
+    // Register Counter 1 with active FCM + active Expo token
+    // Register Counter 2 with legacy Expo token (no FCM) + stale foreign-project Expo token
+    // Plus direct dead FCM token
+    await srv.store.registerPushToken(
+      owner.merchant.merchantId,
+      'fcm_live_device_1_token_1234567890',
+      'Counter 1 (FCM)',
+      pair1.device.deviceId
+    );
+    await srv.store.registerPushToken(
+      owner.merchant.merchantId,
+      'ExponentPushToken[active_dev_1]',
+      'Counter 1',
+      pair1.device.deviceId
+    );
+    await srv.store.registerPushToken(
+      owner.merchant.merchantId,
+      'ExponentPushToken[active_dev_2]',
+      'Counter 2',
+      pair2.device.deviceId
+    );
+    await srv.store.registerPushToken(
+      owner.merchant.merchantId,
+      'ExponentPushToken[old_aakash1309_tok]',
+      'Old Counter'
+    );
+    await srv.store.registerPushToken(
+      owner.merchant.merchantId,
+      'fcm_dead_unregistered_1234567890',
+      'Uninstalled Phone'
+    );
+
+    // Also verify rotating token on pair1 replaces previous token of same kind
+    await srv.store.registerPushToken(
+      owner.merchant.merchantId,
+      'fcm_live_device_1_token_rotated_999',
+      'Counter 1 (FCM)',
+      pair1.device.deviceId
+    );
+
+    const tokensBefore = await srv.store.getPushTokens(owner.merchant.merchantId);
+    assert.equal(tokensBefore.length, 5);
+    assert.equal(
+      tokensBefore.some((t) => t.token === 'fcm_live_device_1_token_1234567890'),
+      false
+    );
+
+    const fcmSent = [];
+    const expoBatches = [];
+    globalThis.fetch = async (url, init) => {
+      const urlStr = String(url);
+      if (urlStr === 'https://oauth2.googleapis.com/token') {
+        return new Response(
+          JSON.stringify({ access_token: 'test-fcm-oauth-token', expires_in: 3600 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('fcm.googleapis.com/v1/projects/')) {
+        const msg = JSON.parse(init.body).message;
+        fcmSent.push(msg.token);
+        if (msg.token === 'fcm_dead_unregistered_1234567890') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 404,
+                message: 'NotRegistered',
+                status: 'NOT_FOUND',
+                details: [{ errorCode: 'UNREGISTERED' }],
+              },
+            }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ name: 'projects/soundpay/messages/1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (urlStr === 'https://exp.host/--/api/v2/push/send') {
+        const batch = JSON.parse(init.body);
+        expoBatches.push(batch.map((m) => m.to));
+        if (batch.some((m) => m.to === 'ExponentPushToken[old_aakash1309_tok]')) {
+          return new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  code: 'PUSH_TOO_MANY_EXPERIENCE_IDS',
+                  details: {
+                    '@aakash1309/soundbox-pay': ['ExponentPushToken[old_aakash1309_tok]'],
+                    '@akash7890/soundbox-pay': ['ExponentPushToken[active_dev_2]'],
+                  },
+                },
+              ],
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ data: batch.map(() => ({ status: 'ok', id: 'ticket_ok' })) }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return originalFetch(url, init);
+    };
+
+    await dispatchPushAlerts(
+      tokensBefore,
+      {
+        id: 'tx_fcm_opt_1',
+        merchantId: owner.merchant.merchantId,
+        amount: 500,
+        appName: 'Paytm',
+        payerName: 'Kavita',
+        utr: '622233334444',
+      },
+      {
+        firebaseProjectId: 'soundpay-48ed1',
+        firebaseClientEmail: 'firebase@test.iam.gserviceaccount.com',
+        firebasePrivateKey: pemKey,
+        expoExperienceId: '@akash7890/soundbox-pay',
+        onInvalidToken: (token) => srv.store.deletePushToken(token),
+      }
+    );
+
+    assert.equal(fcmSent.length, 2);
+    // First Expo attempt omits active_dev_1 because direct FCM v1 already succeeded for pair1!
+    assert.deepEqual(expoBatches[0], [
+      'ExponentPushToken[active_dev_2]',
+      'ExponentPushToken[old_aakash1309_tok]',
+    ]);
+    // Second Expo attempt retries only the active experience token after pruning @aakash1309
+    assert.deepEqual(expoBatches[1], ['ExponentPushToken[active_dev_2]']);
+
+    const remaining = await srv.store.getPushTokens(owner.merchant.merchantId);
+    assert.equal(remaining.length, 3);
+    assert.equal(
+      remaining.some((t) => t.token === 'fcm_dead_unregistered_1234567890'),
+      false
+    );
+    assert.equal(
+      remaining.some((t) => t.token === 'ExponentPushToken[old_aakash1309_tok]'),
+      false
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
     await srv.close();
   }
 });

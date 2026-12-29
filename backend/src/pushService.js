@@ -95,71 +95,154 @@ function isUnregisteredFcmError(statusCode, bodyText) {
   return false;
 }
 
+async function sendExpoPushBatch(tokensList, flatData, transaction, { activeExperienceId, onInvalidToken, allowSplit = true }) {
+  if (!tokensList || tokensList.length === 0) return;
+
+  const messages = tokensList.map((to) => ({
+    to,
+    priority: 'high',
+    ttl: 60,
+    _contentAvailable: true,
+    data: { ...flatData, transaction },
+  }));
+
+  let res;
+  try {
+    res = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(messages),
+    });
+  } catch (err) {
+    logger.warn({ err: err.message }, 'Expo push delivery failed');
+    return;
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let parsedErr = null;
+    try {
+      parsedErr = text ? JSON.parse(text) : null;
+    } catch {
+      parsedErr = null;
+    }
+    const errorsArr = Array.isArray(parsedErr?.errors) ? parsedErr.errors : [];
+    const mixedExpErr = errorsArr.find((e) => e?.code === 'PUSH_TOO_MANY_EXPERIENCE_IDS');
+
+    if (res.status === 400 && mixedExpErr) {
+      const details = mixedExpErr.details;
+      const foreignTokens = [];
+      const activeTokens = [];
+
+      if (details && typeof details === 'object' && !Array.isArray(details)) {
+        for (const [expId, expTokens] of Object.entries(details)) {
+          if (!Array.isArray(expTokens)) continue;
+          if (activeExperienceId && expId === activeExperienceId) {
+            activeTokens.push(...expTokens.filter((t) => typeof t === 'string'));
+          } else {
+            foreignTokens.push(...expTokens.filter((t) => typeof t === 'string'));
+          }
+        }
+      }
+
+      if (foreignTokens.length > 0 && activeTokens.length > 0 && onInvalidToken) {
+        await Promise.allSettled(
+          foreignTokens.map((tok) => Promise.resolve(onInvalidToken(tok)).catch(() => {}))
+        );
+        logger.info(
+          { removed: foreignTokens.length, kept: activeTokens.length, activeExperienceId },
+          'Pruned Expo tokens from previous project experience'
+        );
+        await sendExpoPushBatch(activeTokens, flatData, transaction, {
+          activeExperienceId,
+          onInvalidToken,
+          allowSplit: true,
+        });
+        return;
+      }
+
+      if (allowSplit && tokensList.length > 1) {
+        logger.warn(
+          { tokenCount: tokensList.length },
+          'Expo push batch hit PUSH_TOO_MANY_EXPERIENCE_IDS; retrying individually'
+        );
+        await Promise.allSettled(
+          tokensList.map((tok) =>
+            sendExpoPushBatch([tok], flatData, transaction, {
+              activeExperienceId,
+              onInvalidToken,
+              allowSplit: false,
+            })
+          )
+        );
+        return;
+      }
+    }
+
+    logger.warn({ status: res.status, text: text.slice(0, 200) }, 'Expo push HTTP error');
+    return;
+  }
+
+  const payload = await res.json().catch(() => null);
+  const tickets = Array.isArray(payload?.data) ? payload.data : [];
+  const cleanupPromises = [];
+  for (let i = 0; i < tickets.length; i += 1) {
+    const ticket = tickets[i];
+    if (ticket?.status === 'error') {
+      const errCode = ticket?.details?.error;
+      logger.warn(
+        { errCode, message: ticket?.message },
+        'Expo push ticket rejected'
+      );
+      if (errCode === 'DeviceNotRegistered' && onInvalidToken && tokensList[i]) {
+        cleanupPromises.push(
+          Promise.resolve(onInvalidToken(tokensList[i])).catch(() => {})
+        );
+      }
+    }
+  }
+  if (cleanupPromises.length > 0) {
+    await Promise.allSettled(cleanupPromises);
+  }
+}
+
 export async function dispatchPushAlerts(tokens, transaction, config = {}) {
   if (!Array.isArray(tokens) || tokens.length === 0) return;
 
-  const expoTokens = [];
-  const fcmTokens = [];
+  const expoTokenEntries = [];
+  const seenExpo = new Set();
+  const fcmTokenEntries = [];
+  const seenFcm = new Set();
+
   for (const t of tokens) {
     if (typeof t.token !== 'string') continue;
     const clean = t.token.trim();
     if (!clean) continue;
+    const deviceId = typeof t.deviceId === 'string' ? t.deviceId.trim() || null : null;
     if (clean.startsWith('ExponentPushToken[')) {
-      if (!expoTokens.includes(clean)) expoTokens.push(clean);
+      if (!seenExpo.has(clean)) {
+        seenExpo.add(clean);
+        expoTokenEntries.push({ token: clean, deviceId });
+      }
     } else if (clean.length > 20) {
-      if (!fcmTokens.includes(clean)) fcmTokens.push(clean);
+      if (!seenFcm.has(clean)) {
+        seenFcm.add(clean);
+        fcmTokenEntries.push({ token: clean, deviceId });
+      }
     }
   }
 
   const flatData = buildPaymentPushData(transaction);
   const onInvalidToken =
     typeof config.onInvalidToken === 'function' ? config.onInvalidToken : null;
+  const activeExperienceId =
+    String(config.expoExperienceId || process.env.EXPO_EXPERIENCE_ID || '@akash7890/soundbox-pay').trim();
 
-  if (expoTokens.length > 0) {
-    // Silent high-priority data-only wakeup so Android SoundboxFirebaseMessagingService
-    // and expo-notifications can both read payment fields without posting visible alerts.
-    const messages = expoTokens.map((to) => ({
-      to,
-      priority: 'high',
-      ttl: 60,
-      _contentAvailable: true,
-      data: { ...flatData, transaction },
-    }));
+  const deliveredFcmDeviceIds = new Set();
 
-    fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(messages),
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          const text = await res.text().catch(() => '');
-          logger.warn({ status: res.status, text: text.slice(0, 200) }, 'Expo push HTTP error');
-          return;
-        }
-        const payload = await res.json().catch(() => null);
-        const tickets = Array.isArray(payload?.data) ? payload.data : [];
-        for (let i = 0; i < tickets.length; i += 1) {
-          const ticket = tickets[i];
-          if (ticket?.status === 'error') {
-            const errCode = ticket?.details?.error;
-            logger.warn(
-              { errCode, message: ticket?.message },
-              'Expo push ticket rejected'
-            );
-            if (errCode === 'DeviceNotRegistered' && onInvalidToken && expoTokens[i]) {
-              void Promise.resolve(onInvalidToken(expoTokens[i])).catch(() => {});
-            }
-          }
-        }
-      })
-      .catch((err) => {
-        logger.warn({ err: err.message }, 'Expo push delivery failed');
-      });
-  }
-
+  // Phase 1: Send direct Firebase FCM v1 first (does not depend on Expo push relay)
   if (
-    fcmTokens.length > 0 &&
+    fcmTokenEntries.length > 0 &&
     config.firebaseProjectId &&
     config.firebaseClientEmail &&
     config.firebasePrivateKey
@@ -172,7 +255,7 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
 
       const endpoint = `https://fcm.googleapis.com/v1/projects/${config.firebaseProjectId}/messages:send`;
       await Promise.allSettled(
-        fcmTokens.map(async (token) => {
+        fcmTokenEntries.map(async ({ token, deviceId }) => {
           const res = await fetch(endpoint, {
             method: 'POST',
             headers: {
@@ -198,14 +281,16 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
               },
             }),
           });
-          if (!res.ok) {
+          if (res.ok) {
+            if (deviceId) deliveredFcmDeviceIds.add(deviceId);
+          } else {
             const errBody = await res.text().catch(() => '');
             logger.warn(
               { status: res.status, body: errBody.slice(0, 200) },
               'FCM v1 message rejected'
             );
             if (isUnregisteredFcmError(res.status, errBody) && onInvalidToken) {
-              void Promise.resolve(onInvalidToken(token)).catch(() => {});
+              await Promise.resolve(onInvalidToken(token)).catch(() => {});
             }
           }
         })
@@ -213,5 +298,17 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
     } catch (err) {
       logger.warn({ err: err.message }, 'FCM v1 push delivery failed');
     }
+  }
+
+  // Phase 2: Send Expo push only for devices that did NOT already succeed via direct FCM v1
+  const remainingExpoTokens = expoTokenEntries
+    .filter((entry) => !entry.deviceId || !deliveredFcmDeviceIds.has(entry.deviceId))
+    .map((entry) => entry.token);
+
+  if (remainingExpoTokens.length > 0) {
+    await sendExpoPushBatch(remainingExpoTokens, flatData, transaction, {
+      activeExperienceId,
+      onInvalidToken,
+    });
   }
 }

@@ -165,6 +165,42 @@ test('Neon PostgreSQL CRUD, idempotency, cursor pagination, and CSV export', { s
     const newTokens = await store.getPushTokens(targetMerchantId);
     assert.equal(newTokens.length, 1);
     assert.equal(newTokens[0].token, 'ExponentPushToken[pg_assign_test]');
+    assert.equal(newTokens[0].deviceId, cashierDev.deviceId);
+
+    // Registering a rotated Expo token + FCM token on same deviceId replaces older token of same kind cleanly
+    await store.registerPushToken(
+      targetMerchantId,
+      'ExponentPushToken[pg_assign_rotated]',
+      'Cashier 1 PG',
+      cashierDev.deviceId
+    );
+    await store.registerPushToken(
+      targetMerchantId,
+      'fcm_token_valid_sample_1234567890',
+      'Cashier 1 PG (FCM)',
+      cashierDev.deviceId
+    );
+    await store.registerPushToken(
+      targetMerchantId,
+      'fcm_token_rotated_sample_0987654321',
+      'Cashier 1 PG (FCM)',
+      cashierDev.deviceId
+    );
+    const rotatedTokens = await store.getPushTokens(targetMerchantId);
+    assert.equal(rotatedTokens.length, 2);
+    assert.equal(
+      rotatedTokens.some((t) => t.token === 'ExponentPushToken[pg_assign_rotated]'),
+      true
+    );
+    assert.equal(
+      rotatedTokens.some((t) => t.token === 'fcm_token_rotated_sample_0987654321'),
+      true
+    );
+
+    await store.deletePushToken('fcm_token_rotated_sample_0987654321');
+    const afterDeleteTokens = await store.getPushTokens(targetMerchantId);
+    assert.equal(afterDeleteTokens.length, 1);
+    assert.equal(afterDeleteTokens[0].token, 'ExponentPushToken[pg_assign_rotated]');
   } finally {
     // Clean up test merchants (CASCADE deletes transactions & devices & push tokens)
     await store.pool.query('DELETE FROM merchants WHERE merchant_id = $1', [testMerchantId]);

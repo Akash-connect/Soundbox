@@ -759,25 +759,35 @@ export class SoundboxStore {
   }
 
   async registerPushToken(merchantId, token, deviceName = 'Phone', deviceId = null) {
-    if (!token) return;
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) return;
     const cleanDeviceId = deviceId ? String(deviceId).trim() || null : null;
-    if (cleanDeviceId) {
-      for (const [mId, list] of Object.entries(this.data.pushTokens)) {
-        if (mId === merchantId || !Array.isArray(list)) continue;
-        this.data.pushTokens[mId] = list.filter((x) => x.deviceId !== cleanDeviceId);
-      }
+    const isExpoToken = cleanToken.startsWith('ExponentPushToken[');
+
+    for (const [mId, list] of Object.entries(this.data.pushTokens)) {
+      if (mId === merchantId || !Array.isArray(list)) continue;
+      this.data.pushTokens[mId] = list.filter(
+        (x) => x.token !== cleanToken && (!cleanDeviceId || x.deviceId !== cleanDeviceId)
+      );
     }
     if (!this.data.pushTokens[merchantId]) {
       this.data.pushTokens[merchantId] = [];
     }
-    const existing = this.data.pushTokens[merchantId].find((x) => x.token === token);
+    if (cleanDeviceId) {
+      this.data.pushTokens[merchantId] = this.data.pushTokens[merchantId].filter((x) => {
+        if (x.deviceId !== cleanDeviceId || x.token === cleanToken) return true;
+        const xIsExpo = typeof x.token === 'string' && x.token.startsWith('ExponentPushToken[');
+        return xIsExpo !== isExpoToken;
+      });
+    }
+    const existing = this.data.pushTokens[merchantId].find((x) => x.token === cleanToken);
     if (existing) {
       existing.deviceName = deviceName;
       if (cleanDeviceId) existing.deviceId = cleanDeviceId;
       existing.updatedAt = new Date().toISOString();
     } else {
       this.data.pushTokens[merchantId].push({
-        token,
+        token: cleanToken,
         deviceName,
         ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
         updatedAt: new Date().toISOString(),
