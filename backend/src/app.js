@@ -1276,6 +1276,7 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       payerName: 'Test Ring',
       payerVpa: '',
       appName: 'BOL PAISA',
+      utr: `RING${Date.now().toString().slice(-8)}`,
       source: 'test-ring',
       status: 'SUCCESS',
       rawText: 'Test ₹1 ring from Admin',
@@ -1285,7 +1286,10 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
     const deliveredDevices = wsHub ? wsHub.broadcastPayment(merchantId, testTx) : 0;
     const tokens = await store.getPushTokens(merchantId);
     if (config.enableExpoPush !== false && tokens.length > 0) {
-      void dispatchPushAlerts(tokens, testTx, config);
+      void dispatchPushAlerts(tokens, testTx, {
+        ...config,
+        onInvalidToken: (token) => store.deletePushToken?.(token).catch(() => {}),
+      });
     }
 
     res.json({
@@ -1421,7 +1425,10 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
         : 0;
       const tokens = await store.getPushTokens(transaction.merchantId);
       if (config.enableExpoPush !== false && tokens.length > 0) {
-        void dispatchPushAlerts(tokens, transaction, config);
+        void dispatchPushAlerts(tokens, transaction, {
+          ...config,
+          onInvalidToken: (token) => store.deletePushToken?.(token).catch(() => {}),
+        });
       }
       return { transaction, isDuplicate: false, deliveredDevices };
     }
@@ -1434,7 +1441,10 @@ export function createApp({ store, wsHub, otpService = null, config = {} }) {
       : 0;
     const tokens = await store.getPushTokens(transaction.merchantId);
     if (config.enableExpoPush !== false && tokens.length > 0) {
-      void dispatchPushAlerts(tokens, transaction, config);
+      void dispatchPushAlerts(tokens, transaction, {
+        ...config,
+        onInvalidToken: (token) => store.deletePushToken?.(token).catch(() => {}),
+      });
     }
     return { transaction, isDuplicate: false, deliveredDevices };
   }

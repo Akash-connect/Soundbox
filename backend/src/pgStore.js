@@ -1417,6 +1417,12 @@ export class PostgresSoundboxStore {
     }));
   }
 
+  async deletePushToken(token) {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) return;
+    await this.pool.query('DELETE FROM push_tokens WHERE token = $1', [cleanToken]);
+  }
+
   _mapSubscriptionRow(row, invoiceRows = []) {
     if (!row) return null;
     return {

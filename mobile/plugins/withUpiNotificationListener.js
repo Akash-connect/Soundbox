@@ -1048,6 +1048,7 @@ object SoundboxAudioPlayer {
                     isFallbackAttempt = false
                 )
             )
+            acquireWakeLock(ctx)
         }
         mainHandler.post {
             ensureTtsInitializedOnMain(ctx)
@@ -1104,7 +1105,8 @@ object SoundboxAudioPlayer {
             ttsInitializing = true
         }
         try {
-            val engine = TextToSpeech(ctx) { status ->
+            var createdEngine: TextToSpeech? = null
+            createdEngine = TextToSpeech(ctx) { status ->
                 var waitingTask: SpeechTask? = null
                 synchronized(lock) {
                     ttsInitializing = false
@@ -1169,6 +1171,10 @@ object SoundboxAudioPlayer {
                         pendingTaskAwaitingInit = null
                         cancelInitWait()
                     } else {
+                        if (tts === createdEngine) {
+                            tts = null
+                        }
+                        try { createdEngine?.shutdown() } catch (_: Exception) {}
                         pendingTaskAwaitingInit = null
                         cancelInitWait()
                         currentTask = null
@@ -1188,7 +1194,7 @@ object SoundboxAudioPlayer {
                 }
             }
             synchronized(lock) {
-                tts = engine
+                tts = createdEngine
             }
         } catch (_: Exception) {
             synchronized(lock) {
@@ -1362,17 +1368,33 @@ object SoundboxAudioPlayer {
                 pendingTaskAwaitingInit = task
                 cancelInitWait()
                 val timeout = Runnable {
-                    var failed = false
+                    var timedOutTask: SpeechTask? = null
+                    var staleEngine: TextToSpeech? = null
                     synchronized(lock) {
                         if (pendingTaskAwaitingInit != null) {
+                            timedOutTask = pendingTaskAwaitingInit
                             pendingTaskAwaitingInit = null
-                            failed = true
+                            ttsInitializing = false
+                            ttsReady = false
+                            staleEngine = tts
+                            tts = null
                         }
                     }
-                    if (failed) finishCurrentTask()
+                    if (staleEngine != null) {
+                        try { staleEngine?.stop() } catch (_: Exception) {}
+                        try { staleEngine?.shutdown() } catch (_: Exception) {}
+                    }
+                    val captured = timedOutTask
+                    if (captured != null) {
+                        if (captured.playChime) {
+                            playChimeInternal(ctx) { finishCurrentTask() }
+                        } else {
+                            finishCurrentTask()
+                        }
+                    }
                 }
                 initWaitRunnable = timeout
-                mainHandler.postDelayed(timeout, 5000L)
+                mainHandler.postDelayed(timeout, 8000L)
                 ensureTtsInitializedOnMain(ctx)
                 return
             }
@@ -1489,7 +1511,7 @@ object SoundboxAudioPlayer {
                 }
             }
             synthTimeoutRunnable = synthTimeout
-            mainHandler.postDelayed(synthTimeout, 4500L)
+            mainHandler.postDelayed(synthTimeout, 6500L)
             scheduleWatchdog(uttId)
 
             val res = try {
@@ -1699,9 +1721,14 @@ object SoundboxAudioPlayer {
             finishCurrentTask()
             return
         }
-        val (targetLocale, spokenText) = resolveSpeechLocaleAndText(engine, task)
+        val effectiveTask = if (activeTaskUsedNetworkVoice && !task.preferOfflineOnly) {
+            task.copy(preferOfflineOnly = true)
+        } else {
+            task
+        }
+        val (targetLocale, spokenText) = resolveSpeechLocaleAndText(engine, effectiveTask)
         try {
-            applyVoiceAndTone(engine, ctx, targetLocale, task, allowDspFallback = false)
+            applyVoiceAndTone(engine, ctx, targetLocale, effectiveTask, allowDspFallback = false)
         } catch (_: Exception) {}
         dispatchDirectSpeak(engine, spokenText)
     }
@@ -1833,11 +1860,15 @@ object SoundboxAudioPlayer {
 
     private fun acquireWakeLock(ctx: Context) {
         try {
-            if (activeWakeLock?.isHeld == true) return
+            val existing = activeWakeLock
+            if (existing != null) {
+                existing.acquire(25000L)
+                return
+            }
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
             val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "\${ctx.packageName}:SoundboxVoiceLock")
             wl.setReferenceCounted(false)
-            wl.acquire(15000L)
+            wl.acquire(25000L)
             activeWakeLock = wl
         } catch (_: Exception) {}
     }
@@ -1953,6 +1984,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -1998,11 +2033,17 @@ class SoundboxForegroundService : Service() {
     private var serviceStartedAtMs: Long = System.currentTimeMillis()
     @Volatile
     private var hasOpenedWsOnce: Boolean = false
+    @Volatile
+    private var serverTimeOffsetMs: Long = 0L
+    @Volatile
+    private var lastServerFrameAtMs: Long = 0L
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            serviceRunning = false
             val prefs = getSharedPreferences(UpiNotificationModule.PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putBoolean(UpiNotificationModule.KEY_SOUNDBOX_ACTIVE, false).apply()
             UpiNotificationModule.emitForegroundStopped()
@@ -2037,16 +2078,19 @@ class SoundboxForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (_: Exception) {
+            serviceRunning = false
             updateWsState("error")
             stopSelf()
             return START_NOT_STICKY
         }
 
+        serviceRunning = true
         val cfg = UpiNotificationModule.getBackendConfig(applicationContext)
         if (cfg.role != "cashier") {
             UpiNotificationListenerService.requestRebindIfAllowed(applicationContext)
         }
         SoundboxAudioPlayer.registerVolumeGuard(applicationContext)
+        registerNetworkCallbackSafely()
         connectWebSocket(forceReconnect = false)
         ensurePollLoopStarted()
         return START_STICKY
@@ -2054,9 +2098,11 @@ class SoundboxForegroundService : Service() {
 
     override fun onDestroy() {
         isDestroyed = true
+        serviceRunning = false
         if (activeInstance === this) {
             activeInstance = null
         }
+        unregisterNetworkCallbackSafely()
         closeWebSocket("destroyed")
         try { pollFuture?.cancel(true) } catch (_: Exception) {}
         pollFuture = null
@@ -2076,14 +2122,66 @@ class SoundboxForegroundService : Service() {
                     return@scheduleWithFixedDelay
                 }
                 val now = System.currentTimeMillis()
-                val wsConnected = currentWsState == "connected"
-                val intervalMs = if (wsConnected) 12000L else 5000L
+                val wsConnectedNow = currentWsState == "connected"
+                if (wsConnectedNow) {
+                    val lastFrame = lastServerFrameAtMs
+                    if (lastFrame > 0L && (now - lastFrame) > 55000L) {
+                        scheduleReconnectNow(resetBackoff = true)
+                    } else if (lastFrame > 0L && (now - lastFrame) > 20000L) {
+                        synchronized(wsLock) {
+                            try {
+                                activeWebSocket?.send("""{"type":"PING"}""")
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+                val intervalMs = if (wsConnectedNow) 10000L else 4000L
                 if (now - lastCatchUpAttemptAtMs >= intervalMs) {
                     catchUpMissedPaymentsAsync()
                 }
             } catch (_: Exception) {
             }
         }, 4L, 4L, TimeUnit.SECONDS)
+    }
+
+    private fun registerNetworkCallbackSafely() {
+        if (networkCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (isDestroyed || !UpiNotificationModule.isSoundboxActive(applicationContext)) return
+                    if (currentWsState != "connected") {
+                        scheduleReconnectNow(resetBackoff = true)
+                    }
+                    catchUpMissedPaymentsAsync()
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, cb)
+            }
+            networkCallback = cb
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterNetworkCallbackSafely() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {}
+    }
+
+    fun catchUpNow() {
+        if (!isDestroyed) {
+            catchUpMissedPaymentsAsync()
+        }
     }
 
     fun scheduleReconnectNow(resetBackoff: Boolean = true) {
@@ -2163,9 +2261,13 @@ class SoundboxForegroundService : Service() {
                         reconnectAttempt = 0
                         hasOpenedWsOnce = true
                     }
+                    lastServerFrameAtMs = System.currentTimeMillis()
                     updateWsState("connected")
                     refreshNotificationStatus(connected = true)
                     syncMultiSubscriptionsIfConnected(webSocket)
+                    catchUpExecutor.execute {
+                        UpiNotificationModule.uploadFcmTokenIfNeededSync(applicationContext)
+                    }
                     catchUpMissedPaymentsAsync()
                 }
 
@@ -2173,6 +2275,7 @@ class SoundboxForegroundService : Service() {
                     synchronized(wsLock) {
                         if (webSocket !== activeWebSocket) return
                     }
+                    lastServerFrameAtMs = System.currentTimeMillis()
                     handleIncomingWsMessage(text)
                 }
 
@@ -2348,6 +2451,7 @@ class SoundboxForegroundService : Service() {
         lastCatchUpAttemptAtMs = System.currentTimeMillis()
         catchUpExecutor.execute {
             try {
+                UpiNotificationModule.uploadFcmTokenIfNeededSync(applicationContext)
                 for ((targetMerchantId, targetToken) in targets.entries) {
                     var conn: HttpURLConnection? = null
                     try {
@@ -2361,6 +2465,10 @@ class SoundboxForegroundService : Service() {
                             }
                         }
                         val statusCode = conn.responseCode
+                        val headerDateMs = conn.getHeaderFieldDate("Date", 0L)
+                        if (headerDateMs > 0L) {
+                            serverTimeOffsetMs = headerDateMs - System.currentTimeMillis()
+                        }
                         if (cfg.role == "cashier" && (statusCode == 401 || statusCode == 403)) {
                             val nextMerchantId = UpiNotificationModule.refreshCashierAssignmentSync(applicationContext)
                             if (nextMerchantId.isNotBlank() && nextMerchantId != targetMerchantId) {
@@ -2373,8 +2481,10 @@ class SoundboxForegroundService : Service() {
                         val root = JSONObject(body)
                         val list = root.optJSONArray("transactions") ?: continue
                         val nowMs = System.currentTimeMillis()
-                        val minTimeMs = maxOf(serviceStartedAtMs - 60000L, nowMs - 180000L)
-                        val maxTimeMs = nowMs + 300000L
+                        val effectiveNowMs = nowMs + serverTimeOffsetMs
+                        val effectiveStartMs = serviceStartedAtMs + serverTimeOffsetMs
+                        val minTimeMs = maxOf(effectiveStartMs - 90000L, effectiveNowMs - 300000L)
+                        val maxTimeMs = effectiveNowMs + 300000L
 
                         for (i in (list.length() - 1) downTo 0) {
                             val tx = list.optJSONObject(i) ?: continue
@@ -2402,6 +2512,13 @@ class SoundboxForegroundService : Service() {
         try {
             val msg = JSONObject(rawText)
             when (msg.optString("type")) {
+                "CONNECTED", "PONG" -> {
+                    val serverTimeStr = msg.optString("serverTime", "")
+                    val serverMs = parseIsoTimestampMs(serverTimeStr)
+                    if (serverMs > 0L) {
+                        serverTimeOffsetMs = serverMs - System.currentTimeMillis()
+                    }
+                }
                 "PAYMENT_RECEIVED" -> {
                     val tx = msg.optJSONObject("transaction") ?: return
                     val txMerchantId = tx.optString("merchantId", "").trim()
@@ -2601,6 +2718,9 @@ class SoundboxForegroundService : Service() {
         var wsConnected: Boolean = false
 
         @Volatile
+        var serviceRunning: Boolean = false
+
+        @Volatile
         var currentWsState: String = "disconnected"
 
         @Volatile
@@ -2608,6 +2728,15 @@ class SoundboxForegroundService : Service() {
 
         fun reconnectIfRunning(context: Context) {
             activeInstance?.scheduleReconnectNow(resetBackoff = true)
+        }
+
+        fun pokeSyncIfRunning(context: Context) {
+            val inst = activeInstance ?: return
+            if (currentWsState != "connected") {
+                inst.scheduleReconnectNow(resetBackoff = true)
+            } else {
+                inst.catchUpNow()
+            }
         }
 
         fun syncMultiSubscriptionsIfRunning(context: Context) {
@@ -2780,7 +2909,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
             var future: ScheduledFuture<*>? = null
         )
 
-        private val networkExecutor = Executors.newSingleThreadExecutor()
+        private val networkExecutor = Executors.newFixedThreadPool(3)
         private val smsScheduler = Executors.newSingleThreadScheduledExecutor()
         private val pendingSmsTasks = mutableListOf<PendingSmsTask>()
         private val recentOsKeys = ConcurrentHashMap<String, Long>()
@@ -3619,18 +3748,46 @@ class UpiNotificationListenerService : NotificationListenerService() {
             appName: String = "UPI",
             payerName: String = "Customer"
         ): Boolean {
+            val cleanTxId = txId.trim()
             val cleanUtr = utr.trim()
             val explicitUtr = !isSyntheticUtrValue(cleanUtr)
+            if (cleanTxId.isNotEmpty() || cleanUtr.isNotEmpty()) {
+                synchronized(dedupLock) {
+                    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val seen = prefs.getStringSet(KEY_SEEN_UTRS, emptySet())?.toMutableSet() ?: mutableSetOf()
+                    val duplicateByTx = cleanTxId.isNotEmpty() && seen.contains("txid:\$cleanTxId")
+                    val duplicateByUtr = cleanUtr.isNotEmpty() && seen.contains("utr:\$cleanUtr")
+                    if (duplicateByTx || duplicateByUtr) {
+                        var mutated = false
+                        if (cleanTxId.isNotEmpty() && seen.add("txid:\$cleanTxId")) mutated = true
+                        if (cleanUtr.isNotEmpty() && seen.add("utr:\$cleanUtr")) mutated = true
+                        if (mutated) {
+                            val nextSeen = if (seen.size > 200) seen.toList().takeLast(140).toMutableSet() else seen
+                            prefs.edit().putStringSet(KEY_SEEN_UTRS, nextSeen).apply()
+                        }
+                        return false
+                    }
+                    if (cleanTxId.isNotEmpty()) seen.add("txid:\$cleanTxId")
+                    if (cleanUtr.isNotEmpty()) seen.add("utr:\$cleanUtr")
+                    val nextSeen = if (seen.size > 200) {
+                        seen.toList().takeLast(140).toMutableSet()
+                    } else {
+                        seen
+                    }
+                    prefs.edit().putStringSet(KEY_SEEN_UTRS, nextSeen).apply()
+                    return true
+                }
+            }
             return claimSignalLocked(
                 context = context,
-                txId = txId,
+                txId = cleanTxId,
                 utr = cleanUtr,
                 hasExplicitUtr = explicitUtr,
                 amount = amount,
                 pkgOrApp = appName,
                 payerName = payerName,
                 rawText = "",
-                windowMs = SAME_CHANNEL_WINDOW_MS
+                windowMs = 8000L
             )
         }
 
@@ -3676,7 +3833,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                 val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val wakeLock: PowerManager.WakeLock? = try {
                     pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "soundbox:IngestWakeLock")?.apply {
-                        acquire(70000L)
+                        acquire(90000L)
                     }
                 } catch (_: Exception) {
                     null
@@ -3705,8 +3862,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
                             val url = URL(cfg.backendUrl.trimEnd('/') + "/api/transactions/ingest")
                             conn = (url.openConnection() as HttpURLConnection).apply {
                                 requestMethod = "POST"
-                                connectTimeout = 45000
-                                readTimeout = 45000
+                                connectTimeout = 15000
+                                readTimeout = 20000
                                 doOutput = true
                                 setRequestProperty("Content-Type", "application/json")
                                 if (targetAuthToken.isNotBlank()) {
@@ -3857,11 +4014,13 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.google.firebase.messaging.FirebaseMessaging
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -4183,16 +4342,64 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         promise: Promise
     ) {
         val prefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cleanName = (deviceName ?: "Counter Android").ifBlank { "Counter Android" }
+        val cleanId = deviceId ?: ""
+        val connectionChanged =
+            (prefs.getString(KEY_BACKEND_URL, "") ?: "") != backendUrl ||
+                (prefs.getString(KEY_MERCHANT_ID, "") ?: "") != merchantId ||
+                (prefs.getString(KEY_AUTH_TOKEN, "") ?: "") != authToken ||
+                (prefs.getString(KEY_DEVICE_ROLE, "owner") ?: "owner") != deviceRole ||
+                (prefs.getString(KEY_DEVICE_ID, "") ?: "") != cleanId
+
         prefs.edit()
             .putString(KEY_BACKEND_URL, backendUrl)
             .putString(KEY_MERCHANT_ID, merchantId)
             .putString(KEY_AUTH_TOKEN, authToken)
             .putString(KEY_DEVICE_ROLE, deviceRole)
-            .putString(KEY_DEVICE_NAME, (deviceName ?: "Counter Android").ifBlank { "Counter Android" })
-            .putString(KEY_DEVICE_ID, deviceId ?: "")
+            .putString(KEY_DEVICE_NAME, cleanName)
+            .putString(KEY_DEVICE_ID, cleanId)
             .commit()
-        SoundboxForegroundService.reconnectIfRunning(reactContext)
+
+        if (connectionChanged) {
+            SoundboxForegroundService.reconnectIfRunning(reactContext)
+        }
+        Thread {
+            uploadFcmTokenIfNeededSync(reactContext)
+        }.start()
         promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun isForegroundServiceRunning(promise: Promise) {
+        promise.resolve(SoundboxForegroundService.serviceRunning)
+    }
+
+    @ReactMethod
+    fun getFcmToken(promise: Promise) {
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val token = (task.result ?: "").trim()
+                    if (token.isNotEmpty()) {
+                        reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putString(KEY_PENDING_FCM_TOKEN, token)
+                            .apply()
+                        promise.resolve(token)
+                    } else {
+                        promise.resolve(null)
+                    }
+                } else {
+                    val cached = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .getString(KEY_PENDING_FCM_TOKEN, null)
+                    promise.resolve(cached?.takeIf { it.isNotBlank() })
+                }
+            }
+        } catch (_: Exception) {
+            val cached = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_PENDING_FCM_TOKEN, null)
+            promise.resolve(cached?.takeIf { it.isNotBlank() })
+        }
     }
 
     @ReactMethod
@@ -4588,6 +4795,8 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
         const val KEY_PLAY_CHIME = "play_chime"
         const val KEY_ANNOUNCE_APP_NAME = "announce_app_name"
         const val KEY_ANNOUNCE_PAYER_NAME = "announce_payer_name"
+        const val KEY_PENDING_FCM_TOKEN = "pending_fcm_token"
+        const val KEY_UPLOADED_FCM_SIG = "uploaded_fcm_sig"
 
         data class NativeBackendConfig(
             val backendUrl: String,
@@ -4688,9 +4897,13 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             businessName: String = ""
         ) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prevMerchant = (prefs.getString(KEY_MERCHANT_ID, "") ?: "").trim()
             val editor = prefs.edit()
             if (merchantId.isNotBlank()) {
                 editor.putString(KEY_MERCHANT_ID, merchantId.trim())
+                if (merchantId.trim() != prevMerchant) {
+                    editor.remove(KEY_UPLOADED_FCM_SIG)
+                }
             }
             if (authToken.isNotBlank()) {
                 editor.putString(KEY_AUTH_TOKEN, authToken.trim())
@@ -4700,6 +4913,69 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             }
             editor.putString(KEY_BRANCH_NOTE, branchNote.trim())
             editor.commit()
+            if (merchantId.isNotBlank() && merchantId.trim() != prevMerchant) {
+                Thread { uploadFcmTokenIfNeededSync(context) }.start()
+            }
+        }
+
+        fun handleFcmTokenRefresh(context: Context, token: String) {
+            val cleanToken = token.trim()
+            if (cleanToken.isEmpty()) return
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prev = prefs.getString(KEY_PENDING_FCM_TOKEN, "") ?: ""
+            val editor = prefs.edit().putString(KEY_PENDING_FCM_TOKEN, cleanToken)
+            if (prev != cleanToken) {
+                editor.remove(KEY_UPLOADED_FCM_SIG)
+            }
+            editor.apply()
+            emitFcmTokenRefreshed(cleanToken)
+            Thread { uploadFcmTokenIfNeededSync(context, cleanToken) }.start()
+        }
+
+        fun uploadFcmTokenIfNeededSync(context: Context, explicitToken: String? = null) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val token = (explicitToken ?: prefs.getString(KEY_PENDING_FCM_TOKEN, "") ?: "").trim()
+            if (token.isEmpty()) return
+            val cfg = getBackendConfig(context)
+            val cleanBase = cfg.backendUrl.trim().trimEnd('/')
+            val cleanMerchant = cfg.merchantId.trim()
+            if (cleanBase.isBlank() || cleanMerchant.isBlank() || cleanMerchant.startsWith("local_") || cfg.authToken.isBlank()) {
+                return
+            }
+            val sig = "\${cleanBase}|\${cleanMerchant}|\${cfg.deviceId}|\${token}"
+            if ((prefs.getString(KEY_UPLOADED_FCM_SIG, "") ?: "") == sig) {
+                return
+            }
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("\${cleanBase}/api/devices/push-token")
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 12000
+                    readTimeout = 12000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Authorization", "Bearer " + cfg.authToken)
+                }
+                val payload = JSONObject().apply {
+                    put("merchantId", cleanMerchant)
+                    put("token", token)
+                    put("deviceName", "\${cfg.deviceName} (FCM)")
+                    if (cfg.deviceId.isNotBlank()) {
+                        put("deviceId", cfg.deviceId)
+                    }
+                }.toString()
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(payload)
+                    writer.flush()
+                }
+                if (conn.responseCode in 200..299) {
+                    prefs.edit().putString(KEY_UPLOADED_FCM_SIG, sig).apply()
+                }
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
         }
 
         fun refreshCashierAssignmentSync(context: Context): String {
@@ -4933,6 +5209,16 @@ class UpiNotificationModule(private val reactContext: ReactApplicationContext) :
             ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("onSoundboxDeviceSettingsUpdated", map)
         }
+
+        fun emitFcmTokenRefreshed(token: String) {
+            val ctx = activeContext ?: return
+            if (!ctx.hasActiveReactInstance()) return
+            val map = Arguments.createMap().apply {
+                putString("token", token)
+            }
+            ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("onSoundboxFcmTokenRefreshed", map)
+        }
     }
 }
 `;
@@ -4970,16 +5256,58 @@ import org.json.JSONObject
 
 class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
 
-    override fun onMessageReceived(remoteMessage: RemoteMessage) {
-        val data = remoteMessage.data
-        if (data.isEmpty() || data["type"] != "PAYMENT_RECEIVED") {
-            return
+    override fun onNewToken(token: String) {
+        UpiNotificationModule.handleFcmTokenRefresh(applicationContext, token)
+    }
+
+    private fun extractRemotePaymentJson(data: Map<String, String>): JSONObject? {
+        if (data.isEmpty()) return null
+        val bodyObj = data["body"]?.trim()?.takeIf { it.startsWith("{") }?.let {
+            try { JSONObject(it) } catch (_: Exception) { null }
+        }
+        val txObj = data["transaction"]?.trim()?.takeIf { it.startsWith("{") }?.let {
+            try { JSONObject(it) } catch (_: Exception) { null }
+        } ?: bodyObj?.optJSONObject("transaction")
+
+        val type = (data["type"] ?: bodyObj?.optString("type", "") ?: "").trim()
+        if (type != "PAYMENT_RECEIVED") {
+            return null
         }
 
-        val amount = data["amount"]?.toDoubleOrNull() ?: return
+        val merged = JSONObject()
+        bodyObj?.let { b ->
+            val keys = b.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                merged.put(k, b.opt(k))
+            }
+        }
+        txObj?.let { t ->
+            val keys = t.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                merged.put(k, t.opt(k))
+            }
+        }
+        for ((k, v) in data) {
+            if (k != "transaction" && k != "body" && v.isNotBlank()) {
+                merged.put(k, v)
+            }
+        }
+        val amount = merged.optDouble("amount", Double.NaN).let { parsed ->
+            if (parsed.isFinite()) parsed else merged.optString("amount", "").toDoubleOrNull() ?: Double.NaN
+        }
+        if (!amount.isFinite() || amount <= 0.0) return null
+        merged.put("amount", amount)
+        return merged
+    }
+
+    override fun onMessageReceived(remoteMessage: RemoteMessage) {
+        val payload = extractRemotePaymentJson(remoteMessage.data) ?: return
+        val amount = payload.optDouble("amount", 0.0)
         if (!amount.isFinite() || amount <= 0.0) return
 
-        val incomingMerchantId = (data["merchantId"] ?: "").trim()
+        val incomingMerchantId = payload.optString("merchantId", "").trim()
         var cfg = UpiNotificationModule.getBackendConfig(applicationContext)
         var activeMerchantId = cfg.merchantId.trim()
         var matchedRosterBranch = ""
@@ -5000,16 +5328,16 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         val resolvedMerchantId = incomingMerchantId.ifBlank { activeMerchantId }
-        val resolvedBranchNote = (data["branchNote"] ?: "").trim().ifBlank {
+        val resolvedBranchNote = payload.optString("branchNote", "").trim().ifBlank {
             if (matchedRosterBranch.isNotBlank()) matchedRosterBranch
             else if (resolvedMerchantId == activeMerchantId) UpiNotificationModule.getBranchNote(applicationContext)
             else ""
         }
 
-        val appName = (data["appName"] ?: "UPI").ifBlank { "UPI" }
-        val payerName = (data["payerName"] ?: "Customer").ifBlank { "Customer" }
-        val utr = (data["utr"] ?: "").trim()
-        val txId = (data["txId"] ?: data["id"] ?: "").trim()
+        val appName = payload.optString("appName", "UPI").ifBlank { "UPI" }
+        val payerName = payload.optString("payerName", "Customer").ifBlank { "Customer" }
+        val utr = payload.optString("utr", "").trim()
+        val txId = payload.optString("txId", "").ifBlank { payload.optString("id", "") }.trim()
 
         val isNewLocally = UpiNotificationListenerService.markRemoteCreditIfNew(
             context = applicationContext,
@@ -5059,8 +5387,9 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
             outcome = if (soundboxActive) "FCM background spoken ₹\$amount (\$appName)" else "FCM received muted ₹\$amount"
         )
 
+        val resolvedTxId = txId.ifBlank { "fcm_\${utr.ifBlank { System.currentTimeMillis().toString() }}" }
         val txJson = JSONObject().apply {
-            put("id", txId.ifBlank { "fcm_\${utr.ifBlank { System.currentTimeMillis().toString() }}" })
+            put("id", resolvedTxId)
             put("merchantId", resolvedMerchantId)
             put("amount", amount)
             put("currency", "INR")
@@ -5088,6 +5417,9 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
             val existingRaw = prefs.getString(UpiNotificationListenerService.KEY_PENDING_TX, "[]") ?: "[]"
             val arr = try { JSONArray(existingRaw) } catch (_: Exception) { JSONArray() }
             arr.put(JSONObject().apply {
+                if (resolvedTxId.isNotBlank()) {
+                    put("id", resolvedTxId)
+                }
                 if (resolvedMerchantId.isNotBlank()) {
                     put("merchantId", resolvedMerchantId)
                 }
@@ -5106,7 +5438,7 @@ class SoundboxFirebaseMessagingService : FirebaseMessagingService() {
             prefs.edit().putString(UpiNotificationListenerService.KEY_PENDING_TX, arr.toString()).apply()
         }
 
-        SoundboxForegroundService.reconnectIfRunning(applicationContext)
+        SoundboxForegroundService.pokeSyncIfRunning(applicationContext)
     }
 }
 `;
@@ -5143,6 +5475,7 @@ module.exports = function withUpiNotificationListener(config) {
             },
         });
         const requiredPerms = [
+            'android.permission.ACCESS_NETWORK_STATE',
             'android.permission.FOREGROUND_SERVICE',
             'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
             'android.permission.WAKE_LOCK',

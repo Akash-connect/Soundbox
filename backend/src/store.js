@@ -790,6 +790,21 @@ export class SoundboxStore {
     return this.data.pushTokens[merchantId] || [];
   }
 
+  async deletePushToken(token) {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) return;
+    let changed = false;
+    for (const [mId, list] of Object.entries(this.data.pushTokens)) {
+      if (!Array.isArray(list)) continue;
+      const filtered = list.filter((entry) => entry.token !== cleanToken);
+      if (filtered.length !== list.length) {
+        this.data.pushTokens[mId] = filtered;
+        changed = true;
+      }
+    }
+    if (changed) this._save();
+  }
+
   async getMerchantSubscription(merchantId) {
     const id = String(merchantId || '').trim();
     if (!id) return null;

@@ -29,20 +29,56 @@ const STORAGE_MERCHANT_KEY = 'soundbox.merchant.v1';
 const STORAGE_AUTH_KEY = 'soundbox.auth.v1';
 const STORAGE_SAVED_QRS_KEY = '@soundbox/saved_qrs_v1';
 
+function parseJsonObjectSafe(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
 export function extractPaymentFromRemoteData(
   rawData: Record<string, unknown> | null | undefined
 ): PaymentTransaction | null {
-  if (!rawData || rawData.type !== 'PAYMENT_RECEIVED') return null;
+  if (!rawData) return null;
 
-  const nested = rawData.transaction as Record<string, unknown> | undefined;
-  const sourceObj = nested && typeof nested === 'object' ? nested : rawData;
+  const bodyObj = parseJsonObjectSafe(rawData.body);
+  const type = String(rawData.type || bodyObj?.type || '').trim();
+  if (type !== 'PAYMENT_RECEIVED') return null;
+
+  const nestedTx =
+    parseJsonObjectSafe(rawData.transaction) ||
+    parseJsonObjectSafe(bodyObj?.transaction);
+
+  const sourceObj: Record<string, unknown> = {
+    ...(bodyObj || {}),
+    ...(nestedTx || {}),
+  };
+  for (const [key, value] of Object.entries(rawData)) {
+    if (key === 'transaction' || key === 'body') continue;
+    if (value !== undefined && value !== null && value !== '') {
+      sourceObj[key] = value;
+    }
+  }
 
   const amount = Number(sourceObj.amount);
   if (!Number.isFinite(amount) || amount <= 0) return null;
 
   const utr = String(sourceObj.utr || `FCM${Date.now().toString().slice(-9)}`);
   return {
-    id: String(sourceObj.id || `fcm_${utr}`),
+    id: String(sourceObj.txId || sourceObj.id || `fcm_${utr}`),
     merchantId: String(sourceObj.merchantId || ''),
     amount,
     currency: String(sourceObj.currency || 'INR'),

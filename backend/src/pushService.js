@@ -58,6 +58,43 @@ export async function getFcmAccessToken({ clientEmail, privateKey }) {
   return cachedAccessToken;
 }
 
+export function buildPaymentPushData(transaction = {}) {
+  return {
+    type: 'PAYMENT_RECEIVED',
+    id: String(transaction.id || ''),
+    txId: String(transaction.id || ''),
+    merchantId: String(transaction.merchantId || ''),
+    amount: String(transaction.amount ?? ''),
+    currency: String(transaction.currency || 'INR'),
+    appName: String(transaction.appName || 'UPI'),
+    payerName: String(transaction.payerName || 'Customer'),
+    payerVpa: String(transaction.payerVpa || ''),
+    utr: String(transaction.utr || ''),
+    source: String(transaction.source || 'cloud-sync'),
+    branchNote: String(transaction.branchNote || ''),
+    createdAt: String(transaction.createdAt || ''),
+  };
+}
+
+function isUnregisteredFcmError(statusCode, bodyText) {
+  if (statusCode === 404) return true;
+  if (!bodyText) return false;
+  try {
+    const parsed = JSON.parse(bodyText);
+    const details = parsed?.error?.details;
+    if (Array.isArray(details)) {
+      for (const detail of details) {
+        if (detail?.errorCode === 'UNREGISTERED') return true;
+      }
+    }
+    const status = String(parsed?.error?.status || '');
+    if (status === 'NOT_FOUND' || status === 'UNREGISTERED') return true;
+  } catch {
+    if (bodyText.includes('UNREGISTERED')) return true;
+  }
+  return false;
+}
+
 export async function dispatchPushAlerts(tokens, transaction, config = {}) {
   if (!Array.isArray(tokens) || tokens.length === 0) return;
 
@@ -65,29 +102,60 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
   const fcmTokens = [];
   for (const t of tokens) {
     if (typeof t.token !== 'string') continue;
-    if (t.token.startsWith('ExponentPushToken[')) {
-      expoTokens.push(t.token);
-    } else if (t.token.length > 20) {
-      fcmTokens.push(t.token);
+    const clean = t.token.trim();
+    if (!clean) continue;
+    if (clean.startsWith('ExponentPushToken[')) {
+      if (!expoTokens.includes(clean)) expoTokens.push(clean);
+    } else if (clean.length > 20) {
+      if (!fcmTokens.includes(clean)) fcmTokens.push(clean);
     }
   }
 
+  const flatData = buildPaymentPushData(transaction);
+  const onInvalidToken =
+    typeof config.onInvalidToken === 'function' ? config.onInvalidToken : null;
+
   if (expoTokens.length > 0) {
-    // Silent data-only wakeup so background audio speaks without posting user-visible notifications
+    // Silent high-priority data-only wakeup so Android SoundboxFirebaseMessagingService
+    // and expo-notifications can both read payment fields without posting visible alerts.
     const messages = expoTokens.map((to) => ({
       to,
       priority: 'high',
+      ttl: 60,
       _contentAvailable: true,
-      data: { type: 'PAYMENT_RECEIVED', transaction },
+      data: { ...flatData, transaction },
     }));
 
     fetch('https://exp.host/--/api/v2/push/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(messages),
-    }).catch((err) => {
-      logger.warn({ err: err.message }, 'Expo push delivery failed');
-    });
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          logger.warn({ status: res.status, text: text.slice(0, 200) }, 'Expo push HTTP error');
+          return;
+        }
+        const payload = await res.json().catch(() => null);
+        const tickets = Array.isArray(payload?.data) ? payload.data : [];
+        for (let i = 0; i < tickets.length; i += 1) {
+          const ticket = tickets[i];
+          if (ticket?.status === 'error') {
+            const errCode = ticket?.details?.error;
+            logger.warn(
+              { errCode, message: ticket?.message },
+              'Expo push ticket rejected'
+            );
+            if (errCode === 'DeviceNotRegistered' && onInvalidToken && expoTokens[i]) {
+              void Promise.resolve(onInvalidToken(expoTokens[i])).catch(() => {});
+            }
+          }
+        }
+      })
+      .catch((err) => {
+        logger.warn({ err: err.message }, 'Expo push delivery failed');
+      });
   }
 
   if (
@@ -104,8 +172,8 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
 
       const endpoint = `https://fcm.googleapis.com/v1/projects/${config.firebaseProjectId}/messages:send`;
       await Promise.allSettled(
-        fcmTokens.map((token) =>
-          fetch(endpoint, {
+        fcmTokens.map(async (token) => {
+          const res = await fetch(endpoint, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${accessToken}`,
@@ -126,18 +194,21 @@ export async function dispatchPushAlerts(tokens, transaction, config = {}) {
                     },
                   },
                 },
-                data: {
-                  type: 'PAYMENT_RECEIVED',
-                  merchantId: String(transaction.merchantId),
-                  amount: String(transaction.amount),
-                  appName: String(transaction.appName || 'UPI'),
-                  payerName: String(transaction.payerName || 'Customer'),
-                  utr: String(transaction.utr || ''),
-                },
+                data: flatData,
               },
             }),
-          })
-        )
+          });
+          if (!res.ok) {
+            const errBody = await res.text().catch(() => '');
+            logger.warn(
+              { status: res.status, body: errBody.slice(0, 200) },
+              'FCM v1 message rejected'
+            );
+            if (isUnregisteredFcmError(res.status, errBody) && onInvalidToken) {
+              void Promise.resolve(onInvalidToken(token)).catch(() => {});
+            }
+          }
+        })
       );
     } catch (err) {
       logger.warn({ err: err.message }, 'FCM v1 push delivery failed');

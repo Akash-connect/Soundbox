@@ -8,6 +8,7 @@ import { SoundboxWsHub } from '../src/wsHub.js';
 import { createApp } from '../src/app.js';
 import { signJwt, verifyJwt } from '../src/auth.js';
 import { RazorpayBillingClient } from '../src/razorpayService.js';
+import { buildPaymentPushData, dispatchPushAlerts } from '../src/pushService.js';
 
 const TEST_JWT_SECRET = 'test_jwt_secret_0123456789abcdef';
 
@@ -2408,6 +2409,164 @@ test('multi-QR Admin cloud ownership, SUBSCRIBE_MULTI live events, and offline c
     assert.equal(cashierPayments[0].transaction.amount, 425);
   } finally {
     try { adminWs?.terminate(); } catch {}
+    try { cashierWs?.terminate(); } catch {}
+    await srv.close();
+  }
+});
+
+test('pushService includes full payment IDs/branchNote, cleans up unregistered tokens, and consecutive test-ring taps emit distinct events', async () => {
+  const flat = buildPaymentPushData({
+    id: 'tx_push_1',
+    merchantId: 'm_push_1',
+    amount: 250,
+    appName: 'PhonePe',
+    payerName: 'Anita',
+    utr: '611122223333',
+    branchNote: 'Counter 2',
+    source: 'android-listener',
+    createdAt: '2026-12-29T10:00:00.000Z',
+  });
+  assert.equal(flat.type, 'PAYMENT_RECEIVED');
+  assert.equal(flat.id, 'tx_push_1');
+  assert.equal(flat.txId, 'tx_push_1');
+  assert.equal(flat.merchantId, 'm_push_1');
+  assert.equal(flat.amount, '250');
+  assert.equal(flat.branchNote, 'Counter 2');
+
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  const originalFetch = globalThis.fetch;
+  let cashierWs;
+  try {
+    const ownerRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        vpa: 'pushtest@ybl',
+        businessName: 'Push Shop',
+        deviceName: 'Admin',
+      }),
+    });
+    const owner = await ownerRes.json();
+
+    const pairRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: owner.merchant.pairingCode,
+        deviceName: 'Counter Phone',
+      }),
+    });
+    const cashier = await pairRes.json();
+
+    // Register both an invalid stale Expo token and a valid Expo token
+    await fetch(`${srv.baseUrl}/api/devices/push-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cashier.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        token: 'ExponentPushToken[stale-token-1]',
+        deviceName: 'Counter Phone',
+      }),
+    });
+    await fetch(`${srv.baseUrl}/api/devices/push-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cashier.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: owner.merchant.merchantId,
+        token: 'ExponentPushToken[valid-token-2]',
+        deviceName: 'Counter Phone',
+      }),
+    });
+
+    const tokensBefore = await srv.store.getPushTokens(owner.merchant.merchantId);
+    assert.equal(tokensBefore.length, 2);
+
+    const capturedPushBodies = [];
+    globalThis.fetch = async (url, init) => {
+      if (String(url) === 'https://exp.host/--/api/v2/push/send') {
+        const body = JSON.parse(init.body);
+        capturedPushBodies.push(body);
+        return new Response(
+          JSON.stringify({
+            data: [
+              { status: 'error', message: 'Not registered', details: { error: 'DeviceNotRegistered' } },
+              { status: 'ok', id: 'ticket_ok_2' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return originalFetch(url, init);
+    };
+
+    await dispatchPushAlerts(
+      tokensBefore,
+      {
+        id: 'tx_ring_test',
+        merchantId: owner.merchant.merchantId,
+        amount: 100,
+        appName: 'GPay',
+        payerName: 'Suresh',
+        utr: '600000000123',
+        branchNote: 'Cash Desk',
+      },
+      {
+        onInvalidToken: (token) => srv.store.deletePushToken(token),
+      }
+    );
+
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(capturedPushBodies.length, 1);
+    assert.equal(capturedPushBodies[0][0].priority, 'high');
+    assert.equal(capturedPushBodies[0][0].ttl, 60);
+    assert.equal(capturedPushBodies[0][0].data.txId, 'tx_ring_test');
+    assert.equal(capturedPushBodies[0][0].data.branchNote, 'Cash Desk');
+    assert.equal(capturedPushBodies[0][0].data.transaction.id, 'tx_ring_test');
+
+    const tokensAfter = await srv.store.getPushTokens(owner.merchant.merchantId);
+    assert.equal(tokensAfter.length, 1);
+    assert.equal(tokensAfter[0].token, 'ExponentPushToken[valid-token-2]');
+
+    // Verify two consecutive Ring Cashier taps deliver two distinct WS payment events with non-empty UTRs
+    globalThis.fetch = originalFetch;
+    const rings = [];
+    cashierWs = new WebSocket(
+      `${srv.wsUrl}?merchantId=${encodeURIComponent(owner.merchant.merchantId)}&token=${encodeURIComponent(cashier.token)}&role=cashier`
+    );
+    cashierWs.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'PAYMENT_RECEIVED') rings.push(msg.transaction);
+    });
+    await new Promise((resolve, reject) => {
+      cashierWs.once('open', resolve);
+      cashierWs.once('error', reject);
+    });
+
+    await fetch(`${srv.baseUrl}/api/devices/test-ring`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({ merchantId: owner.merchant.merchantId }),
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    await fetch(`${srv.baseUrl}/api/devices/test-ring`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({ merchantId: owner.merchant.merchantId }),
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(rings.length, 2);
+    assert.notEqual(rings[0].id, rings[1].id);
+    assert.ok(String(rings[0].utr || '').startsWith('RING'));
+    assert.ok(String(rings[1].utr || '').startsWith('RING'));
+  } finally {
+    globalThis.fetch = originalFetch;
     try { cashierWs?.terminate(); } catch {}
     await srv.close();
   }

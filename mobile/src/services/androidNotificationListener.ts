@@ -72,6 +72,8 @@ interface NativeUpiListenerModule {
   openTtsInstallSettings?: () => Promise<boolean>;
   startForegroundService?: (businessName: string) => Promise<boolean>;
   stopForegroundService?: () => Promise<boolean>;
+  isForegroundServiceRunning?: () => Promise<boolean>;
+  getFcmToken?: () => Promise<string | null>;
   isBatteryOptimizationIgnored?: () => Promise<boolean>;
   requestIgnoreBatteryOptimization?: () => Promise<boolean>;
   getMediaVolumePercent?: () => Promise<number>;
@@ -446,6 +448,42 @@ export async function stopAndroidForegroundService(): Promise<void> {
   } catch {
     // Ignore
   }
+}
+
+export async function isAndroidForegroundServiceRunning(): Promise<boolean> {
+  if (!nativeModule?.isForegroundServiceRunning) return false;
+  try {
+    return await nativeModule.isForegroundServiceRunning();
+  } catch {
+    return false;
+  }
+}
+
+export async function getNativeFcmToken(): Promise<string | null> {
+  if (!nativeModule?.getFcmToken) return null;
+  try {
+    const token = await nativeModule.getFcmToken();
+    return typeof token === 'string' && token.trim() ? token.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeToFcmTokenRefresh(
+  onToken: (token: string) => void
+): () => void {
+  if (!nativeModule) return () => { };
+  const emitter = new NativeEventEmitter(NativeModules.UpiNotificationListener);
+  const sub = emitter.addListener(
+    'onSoundboxFcmTokenRefreshed',
+    (event: { token?: string }) => {
+      const clean = typeof event?.token === 'string' ? event.token.trim() : '';
+      if (clean) {
+        onToken(clean);
+      }
+    }
+  );
+  return () => sub.remove();
 }
 
 export async function isBatteryOptimizationIgnored(): Promise<boolean> {

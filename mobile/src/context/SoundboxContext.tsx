@@ -80,9 +80,11 @@ import {
   ensureMaxMediaVolume,
   getAndroidListenerStatus,
   getMediaVolumePercent,
+  getNativeFcmToken,
   getNativeWsState,
   getRecentNotificationsDiagnostic,
   hasNativeVoiceProfileSupport,
+  isAndroidForegroundServiceRunning,
   isAndroidListenerBound,
   isBatteryOptimizationIgnored,
   isNativeAndroidListenerAvailable,
@@ -95,6 +97,7 @@ import {
   startAndroidForegroundService,
   stopAndroidForegroundService,
   subscribeToAndroidUpiNotifications,
+  subscribeToFcmTokenRefresh,
   subscribeToForegroundStopped,
   subscribeToNativeRemoteEvents,
   subscribeToVolumeChanged,
@@ -3102,19 +3105,21 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     persistAuth,
   ]);
 
-  // Foreground live sync fallback: polls server every 5s while app is open so Cashier/Owner never miss payments or history
+  // Foreground live sync fallback: polls faster when Cashier WS is degraded
   useEffect(() => {
     if (!hydrated || !merchant.merchantId || merchant.merchantId.startsWith('local_') || !merchant.vpa.includes('@')) {
       return;
     }
     void refreshFromServer();
+    const intervalMs =
+      settings.deviceRole === 'cashier' && socketState !== 'connected' ? 3000 : 5000;
     const pollTimer = setInterval(() => {
       if (AppState.currentState === 'active') {
         void refreshFromServer();
       }
-    }, 5000);
+    }, intervalMs);
     return () => clearInterval(pollTimer);
-  }, [hydrated, merchant.merchantId, merchant.vpa, authSession.token, refreshFromServer]);
+  }, [hydrated, merchant.merchantId, merchant.vpa, authSession.token, settings.deviceRole, socketState, refreshFromServer]);
 
   // Register notification permission, background FCM task & native FCM + Expo push tokens
   useEffect(() => {
@@ -3123,70 +3128,138 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     void registerFcmBackgroundTask();
 
     const Notifications = getNotificationsModule();
-    if (!Notifications) return;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const receivedSub = Notifications.addNotificationReceivedListener((notification) => {
-      const data = notification.request.content.data as Record<string, unknown> | undefined;
-      const tx = extractPaymentFromRemoteData(data);
+    const uploadPushToken = async (tokenValue: string, labelSuffix = '') => {
+      const cleanToken = tokenValue.trim();
       const activeId = merchantRef.current.merchantId;
-      if (tx && activeId && (!tx.merchantId || tx.merchantId === activeId)) {
-        void (async () => {
-          const claimed = isNativeAndroidListenerAvailable()
-            ? await tryClaimRemotePayment(
-              tx.utr || '',
-              tx.amount,
-              tx.id,
-              tx.appName,
-              tx.payerName
-            )
-            : true;
-          await handleIncomingTransaction(tx, true, !claimed);
-        })();
+      if (
+        !cleanToken ||
+        !activeId ||
+        activeId === 'demo-merchant' ||
+        activeId.startsWith('local_')
+      ) {
+        return false;
+      }
+      try {
+        await registerExpoPushToken(
+          settingsRef.current.backendUrl,
+          activeId,
+          cleanToken,
+          `${settingsRef.current.deviceName}${labelSuffix}`,
+          authRef.current.token,
+          authRef.current.deviceId
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const syncAllPushTokens = async () => {
+      if (cancelled) return;
+      const activeId = merchantRef.current.merchantId;
+      if (!activeId || activeId === 'demo-merchant' || activeId.startsWith('local_')) {
+        return;
+      }
+
+      if (Platform.OS === 'android' && Notifications) {
+        // App only reads payment notifications; remove any legacy alert channel and never send payment notifications.
+        await Notifications.deleteNotificationChannelAsync('soundbox-payments').catch(() => { });
+      }
+
+      const uploadedTokens = new Set<string>();
+      let registeredAny = false;
+
+      if (Notifications) {
+        const deviceTokenResp = await Notifications.getDevicePushTokenAsync().catch(() => null);
+        if (deviceTokenResp?.data && typeof deviceTokenResp.data === 'string') {
+          const dt = deviceTokenResp.data.trim();
+          if (dt && !uploadedTokens.has(dt)) {
+            uploadedTokens.add(dt);
+            if (await uploadPushToken(dt, ' (FCM)')) registeredAny = true;
+          }
+        }
+      }
+
+      if (isNativeAndroidListenerAvailable()) {
+        const nativeFcm = await getNativeFcmToken().catch(() => null);
+        if (nativeFcm && !uploadedTokens.has(nativeFcm)) {
+          uploadedTokens.add(nativeFcm);
+          if (await uploadPushToken(nativeFcm, ' (FCM)')) registeredAny = true;
+        }
+      }
+
+      if (Notifications) {
+        const expoTokenResp = await Notifications.getExpoPushTokenAsync().catch(() => null);
+        if (expoTokenResp?.data && typeof expoTokenResp.data === 'string') {
+          const et = expoTokenResp.data.trim();
+          if (et && !uploadedTokens.has(et)) {
+            uploadedTokens.add(et);
+            if (await uploadPushToken(et, '')) registeredAny = true;
+          }
+        }
+      }
+
+      if (!registeredAny && !cancelled && !retryTimer) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void syncAllPushTokens();
+        }, 15000);
+      }
+    };
+
+    const receivedSub = Notifications
+      ? Notifications.addNotificationReceivedListener((notification) => {
+          const data = notification.request.content.data as Record<string, unknown> | undefined;
+          const tx = extractPaymentFromRemoteData(data);
+          const activeId = merchantRef.current.merchantId;
+          if (tx && activeId && (!tx.merchantId || tx.merchantId === activeId)) {
+            void (async () => {
+              const claimed = isNativeAndroidListenerAvailable()
+                ? await tryClaimRemotePayment(
+                  tx.utr || '',
+                  tx.amount,
+                  tx.id,
+                  tx.appName,
+                  tx.payerName
+                )
+                : true;
+              await handleIncomingTransaction(tx, true, !claimed);
+            })();
+          }
+        })
+      : { remove: () => { } };
+
+    const tokenRotateSub =
+      Notifications && typeof Notifications.addPushTokenListener === 'function'
+        ? Notifications.addPushTokenListener((nextToken) => {
+            if (nextToken?.data && typeof nextToken.data === 'string') {
+              void uploadPushToken(nextToken.data, ' (FCM)');
+            }
+          })
+        : { remove: () => { } };
+
+    const unsubNativeFcm = subscribeToFcmTokenRefresh((token) => {
+      void uploadPushToken(token, ' (FCM)');
+    });
+
+    const appFocusSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void syncAllPushTokens();
       }
     });
 
-    (async () => {
-      try {
-        if (Platform.OS === 'android') {
-          // App only reads payment notifications; remove any legacy alert channel and never send payment notifications.
-          await Notifications.deleteNotificationChannelAsync('soundbox-payments').catch(() => { });
-        }
-
-        const activeId = merchantRef.current.merchantId;
-        if (!activeId || activeId === 'demo-merchant' || activeId.startsWith('local_')) {
-          return;
-        }
-
-        const deviceTokenResp = await Notifications.getDevicePushTokenAsync().catch(() => null);
-        if (deviceTokenResp?.data && typeof deviceTokenResp.data === 'string') {
-          await registerExpoPushToken(
-            settingsRef.current.backendUrl,
-            activeId,
-            deviceTokenResp.data,
-            `${settingsRef.current.deviceName} (FCM)`,
-            authRef.current.token,
-            authRef.current.deviceId
-          ).catch(() => { });
-        }
-
-        const expoTokenResp = await Notifications.getExpoPushTokenAsync().catch(() => null);
-        if (expoTokenResp?.data) {
-          await registerExpoPushToken(
-            settingsRef.current.backendUrl,
-            activeId,
-            expoTokenResp.data,
-            settingsRef.current.deviceName,
-            authRef.current.token,
-            authRef.current.deviceId
-          ).catch(() => { });
-        }
-      } catch {
-        // Ignore when running without projectId in Expo Go
-      }
-    })();
+    void syncAllPushTokens();
 
     return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       receivedSub.remove();
+      tokenRotateSub.remove();
+      unsubNativeFcm();
+      appFocusSub.remove();
     };
   }, [
     hydrated,
@@ -3194,6 +3267,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     authSession.token,
     authSession.deviceId,
     settings.deviceName,
+    settings.backendUrl,
     handleIncomingTransaction,
   ]);
 
@@ -3276,18 +3350,13 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     }
   }, [handleIncomingTransaction, queueAndroidIngest]);
 
-  // Android Native Notification Listener + Foreground Service lifecycle
-  useEffect(() => {
-    if (!hydrated) return;
-    let serviceSetupCancelled = false;
-    void refreshAndroidDiagnostics();
-    const effectivePackages = settings.universalListenAllApps
-      ? []
-      : settings.watchedPackages;
+  const effectiveSoundboxActive =
+    settings.isSoundboxActive &&
+    (!SUBSCRIPTION_TRIAL_ENABLED || subscriptionSnapshot.status !== 'expired');
 
-    const effectiveSoundboxActive =
-      settings.isSoundboxActive &&
-      (!SUBSCRIPTION_TRIAL_ENABLED || subscriptionSnapshot.status !== 'expired');
+  // Sync audio, voice & notification filter prefs to native Android without restarting the Foreground Service or WebSocket
+  useEffect(() => {
+    if (!hydrated || !isNativeAndroidListenerAvailable()) return;
 
     const activeVoiceModel = getVoiceModelById(
       settings.voiceProfileId || DEFAULT_VOICE_MODEL_ID
@@ -3328,38 +3397,78 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
           announceAppName: settings.announceAppName,
           announcePayerName: settings.announcePayerName,
         }),
-        syncBackendConfigToNative({
-          backendUrl: settings.backendUrl,
-          merchantId: merchant.merchantId,
-          authToken: authSession.token,
-          deviceRole: settings.deviceRole,
-          deviceName: settings.deviceName,
-          deviceId: authSession.deviceId,
-        }),
         syncBranchNoteToNative(merchant.branchNote),
       ]);
+    })();
+  }, [
+    hydrated,
+    effectiveSoundboxActive,
+    settings.autoMaxVolume,
+    settings.watchedPackages,
+    settings.language,
+    settings.voiceProfileId,
+    settings.voiceIdentifier,
+    settings.speechRate,
+    settings.speechPitch,
+    settings.playChime,
+    settings.announceAppName,
+    settings.announcePayerName,
+    merchant.branchNote,
+  ]);
 
+  // Android Native Notification Listener + Foreground Service lifecycle
+  useEffect(() => {
+    if (!hydrated) return;
+    let serviceSetupCancelled = false;
+    let verifyServiceTimer: ReturnType<typeof setTimeout> | null = null;
+    void refreshAndroidDiagnostics();
+
+    const ensureForegroundServiceState = async () => {
       if (serviceSetupCancelled || !isNativeAndroidListenerAvailable()) return;
-
-      if (
+      const shouldRun =
         effectiveSoundboxActive &&
-        settings.foregroundServiceEnabled &&
-        merchant.merchantId &&
-        merchant.merchantId !== 'demo-merchant' &&
-        !merchant.merchantId.startsWith('local_')
-      ) {
+        settingsRef.current.foregroundServiceEnabled &&
+        merchantRef.current.merchantId &&
+        merchantRef.current.merchantId !== 'demo-merchant' &&
+        !merchantRef.current.merchantId.startsWith('local_');
+      if (shouldRun) {
         const started = await startAndroidForegroundService(
-          merchant.businessName || 'BOL PAISA'
+          merchantRef.current.businessName || 'BOL PAISA'
         );
-        setNativeServiceFailed(!started);
+        if (!started) {
+          setNativeServiceFailed(true);
+          return;
+        }
+        if (verifyServiceTimer) clearTimeout(verifyServiceTimer);
+        verifyServiceTimer = setTimeout(() => {
+          if (serviceSetupCancelled) return;
+          void isAndroidForegroundServiceRunning().then((running) => {
+            if (!serviceSetupCancelled) {
+              setNativeServiceFailed(!running);
+            }
+          });
+        }, 700);
       } else {
         setNativeServiceFailed(false);
         await stopAndroidForegroundService();
       }
+    };
+
+    void (async () => {
+      await syncBackendConfigToNative({
+        backendUrl: settings.backendUrl,
+        merchantId: merchant.merchantId,
+        authToken: authSession.token,
+        deviceRole: settings.deviceRole,
+        deviceName: settings.deviceName,
+        deviceId: authSession.deviceId,
+      });
+      await ensureForegroundServiceState();
     })();
 
     const appSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        void ensureForegroundServiceState();
         void refreshAndroidDiagnostics();
         void refreshFromServer();
         setResolveRetryTick((prev) => prev + 1);
@@ -3367,6 +3476,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     });
 
     const stopSub = subscribeToForegroundStopped(() => {
+      setNativeServiceFailed(false);
       void updateSettings({ isSoundboxActive: false });
     });
 
@@ -3377,6 +3487,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     if (!settings.androidListenerEnabled || settings.deviceRole === 'cashier') {
       return () => {
         serviceSetupCancelled = true;
+        if (verifyServiceTimer) clearTimeout(verifyServiceTimer);
         appSub.remove();
         stopSub();
         volSub();
@@ -3436,6 +3547,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       serviceSetupCancelled = true;
+      if (verifyServiceTimer) clearTimeout(verifyServiceTimer);
       appSub.remove();
       stopSub();
       volSub();
@@ -3444,30 +3556,19 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   }, [
     hydrated,
     settings.androidListenerEnabled,
-    settings.universalListenAllApps,
     settings.foregroundServiceEnabled,
-    settings.isSoundboxActive,
-    subscriptionSnapshot.status,
-    settings.autoMaxVolume,
+    effectiveSoundboxActive,
     settings.watchedPackages,
-    settings.language,
-    settings.voiceProfileId,
-    settings.voiceIdentifier,
-    settings.speechRate,
-    settings.speechPitch,
-    settings.playChime,
-    settings.announceAppName,
-    settings.announcePayerName,
     settings.backendUrl,
     settings.deviceRole,
     merchant.merchantId,
     merchant.businessName,
-    merchant.branchNote,
     settings.deviceName,
     authSession.token,
     authSession.deviceId,
     refreshAndroidDiagnostics,
     refreshDiagnosticLog,
+    refreshFromServer,
     handleIncomingTransaction,
     queueAndroidIngest,
     updateSettings,

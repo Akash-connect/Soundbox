@@ -890,3 +890,35 @@ test('strictly rejects random SMS containing numbers/amounts like 1220 unless ex
   assert.equal(realHdfcCredit.amount, 1220);
   assert.equal(realHdfcCredit.payerName, 'Amit');
 });
+
+test('does not collapse consecutive same-amount cloud-synced cashier payments with distinct server IDs while still collapsing duplicate WS+FCM delivery of same payment', () => {
+  const t0 = Date.UTC(2026, 11, 29, 10, 0, 0);
+  const firstCustomer = {
+    id: 'tx_srv_1001',
+    merchantId: 'm_shop',
+    amount: 100,
+    payerName: 'Customer',
+    appName: 'UPI',
+    source: 'cloud-sync',
+    utr: 'NTF0001001',
+    createdAt: new Date(t0).toISOString(),
+  };
+  const secondCustomer = {
+    id: 'tx_srv_1002',
+    merchantId: 'm_shop',
+    amount: 100,
+    payerName: 'Customer',
+    appName: 'UPI',
+    source: 'fcm-push',
+    utr: 'NTF0001002',
+    createdAt: new Date(t0 + 2_000).toISOString(),
+  };
+  const duplicateSameTxViaFcm = {
+    ...firstCustomer,
+    source: 'fcm-push',
+  };
+
+  assert.equal(isNearDuplicatePayment(firstCustomer, secondCustomer), false);
+  assert.equal(isNearDuplicatePayment(firstCustomer, duplicateSameTxViaFcm), true);
+  assert.equal(dedupeTransactionsList([firstCustomer, duplicateSameTxViaFcm, secondCustomer]).length, 2);
+});
