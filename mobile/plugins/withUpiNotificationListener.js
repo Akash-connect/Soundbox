@@ -2912,8 +2912,32 @@ class UpiNotificationListenerService : NotificationListenerService() {
         private val networkExecutor = Executors.newFixedThreadPool(3)
         private val smsScheduler = Executors.newSingleThreadScheduledExecutor()
         private val pendingSmsTasks = mutableListOf<PendingSmsTask>()
+        private var smsCoalesceWakeLock: PowerManager.WakeLock? = null
         private val recentOsKeys = ConcurrentHashMap<String, Long>()
         private val dedupLock = Any()
+
+        private fun acquireSmsWakeLockLocked(context: Context) {
+            try {
+                if (smsCoalesceWakeLock == null) {
+                    val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    smsCoalesceWakeLock = pm?.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "soundbox:SmsCoalesceLock"
+                    )?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                smsCoalesceWakeLock?.acquire(8000L)
+            } catch (_: Exception) {}
+        }
+
+        private fun releaseSmsWakeLockLocked() {
+            try {
+                if (pendingSmsTasks.isEmpty() && smsCoalesceWakeLock?.isHeld == true) {
+                    smsCoalesceWakeLock?.release()
+                }
+            } catch (_: Exception) {}
+        }
         private const val SMS_COALESCE_DELAY_MS = 5000L
         private const val SMS_COMPANION_WINDOW_MS = 90000L
         private const val SAME_CHANNEL_WINDOW_MS = 45000L
@@ -3135,29 +3159,36 @@ class UpiNotificationListenerService : NotificationListenerService() {
                         appName = parsed.appName
                     )
                     pendingSmsTasks.add(task)
+                    acquireSmsWakeLockLocked(appContext)
                     task.future = smsScheduler.schedule({
-                        val shouldRun = synchronized(dedupLock) {
-                            val removed = pendingSmsTasks.remove(task)
-                            removed && !task.cancelled
-                        }
-                        if (shouldRun) {
-                            if (isAlreadyClaimedLocked(appContext, parsed)) {
-                                appendDiagnosticLog(
-                                    context = appContext,
-                                    pkg = "sms.superseded",
-                                    preview = "₹\${parsed.amount} (\${parsed.appName})",
-                                    outcome = "Skipped delayed Bank SMS — already handled by app notification"
-                                )
-                            } else {
-                                dispatchAcceptedPayment(
-                                    context = appContext,
-                                    pkg = pkg,
-                                    title = title,
-                                    body = body,
-                                    installedAppLabel = installedAppLabel,
-                                    parsed = parsed,
-                                    isSmsSource = true
-                                )
+                        try {
+                            val shouldRun = synchronized(dedupLock) {
+                                val removed = pendingSmsTasks.remove(task)
+                                removed && !task.cancelled
+                            }
+                            if (shouldRun) {
+                                if (isAlreadyClaimedLocked(appContext, parsed)) {
+                                    appendDiagnosticLog(
+                                        context = appContext,
+                                        pkg = "sms.superseded",
+                                        preview = "₹\${parsed.amount} (\${parsed.appName})",
+                                        outcome = "Skipped delayed Bank SMS — already handled by app notification"
+                                    )
+                                } else {
+                                    dispatchAcceptedPayment(
+                                        context = appContext,
+                                        pkg = pkg,
+                                        title = title,
+                                        body = body,
+                                        installedAppLabel = installedAppLabel,
+                                        parsed = parsed,
+                                        isSmsSource = true
+                                    )
+                                }
+                            }
+                        } finally {
+                            synchronized(dedupLock) {
+                                releaseSmsWakeLockLocked()
                             }
                         }
                     }, SMS_COALESCE_DELAY_MS, TimeUnit.MILLISECONDS)
@@ -3229,6 +3260,7 @@ class UpiNotificationListenerService : NotificationListenerService() {
                         iter.remove()
                     }
                 }
+                releaseSmsWakeLockLocked()
             }
             return cancelledApps
         }

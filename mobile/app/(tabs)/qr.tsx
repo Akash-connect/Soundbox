@@ -44,9 +44,9 @@ export default function QrStandeeScreen() {
     settings,
     summary,
     latestArrival,
-    saveMerchantProfile,
     savedQrs,
-    switchActiveQr,
+    addSavedQr,
+    updateSavedQrNote,
     removeSavedQr,
     signInWithQr,
     showToast,
@@ -56,6 +56,7 @@ export default function QrStandeeScreen() {
   const standeeRef = useRef<React.ComponentRef<typeof ViewShot> | null>(null);
   const prevBrightnessRef = useRef<number | null>(null);
 
+  const [previewQrId, setPreviewQrId] = useState<string | null>(null);
   const [fixedAmount, setFixedAmount] = useState('');
   const [showAmountModal, setShowAmountModal] = useState(false);
   const [showBranchModal, setShowBranchModal] = useState(false);
@@ -77,17 +78,61 @@ export default function QrStandeeScreen() {
 
   const parsedAmount = Number(fixedAmount);
 
+  const primaryVpaLower = (merchant.vpa || '').trim().toLowerCase();
+
+  const orderedSavedQrs = useMemo(() => {
+    if (savedQrs.length <= 1 || !primaryVpaLower) return savedQrs;
+    const main = savedQrs.find(
+      (q) => q.vpa.trim().toLowerCase() === primaryVpaLower
+    );
+    if (!main) return savedQrs;
+    return [main, ...savedQrs.filter((q) => q.id !== main.id)];
+  }, [savedQrs, primaryVpaLower]);
+
+  const displayedQr = useMemo(() => {
+    const matched = previewQrId
+      ? orderedSavedQrs.find((q) => q.id === previewQrId)
+      : null;
+    if (matched) {
+      return {
+        id: matched.id,
+        merchantId: matched.merchantId || merchant.merchantId,
+        vpa: matched.vpa,
+        businessName: matched.businessName,
+        merchantCode: matched.merchantCode,
+        rawQrUri: matched.rawQrUri,
+        branchNote: matched.branchNote || '',
+      };
+    }
+    const primarySaved = orderedSavedQrs.find(
+      (q) => q.vpa.trim().toLowerCase() === primaryVpaLower
+    );
+    return {
+      id: primarySaved?.id || 'active',
+      merchantId: merchant.merchantId,
+      vpa: merchant.vpa,
+      businessName: merchant.businessName,
+      merchantCode: merchant.merchantCode,
+      rawQrUri: merchant.rawQrUri,
+      branchNote: merchant.branchNote || '',
+    };
+  }, [previewQrId, orderedSavedQrs, merchant, primaryVpaLower]);
+
+  const isPreviewingBranch = Boolean(
+    displayedQr.vpa &&
+      primaryVpaLower &&
+      displayedQr.vpa.trim().toLowerCase() !== primaryVpaLower
+  );
+
   const swipeStateRef = useRef({
-    savedQrs,
-    activeVpa: merchant.vpa,
-    switchActiveQr,
-    showToast,
+    savedQrs: orderedSavedQrs,
+    displayedVpa: displayedQr.vpa,
+    primaryVpaLower,
   });
   swipeStateRef.current = {
-    savedQrs,
-    activeVpa: merchant.vpa,
-    switchActiveQr,
-    showToast,
+    savedQrs: orderedSavedQrs,
+    displayedVpa: displayedQr.vpa,
+    primaryVpaLower,
   };
 
   const qrSwipeResponder = useRef(
@@ -98,11 +143,14 @@ export default function QrStandeeScreen() {
         Math.abs(gesture.dx) > 18 &&
         Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4,
       onPanResponderRelease: (_evt, gesture) => {
-        const { savedQrs: list, activeVpa, switchActiveQr: doSwitch, showToast: toast } =
-          swipeStateRef.current;
+        const {
+          savedQrs: list,
+          displayedVpa,
+          primaryVpaLower: mainVpa,
+        } = swipeStateRef.current;
         if (list.length <= 1 || Math.abs(gesture.dx) < 45) return;
         const currentIdx = list.findIndex(
-          (q) => q.vpa.trim().toLowerCase() === (activeVpa || '').trim().toLowerCase()
+          (q) => q.vpa.trim().toLowerCase() === (displayedVpa || '').trim().toLowerCase()
         );
         const baseIdx = currentIdx >= 0 ? currentIdx : 0;
         const step = gesture.dx < 0 ? 1 : -1;
@@ -110,32 +158,31 @@ export default function QrStandeeScreen() {
         const nextQr = list[nextIdx];
         if (!nextQr) return;
         void Haptics.selectionAsync().catch(() => { });
-        void doSwitch(nextQr.id)
-          .then(() => toast(`Switched QR to ${nextQr.vpa}`, 'success'))
-          .catch((err: any) => toast(err?.message || 'Could not switch QR', 'error'));
+        const nextIsMain = nextQr.vpa.trim().toLowerCase() === mainVpa;
+        setPreviewQrId(nextIsMain ? null : nextQr.id);
       },
     })
   ).current;
 
   const qrValue = useMemo(() => {
-    if (!merchant.vpa || !merchant.vpa.includes('@')) return '';
+    if (!displayedQr.vpa || !displayedQr.vpa.includes('@')) return '';
     return buildUpiQrUri({
-      vpa: merchant.vpa,
-      businessName: merchant.businessName,
-      merchantCode: merchant.merchantCode,
-      rawQrUri: merchant.rawQrUri,
-      note: merchant.branchNote || undefined,
+      vpa: displayedQr.vpa,
+      businessName: displayedQr.businessName,
+      merchantCode: displayedQr.merchantCode,
+      rawQrUri: displayedQr.rawQrUri,
+      note: displayedQr.branchNote || undefined,
       amount:
         Number.isFinite(parsedAmount) && parsedAmount > 0
           ? parsedAmount
           : undefined,
     });
-  }, [merchant, parsedAmount]);
+  }, [displayedQr, parsedAmount]);
 
   const handleOpenBranchModal = () => {
     if (isCashier) return;
     void Haptics.selectionAsync().catch(() => { });
-    setDraftBranchNote(merchant.branchNote || '');
+    setDraftBranchNote(displayedQr.branchNote || '');
     setIsBranchInputFocused(false);
     setShowBranchModal(true);
   };
@@ -146,7 +193,7 @@ export default function QrStandeeScreen() {
     const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 60);
     setSavingBranchNote(true);
     try {
-      await saveMerchantProfile({ branchNote: cleaned });
+      await updateSavedQrNote(displayedQr.id, cleaned);
       setShowBranchModal(false);
       showToast(
         cleaned ? `Branch note saved: ${cleaned}` : 'Branch note cleared',
@@ -218,17 +265,28 @@ export default function QrStandeeScreen() {
       return;
     }
     try {
-      await saveMerchantProfile({
-        businessName: pendingQrPayload.businessName,
-        vpa: pendingQrPayload.vpa,
-        merchantCode: pendingQrPayload.merchantCode || '',
-        rawQrUri: pendingQrPayload.rawQrUri,
-        ownerPin: cleanPin,
-      });
+      if (isSignedIn && !isCashier) {
+        await addSavedQr({
+          businessName: pendingQrPayload.businessName,
+          vpa: pendingQrPayload.vpa,
+          merchantCode: pendingQrPayload.merchantCode || '',
+          rawQrUri: pendingQrPayload.rawQrUri,
+          ownerPin: cleanPin,
+        });
+        showToast(`Added branch QR: ${pendingQrPayload.vpa}`, 'success');
+      } else {
+        await signInWithQr({
+          businessName: pendingQrPayload.businessName,
+          vpa: pendingQrPayload.vpa,
+          merchantCode: pendingQrPayload.merchantCode || '',
+          rawQrUri: pendingQrPayload.rawQrUri,
+          ownerPin: cleanPin,
+        });
+        showToast('Shop QR updated', 'success');
+      }
       setPendingQrPayload(null);
       setPinRequiredMsg(null);
       setDraftOwnerPin('');
-      showToast('Shop QR updated', 'success');
     } catch (err) {
       if (err instanceof QrPinRequiredError) {
         setPinRequiredMsg(err.message);
@@ -317,31 +375,29 @@ export default function QrStandeeScreen() {
         </View>
       ) : (
         <>
-          {/* Multi-QR Switcher (Admin only — Cashiers stay locked to their assigned QR) */}
-          {!isCashier && savedQrs.length > 0 ? (
+          {/* Multi-QR Branch Selector (Admin stays on Main Shop; tapping previews branch QR cleanly) */}
+          {!isCashier && orderedSavedQrs.length > 0 ? (
             <View style={styles.multiQrWrap}>
               <View style={styles.multiQrHeader}>
                 <Text style={[styles.multiQrTitle, { color: theme.textSecondary }]}>
-                  Saved QRs ({savedQrs.length})
+                  Branch &amp; Shop QRs ({orderedSavedQrs.length})
                 </Text>
-                {!isCashier ? (
-                  <Pressable
-                    onPress={() => {
-                      void Haptics.selectionAsync().catch(() => { });
-                      setShowScanner(true);
-                    }}
-                    style={[styles.addQrMiniBtn, { backgroundColor: theme.primaryLight }]}
-                  >
-                    <MaterialCommunityIcons
-                      name="plus"
-                      size={14}
-                      color={theme.primaryAccent}
-                    />
-                    <Text style={[styles.addQrMiniText, { color: theme.primaryAccent }]}>
-                      Add QR
-                    </Text>
-                  </Pressable>
-                ) : null}
+                <Pressable
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => { });
+                    setShowScanner(true);
+                  }}
+                  style={[styles.addQrMiniBtn, { backgroundColor: theme.primaryLight }]}
+                >
+                  <MaterialCommunityIcons
+                    name="plus"
+                    size={14}
+                    color={theme.primaryAccent}
+                  />
+                  <Text style={[styles.addQrMiniText, { color: theme.primaryAccent }]}>
+                    Add Branch QR
+                  </Text>
+                </Pressable>
               </View>
 
               <ScrollView
@@ -350,65 +406,68 @@ export default function QrStandeeScreen() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.savedQrRow}
               >
-                {savedQrs.map((item) => {
-                  const isActive =
+                {orderedSavedQrs.map((item) => {
+                  const isMainAdmin =
+                    item.vpa.trim().toLowerCase() === primaryVpaLower;
+                  const isSelected =
                     item.vpa.trim().toLowerCase() ===
-                    (merchant.vpa || '').trim().toLowerCase();
+                    (displayedQr.vpa || '').trim().toLowerCase();
                   return (
                     <View
                       key={item.id}
                       style={[
                         styles.savedQrChip,
                         {
-                          backgroundColor: isActive ? theme.primary : theme.surface,
-                          borderColor: isActive ? theme.primary : theme.hairline,
+                          backgroundColor: isSelected ? theme.primary : theme.surface,
+                          borderColor: isSelected ? theme.primary : theme.hairline,
                         },
                       ]}
                     >
                       <Pressable
                         onPress={() => {
-                          if (isActive) return;
-                          if (isCashierTotalsHidden) {
-                            showToast('QR switching is locked by Shop Admin', 'info');
-                            return;
-                          }
+                          if (isSelected) return;
                           void Haptics.selectionAsync().catch(() => { });
-                          void switchActiveQr(item.id)
-                            .then(() => showToast(`Switched QR to ${item.vpa}`, 'success'))
-                            .catch((err: any) =>
-                              showToast(err?.message || 'Could not switch QR', 'error')
-                            );
+                          setPreviewQrId(isMainAdmin ? null : item.id);
                         }}
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}
                       >
                         <MaterialCommunityIcons
-                          name="qrcode"
+                          name={isMainAdmin ? 'shield-crown-outline' : 'qrcode'}
                           size={14}
-                          color={isActive ? '#FFFFFF' : theme.primaryAccent}
+                          color={isSelected ? '#FFFFFF' : theme.primaryAccent}
                         />
                         <Text
                           style={[
                             styles.savedQrChipText,
-                            { color: isActive ? '#FFFFFF' : theme.text },
+                            { color: isSelected ? '#FFFFFF' : theme.text },
                           ]}
                           numberOfLines={1}
                         >
-                          {item.branchNote ? `${item.branchNote} · ${item.vpa}` : item.vpa}
+                          {isMainAdmin
+                            ? item.branchNote
+                              ? `${item.branchNote} · Main`
+                              : `Main · ${item.vpa}`
+                            : item.branchNote
+                              ? `${item.branchNote} · ${item.vpa}`
+                              : item.vpa}
                         </Text>
                       </Pressable>
-                      {!isCashier && !isActive ? (
+                      {!isCashier && !isMainAdmin ? (
                         <Pressable
                           onPress={() => {
                             void Haptics.selectionAsync().catch(() => { });
                             Alert.alert(
-                              'Remove QR Code?',
-                              `Are you sure you want to remove ${item.vpa}?`,
+                              'Remove Branch QR?',
+                              `Remove ${item.branchNote ? `${item.branchNote} (${item.vpa})` : item.vpa} from this Admin phone?`,
                               [
                                 { text: 'Cancel', style: 'cancel' },
                                 {
                                   text: 'Remove',
                                   style: 'destructive',
                                   onPress: () => {
+                                    if (previewQrId === item.id) {
+                                      setPreviewQrId(null);
+                                    }
                                     void removeSavedQr(item.id);
                                   },
                                 },
@@ -422,7 +481,7 @@ export default function QrStandeeScreen() {
                           <MaterialCommunityIcons
                             name="close-circle"
                             size={14}
-                            color={theme.textMuted}
+                            color={isSelected ? 'rgba(255,255,255,0.82)' : theme.textMuted}
                           />
                         </Pressable>
                       ) : null}
@@ -430,6 +489,50 @@ export default function QrStandeeScreen() {
                   );
                 })}
               </ScrollView>
+
+              {isPreviewingBranch ? (
+                <View
+                  style={[
+                    styles.branchPreviewStrip,
+                    {
+                      backgroundColor: theme.surface,
+                      borderColor: theme.hairline,
+                    },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name="storefront-outline"
+                    size={14}
+                    color={theme.primaryAccent}
+                  />
+                  <Text
+                    style={[styles.branchPreviewText, { color: theme.textSecondary }]}
+                    numberOfLines={1}
+                  >
+                    Branch preview • Admin stays on Main Shop
+                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => { });
+                      setPreviewQrId(null);
+                    }}
+                    hitSlop={6}
+                    style={[
+                      styles.branchPreviewBackPill,
+                      { backgroundColor: theme.primaryLight },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.branchPreviewBackText,
+                        { color: theme.primaryAccent },
+                      ]}
+                    >
+                      Main QR
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
           ) : null}
 
@@ -452,9 +555,9 @@ export default function QrStandeeScreen() {
               >
                 <Text style={styles.standeeShop}>Scan &amp; Pay</Text>
                 <Text style={[styles.standeeKicker, { marginTop: 4, opacity: 0.85 }]}>
-                  {merchant.vpa}
+                  {displayedQr.vpa}
                 </Text>
-                {merchant.branchNote ? (
+                {displayedQr.branchNote ? (
                   <Pressable
                     onPress={handleOpenBranchModal}
                     disabled={isCashier}
@@ -466,7 +569,7 @@ export default function QrStandeeScreen() {
                       color="#FFFFFF"
                     />
                     <Text style={styles.branchStandeeBadgeText} numberOfLines={1}>
-                      {merchant.branchNote}
+                      {displayedQr.branchNote}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -486,12 +589,12 @@ export default function QrStandeeScreen() {
                   color="#101820"
                   backgroundColor="#FFFFFF"
                 />
-                {savedQrs.length > 1 ? (
+                {orderedSavedQrs.length > 1 ? (
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14 }}>
-                    {savedQrs.map((item) => {
+                    {orderedSavedQrs.map((item) => {
                       const activeDot =
                         item.vpa.trim().toLowerCase() ===
-                        (merchant.vpa || '').trim().toLowerCase();
+                        (displayedQr.vpa || '').trim().toLowerCase();
                       return (
                         <View
                           key={item.id}
@@ -567,10 +670,10 @@ export default function QrStandeeScreen() {
                 style={[
                   styles.branchIconBox,
                   {
-                    backgroundColor: merchant.branchNote
+                    backgroundColor: displayedQr.branchNote
                       ? theme.primaryLight
                       : theme.surfaceAlt,
-                    borderColor: merchant.branchNote
+                    borderColor: displayedQr.branchNote
                       ? theme.primaryMuted
                       : theme.hairline,
                   },
@@ -580,7 +683,7 @@ export default function QrStandeeScreen() {
                   name="tag-outline"
                   size={18}
                   color={
-                    merchant.branchNote
+                    displayedQr.branchNote
                       ? theme.primaryAccent
                       : theme.textSecondary
                   }
@@ -588,18 +691,18 @@ export default function QrStandeeScreen() {
               </View>
 
               <View style={styles.branchCopyCol}>
-                {merchant.branchNote ? (
+                {displayedQr.branchNote ? (
                   <>
                     <Text
                       style={[styles.branchEyebrow, { color: theme.textMuted }]}
                     >
-                      Branch / Counter Note
+                      Branch / Counter Note{isPreviewingBranch ? ` • ${displayedQr.vpa}` : ''}
                     </Text>
                     <Text
                       style={[styles.branchValue, { color: theme.text }]}
                       numberOfLines={1}
                     >
-                      {merchant.branchNote}
+                      {displayedQr.branchNote}
                     </Text>
                   </>
                 ) : (
@@ -613,13 +716,15 @@ export default function QrStandeeScreen() {
                       style={[styles.branchSub, { color: theme.textMuted }]}
                       numberOfLines={1}
                     >
-                      Assign a label to track counter payments
+                      {isPreviewingBranch
+                        ? `Label ${displayedQr.vpa} to track counter payments`
+                        : 'Assign a label to track counter payments'}
                     </Text>
                   </>
                 )}
               </View>
 
-              {merchant.branchNote ? (
+              {displayedQr.branchNote ? (
                 <View style={styles.branchEditAccessory}>
                   <Text
                     style={[
@@ -769,14 +874,14 @@ export default function QrStandeeScreen() {
           </View>
 
           <Text style={styles.fullscreenSub}>Scan &amp; pay with any UPI app</Text>
-          {merchant.branchNote ? (
+          {displayedQr.branchNote ? (
             <View style={styles.kioskBranchPill}>
               <MaterialCommunityIcons
                 name="tag-outline"
                 size={13}
                 color="#5F259F"
               />
-              <Text style={styles.kioskBranchText}>{merchant.branchNote}</Text>
+              <Text style={styles.kioskBranchText}>{displayedQr.branchNote}</Text>
             </View>
           ) : null}
           {parsedAmount > 0 ? (
@@ -992,7 +1097,7 @@ export default function QrStandeeScreen() {
                       { color: theme.textMuted },
                     ]}
                   >
-                    LABEL NAME
+                    {isPreviewingBranch ? `LABEL NAME • ${displayedQr.vpa}` : 'LABEL NAME'}
                   </Text>
                   <Text
                     style={[
@@ -1149,7 +1254,7 @@ export default function QrStandeeScreen() {
                     onPress={() => void handleSaveBranchNote('')}
                     disabled={
                       savingBranchNote ||
-                      (!merchant.branchNote && !draftBranchNote.trim())
+                      (!displayedQr.branchNote && !draftBranchNote.trim())
                     }
                     style={({ pressed }) => [
                       styles.branchClearBtn,
@@ -1158,7 +1263,7 @@ export default function QrStandeeScreen() {
                         borderColor: theme.border,
                         opacity:
                           savingBranchNote ||
-                          (!merchant.branchNote && !draftBranchNote.trim())
+                          (!displayedQr.branchNote && !draftBranchNote.trim())
                             ? 0.45
                             : pressed
                               ? 0.8
@@ -1296,8 +1401,13 @@ export default function QrStandeeScreen() {
             rawQrUri: result.rawQrUri,
           };
           try {
-            await signInWithQr(payload);
-            showToast('Shop QR updated', 'success');
+            if (isSignedIn && !isCashier) {
+              await addSavedQr(payload);
+              showToast(`Added branch QR: ${payload.vpa}`, 'success');
+            } else {
+              await signInWithQr(payload);
+              showToast('Shop QR updated', 'success');
+            }
           } catch (err) {
             if (err instanceof QrPinRequiredError) {
               setPendingQrPayload(payload);
@@ -1305,7 +1415,10 @@ export default function QrStandeeScreen() {
               setDraftOwnerPin('');
               showToast('Enter Owner PIN to link this QR', 'info');
             } else {
-              showToast('Could not update QR', 'error');
+              showToast(
+                isSignedIn && !isCashier ? 'Could not add branch QR' : 'Could not update QR',
+                'error'
+              );
             }
           }
         }}
@@ -1431,6 +1544,30 @@ const styles = StyleSheet.create({
   savedQrChipText: {
     fontSize: 12,
     fontFamily: FontFamily.semiBold,
+  },
+  branchPreviewStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  branchPreviewText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontFamily: FontFamily.semiBold,
+  },
+  branchPreviewBackPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  branchPreviewBackText: {
+    fontSize: 11,
+    fontFamily: FontFamily.bold,
   },
   qrFrame: {
     backgroundColor: '#FFFFFF',

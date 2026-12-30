@@ -2763,3 +2763,201 @@ test('pushService prioritizes direct FCM v1, skips redundant Expo for FCM-delive
     await srv.close();
   }
 });
+
+test('adding a second branch QR links ownership, keeps Admin primary shop/device intact, and allows branch note + cashier isolation', async () => {
+  const srv = await startTestServer({ allowUnauthenticatedDemo: false });
+  let adminWs;
+  let cashierWs;
+  try {
+    // 1. Register Primary Shop 1 Admin account
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Primary Mart',
+        phone: '9876511111',
+        password: 'AdminPass@123',
+        language: 'hi-IN',
+        vpa: 'primarymart@ybl',
+        deviceName: 'Admin Phone',
+        installationId: 'install_multi_admin_1',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+    const admin = await regRes.json();
+    assert.equal(admin.device.role, 'owner');
+    const primaryMerchantId = admin.merchant.merchantId;
+    const primaryDeviceId = admin.device.deviceId;
+    const primaryPairingCode = admin.merchant.pairingCode;
+
+    // 2. Admin adds Branch 2 QR via /api/merchants/resolve-qr using Admin token (omitting Shop 1 deviceId)
+    const addBranchRes = await fetch(`${srv.baseUrl}/api/merchants/resolve-qr`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${admin.token}`,
+      },
+      body: JSON.stringify({
+        vpa: 'branch2mart@ibl',
+        businessName: 'Primary Mart',
+        branchNote: 'Branch 2',
+        deviceName: 'Admin Phone',
+        installationId: 'install_multi_admin_1',
+        updateMetadata: true,
+      }),
+    });
+    assert.equal(addBranchRes.status, 200);
+    const branch2 = await addBranchRes.json();
+    assert.notEqual(branch2.merchant.merchantId, primaryMerchantId);
+    assert.equal(branch2.merchant.branchNote, 'Branch 2');
+    assert.notEqual(branch2.device.deviceId, primaryDeviceId);
+
+    // 3. Verify Primary Shop 1, its pairing code, and Admin primary device are unchanged
+    const primaryInfoRes = await fetch(
+      `${srv.baseUrl}/api/merchants/${encodeURIComponent(primaryMerchantId)}`,
+      { headers: { Authorization: `Bearer ${admin.token}` } }
+    );
+    assert.equal(primaryInfoRes.status, 200);
+    const primaryInfo = await primaryInfoRes.json();
+    assert.equal(primaryInfo.merchant.vpa, 'primarymart@ybl');
+    assert.equal(primaryInfo.merchant.pairingCode, primaryPairingCode);
+    assert.equal(
+      primaryInfo.registeredDevices.some((d) => d.deviceId === primaryDeviceId && !d.revoked),
+      true
+    );
+
+    // 4. Verify Admin's owned QRs include BOTH Shop 1 and Branch 2
+    const ownedRes = await fetch(
+      `${srv.baseUrl}/api/merchants/owned?installationId=install_multi_admin_1`,
+      { headers: { Authorization: `Bearer ${admin.token}` } }
+    );
+    assert.equal(ownedRes.status, 200);
+    const ownedBody = await ownedRes.json();
+    assert.equal(ownedBody.ownedQrs.length, 2);
+    assert.equal(
+      ownedBody.ownedQrs.some((q) => q.merchant.merchantId === primaryMerchantId),
+      true
+    );
+    assert.equal(
+      ownedBody.ownedQrs.some(
+        (q) => q.merchant.merchantId === branch2.merchant.merchantId && q.merchant.branchNote === 'Branch 2'
+      ),
+      true
+    );
+
+    // 5. Update Branch 2 note independently without modifying Shop 1
+    const updateB2Res = await fetch(`${srv.baseUrl}/api/merchants/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${branch2.token}`,
+      },
+      body: JSON.stringify({
+        merchantId: branch2.merchant.merchantId,
+        vpa: branch2.merchant.vpa,
+        businessName: branch2.merchant.businessName,
+        branchNote: 'Counter 2 Express',
+      }),
+    });
+    assert.equal(updateB2Res.status, 200);
+    const updatedB2 = (await updateB2Res.json()).merchant;
+    assert.equal(updatedB2.branchNote, 'Counter 2 Express');
+
+    // Primary Shop 1 branchNote remains untouched
+    const recheckPrimary = await (
+      await fetch(`${srv.baseUrl}/api/merchants/${encodeURIComponent(primaryMerchantId)}`, {
+        headers: { Authorization: `Bearer ${admin.token}` },
+      })
+    ).json();
+    assert.equal(recheckPrimary.merchant.branchNote || '', '');
+
+    // 6. Pair Cashier with Admin's Shop 1 code, then assign Cashier to Branch 2 & verify Admin hears both while Cashier hears only Branch 2
+    const pairRes = await fetch(`${srv.baseUrl}/api/merchants/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode: primaryPairingCode,
+        cashierPhone: '9876522222',
+        deviceName: 'Branch 2 Phone',
+      }),
+    });
+    assert.equal(pairRes.status, 200);
+    const cashier = await pairRes.json();
+
+    const assignRes = await fetch(
+      `${srv.baseUrl}/api/devices/${encodeURIComponent(cashier.device.deviceId)}/assign-qr`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${admin.token}`,
+        },
+        body: JSON.stringify({
+          merchantId: primaryMerchantId,
+          targetMerchantId: branch2.merchant.merchantId,
+          targetAuthToken: branch2.token,
+        }),
+      }
+    );
+    assert.equal(assignRes.status, 200);
+    const assigned = await assignRes.json();
+
+    const adminEvents = [];
+    const cashierEvents = [];
+    adminWs = new WebSocket(
+      `${srv.wsUrl}?merchantId=${encodeURIComponent(primaryMerchantId)}&token=${encodeURIComponent(admin.token)}&role=owner&deviceId=${encodeURIComponent(primaryDeviceId)}`
+    );
+    cashierWs = new WebSocket(
+      `${srv.wsUrl}?merchantId=${encodeURIComponent(branch2.merchant.merchantId)}&token=${encodeURIComponent(assigned.token)}&role=cashier&deviceId=${encodeURIComponent(cashier.device.deviceId)}`
+    );
+    adminWs.on('message', (raw) => adminEvents.push(JSON.parse(raw.toString())));
+    cashierWs.on('message', (raw) => cashierEvents.push(JSON.parse(raw.toString())));
+    await Promise.all([
+      new Promise((r, j) => { adminWs.once('open', r); adminWs.once('error', j); }),
+      new Promise((r, j) => { cashierWs.once('open', r); cashierWs.once('error', j); }),
+    ]);
+
+    adminWs.send(
+      JSON.stringify({
+        type: 'SUBSCRIBE_MULTI',
+        channels: [{ merchantId: branch2.merchant.merchantId, token: branch2.token }],
+      })
+    );
+    await new Promise((r) => setTimeout(r, 60));
+
+    await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${branch2.token}` },
+      body: JSON.stringify({
+        merchantId: branch2.merchant.merchantId,
+        amount: 330,
+        payerName: 'Kavita',
+        appName: 'Paytm',
+        utr: `UTR_B2_${Date.now()}`,
+      }),
+    });
+    await fetch(`${srv.baseUrl}/api/transactions/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({
+        merchantId: primaryMerchantId,
+        amount: 199,
+        payerName: 'Suman',
+        appName: 'PhonePe',
+        utr: `UTR_B1_${Date.now()}`,
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 90));
+
+    const adminPay = adminEvents.filter((e) => e.type === 'PAYMENT_RECEIVED');
+    const cashierPay = cashierEvents.filter((e) => e.type === 'PAYMENT_RECEIVED');
+    assert.equal(adminPay.length, 2);
+    assert.equal(cashierPay.length, 1);
+    assert.equal(cashierPay[0].transaction.amount, 330);
+    assert.equal(cashierPay[0].transaction.branchNote, 'Counter 2 Express');
+  } finally {
+    try { adminWs?.terminate(); } catch {}
+    try { cashierWs?.terminate(); } catch {}
+    await srv.close();
+  }
+});

@@ -96,6 +96,22 @@ export function extractPaymentFromRemoteData(
 let cachedNotifications: typeof import('expo-notifications') | null | undefined;
 function getNotificationsModule(): typeof import('expo-notifications') | null {
   if (cachedNotifications !== undefined) return cachedNotifications;
+  if (Platform.OS === 'android') {
+    try {
+      const ConstantsMod = require('expo-constants').default as
+        | { appOwnership?: string; executionEnvironment?: string }
+        | undefined;
+      if (
+        ConstantsMod?.appOwnership === 'expo' ||
+        String(ConstantsMod?.executionEnvironment) === 'storeClient'
+      ) {
+        cachedNotifications = null;
+        return null;
+      }
+    } catch {
+      // Ignore if expo-constants is unavailable
+    }
+  }
   try {
     cachedNotifications = require('expo-notifications') as typeof import('expo-notifications');
   } catch {

@@ -212,6 +212,14 @@ function isLegacyGenericDeviceName(name?: string | null): boolean {
 let cachedNotifications: typeof import('expo-notifications') | null | undefined;
 function getNotificationsModule(): typeof import('expo-notifications') | null {
   if (cachedNotifications !== undefined) return cachedNotifications;
+  if (
+    Platform.OS === 'android' &&
+    (Constants.appOwnership === 'expo' ||
+      String(Constants.executionEnvironment) === 'storeClient')
+  ) {
+    cachedNotifications = null;
+    return null;
+  }
   try {
     cachedNotifications = require('expo-notifications') as typeof import('expo-notifications');
   } catch {
@@ -430,7 +438,8 @@ interface SoundboxContextValue {
     qrAllowedPackages?: string[];
     branchNote?: string;
     ownerPin?: string;
-  }) => Promise<void>;
+  }) => Promise<SavedShopQr>;
+  updateSavedQrNote: (qrId: string, branchNote: string) => Promise<void>;
   switchActiveQr: (qrId: string) => Promise<void>;
   removeSavedQr: (qrId: string) => Promise<void>;
   signInWithQr: (input: {
@@ -929,12 +938,14 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       const existing = resolveInFlightRef.current.get(cleanVpaKey);
       if (existing) return existing;
 
+      const activeVpaKey = (merchantRef.current.vpa || '').trim().toLowerCase();
+      const isPrimaryVpa = Boolean(activeVpaKey && cleanVpaKey === activeVpaKey);
       const installId = payload.installationId || (await ensureInstallationId());
       const promise = resolveQrChannelOnServer(
         baseUrl,
         {
           ...payload,
-          deviceId: payload.deviceId || authRef.current.deviceId || undefined,
+          deviceId: payload.deviceId || (isPrimaryVpa ? authRef.current.deviceId : undefined) || undefined,
           installationId: installId,
         },
         token
@@ -2547,8 +2558,8 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
             const txTime = new Date(item.createdAt).getTime();
             if (
               Number.isFinite(txTime) &&
-              txTime >= nowMs - 90_000 &&
-              txTime <= nowMs + 120_000
+              txTime >= nowMs - 180_000 &&
+              txTime <= nowMs + 300_000
             ) {
               unseenRecent.push(item);
             }
@@ -3142,19 +3153,45 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       ) {
         return false;
       }
-      try {
-        await registerExpoPushToken(
-          settingsRef.current.backendUrl,
-          activeId,
-          cleanToken,
-          `${settingsRef.current.deviceName}${labelSuffix}`,
-          authRef.current.token,
-          authRef.current.deviceId
-        );
-        return true;
-      } catch {
-        return false;
+      const targets: Array<{
+        merchantId: string;
+        token: string | null;
+        deviceId: string | null;
+      }> = [
+        {
+          merchantId: activeId,
+          token: authRef.current.token,
+          deviceId: authRef.current.deviceId,
+        },
+      ];
+      if (settingsRef.current.deviceRole === 'owner') {
+        const seenIds = new Set([activeId]);
+        for (const q of savedQrsRef.current) {
+          const mId = String(q.merchantId || '').trim();
+          if (!isRealMerchantId(mId) || seenIds.has(mId)) continue;
+          const branchOwner = ownerTokensRef.current[mId];
+          if (!branchOwner?.token) continue;
+          seenIds.add(mId);
+          targets.push({
+            merchantId: mId,
+            token: branchOwner.token,
+            deviceId: branchOwner.deviceId || null,
+          });
+        }
       }
+      const results = await Promise.allSettled(
+        targets.map((target) =>
+          registerExpoPushToken(
+            settingsRef.current.backendUrl,
+            target.merchantId,
+            cleanToken,
+            `${settingsRef.current.deviceName}${labelSuffix}`,
+            target.token,
+            target.deviceId
+          )
+        )
+      );
+      return results.some((r) => r.status === 'fulfilled');
     };
 
     const syncAllPushTokens = async () => {
@@ -3171,15 +3208,23 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
 
       const uploadedTokens = new Set<string>();
       let registeredAny = false;
+      const isExpoGoAndroid =
+        Platform.OS === 'android' &&
+        (Constants.appOwnership === 'expo' ||
+          String(Constants.executionEnvironment) === 'storeClient');
 
-      if (Notifications) {
-        const deviceTokenResp = await Notifications.getDevicePushTokenAsync().catch(() => null);
-        if (deviceTokenResp?.data && typeof deviceTokenResp.data === 'string') {
-          const dt = deviceTokenResp.data.trim();
-          if (dt && !uploadedTokens.has(dt)) {
-            uploadedTokens.add(dt);
-            if (await uploadPushToken(dt, ' (FCM)')) registeredAny = true;
+      if (!isExpoGoAndroid && Notifications) {
+        try {
+          const deviceTokenResp = await Notifications.getDevicePushTokenAsync().catch(() => null);
+          if (deviceTokenResp?.data && typeof deviceTokenResp.data === 'string') {
+            const dt = deviceTokenResp.data.trim();
+            if (dt && !uploadedTokens.has(dt)) {
+              uploadedTokens.add(dt);
+              if (await uploadPushToken(dt, ' (FCM)')) registeredAny = true;
+            }
           }
+        } catch {
+          // Remote push APIs are unavailable in Expo Go on Android SDK 53+
         }
       }
 
@@ -3191,18 +3236,22 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      if (Notifications) {
-        const expoTokenResp = await Notifications.getExpoPushTokenAsync().catch(() => null);
-        if (expoTokenResp?.data && typeof expoTokenResp.data === 'string') {
-          const et = expoTokenResp.data.trim();
-          if (et && !uploadedTokens.has(et)) {
-            uploadedTokens.add(et);
-            if (await uploadPushToken(et, '')) registeredAny = true;
+      if (!isExpoGoAndroid && Notifications) {
+        try {
+          const expoTokenResp = await Notifications.getExpoPushTokenAsync().catch(() => null);
+          if (expoTokenResp?.data && typeof expoTokenResp.data === 'string') {
+            const et = expoTokenResp.data.trim();
+            if (et && !uploadedTokens.has(et)) {
+              uploadedTokens.add(et);
+              if (await uploadPushToken(et, '')) registeredAny = true;
+            }
           }
+        } catch {
+          // Unavailable in Expo Go without EAS project context
         }
       }
 
-      if (!registeredAny && !cancelled && !retryTimer) {
+      if (!isExpoGoAndroid && !registeredAny && !cancelled && !retryTimer) {
         retryTimer = setTimeout(() => {
           retryTimer = null;
           void syncAllPushTokens();
@@ -3210,12 +3259,32 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const receivedSub = Notifications
-      ? Notifications.addNotificationReceivedListener((notification) => {
+    const isExpoGoAndroidRuntime =
+      Platform.OS === 'android' &&
+      (Constants.appOwnership === 'expo' ||
+        String(Constants.executionEnvironment) === 'storeClient');
+
+    let receivedSub: { remove: () => void } = { remove: () => { } };
+    if (Notifications) {
+      try {
+        receivedSub = Notifications.addNotificationReceivedListener((notification) => {
           const data = notification.request.content.data as Record<string, unknown> | undefined;
           const tx = extractPaymentFromRemoteData(data);
           const activeId = merchantRef.current.merchantId;
-          if (tx && activeId && (!tx.merchantId || tx.merchantId === activeId)) {
+          const matchedBranch =
+            tx?.merchantId && settingsRef.current.deviceRole === 'owner'
+              ? savedQrsRef.current.find(
+                  (q) => q.merchantId && q.merchantId === tx.merchantId
+                )
+              : undefined;
+          if (
+            tx &&
+            activeId &&
+            (!tx.merchantId || tx.merchantId === activeId || Boolean(matchedBranch))
+          ) {
+            if (!tx.branchNote && matchedBranch?.branchNote) {
+              tx.branchNote = matchedBranch.branchNote;
+            }
             void (async () => {
               const claimed = isNativeAndroidListenerAvailable()
                 ? await tryClaimRemotePayment(
@@ -3229,17 +3298,28 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
               await handleIncomingTransaction(tx, true, !claimed);
             })();
           }
-        })
-      : { remove: () => { } };
+        });
+      } catch {
+        // Ignore in Expo Go Android SDK 53+
+      }
+    }
 
-    const tokenRotateSub =
-      Notifications && typeof Notifications.addPushTokenListener === 'function'
-        ? Notifications.addPushTokenListener((nextToken) => {
-            if (nextToken?.data && typeof nextToken.data === 'string') {
-              void uploadPushToken(nextToken.data, ' (FCM)');
-            }
-          })
-        : { remove: () => { } };
+    let tokenRotateSub: { remove: () => void } = { remove: () => { } };
+    if (
+      !isExpoGoAndroidRuntime &&
+      Notifications &&
+      typeof Notifications.addPushTokenListener === 'function'
+    ) {
+      try {
+        tokenRotateSub = Notifications.addPushTokenListener((nextToken) => {
+          if (nextToken?.data && typeof nextToken.data === 'string') {
+            void uploadPushToken(nextToken.data, ' (FCM)');
+          }
+        });
+      } catch {
+        // Ignore when remote push token emitter is unsupported in Expo Go Android SDK 53+
+      }
+    }
 
     const unsubNativeFcm = subscribeToFcmTokenRefresh((token) => {
       void uploadPushToken(token, ' (FCM)');
@@ -3268,6 +3348,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     authSession.deviceId,
     settings.deviceName,
     settings.backendUrl,
+    ownerTokensTick,
     handleIncomingTransaction,
   ]);
 
@@ -4573,11 +4654,41 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     if (!merchantRef.current.merchantId || !authRef.current.token) {
       throw new Error('Sign in as Admin first');
     }
-    return sendTestCashierRingOnServer(
-      settingsRef.current.backendUrl,
-      merchantRef.current.merchantId,
-      authRef.current.token
+    const targets: Array<{ merchantId: string; token: string }> = [
+      { merchantId: merchantRef.current.merchantId, token: authRef.current.token },
+    ];
+    const seenIds = new Set([merchantRef.current.merchantId]);
+    for (const q of savedQrsRef.current) {
+      const mId = String(q.merchantId || '').trim();
+      if (!isRealMerchantId(mId) || seenIds.has(mId)) continue;
+      const tok = ownerTokensRef.current[mId]?.token;
+      if (!tok) continue;
+      seenIds.add(mId);
+      targets.push({ merchantId: mId, token: tok });
+    }
+    const results = await Promise.allSettled(
+      targets.map((t) =>
+        sendTestCashierRingOnServer(
+          settingsRef.current.backendUrl,
+          t.merchantId,
+          t.token
+        )
+      )
     );
+    let deliveredDevices = 0;
+    let pushTokenCount = 0;
+    let succeeded = 0;
+    for (const r of results) {
+      if (r.status === 'fulfilled') {
+        succeeded += 1;
+        deliveredDevices += Number(r.value?.deliveredDevices || 0);
+        pushTokenCount += Number(r.value?.pushTokenCount || 0);
+      }
+    }
+    if (succeeded === 0) {
+      throw new Error('Could not send test ring');
+    }
+    return { deliveredDevices, pushTokenCount };
   }, []);
 
   const retryPendingSync = useCallback(async () => {
@@ -4866,29 +4977,205 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
       qrAllowedPackages?: string[];
       branchNote?: string;
       ownerPin?: string;
-    }) => {
+    }): Promise<SavedShopQr> => {
       if (settingsRef.current.deviceRole === 'cashier') {
         throw new Error('Only the Shop Admin can add QRs.');
       }
-      await saveMerchantProfile(
-        {
-          vpa: input.vpa,
-          businessName: input.businessName,
-          merchantCode: input.merchantCode || '',
-          rawQrUri: input.rawQrUri,
-          ...(input.linkedAccountLast4 !== undefined
-            ? { linkedAccountLast4: input.linkedAccountLast4 }
-            : {}),
-          ...(input.qrAllowedPackages !== undefined
-            ? { qrAllowedPackages: input.qrAllowedPackages }
-            : {}),
-          ...(input.branchNote !== undefined ? { branchNote: input.branchNote } : {}),
-          ownerPin: input.ownerPin,
-        },
-        { preserveTransactions: true }
+      const cleanVpa = input.vpa.trim();
+      const cleanVpaLower = cleanVpa.toLowerCase();
+      if (!cleanVpa || !cleanVpa.includes('@')) {
+        throw new Error('Valid UPI ID is required');
+      }
+
+      const activeVpaLower = (merchantRef.current.vpa || '').trim().toLowerCase();
+      const derivedName =
+        input.businessName.trim() ||
+        cleanVpa.split('@')[0] ||
+        merchantRef.current.businessName ||
+        'Shop QR';
+      const cleanNote =
+        input.branchNote !== undefined
+          ? input.branchNote.replace(/\s+/g, ' ').trim().slice(0, 60)
+          : undefined;
+      const cleanLast4 =
+        input.linkedAccountLast4 !== undefined
+          ? String(input.linkedAccountLast4 || '').replace(/\D/g, '').slice(-4)
+          : undefined;
+      const cleanPkgs =
+        input.qrAllowedPackages !== undefined
+          ? Array.from(new Set(input.qrAllowedPackages.map((p) => p.trim()).filter(Boolean)))
+          : undefined;
+
+      // First QR / same VPA updates the primary shop directly
+      if (!activeVpaLower || cleanVpaLower === activeVpaLower) {
+        await saveMerchantProfile(
+          {
+            vpa: cleanVpa,
+            businessName: derivedName,
+            merchantCode: input.merchantCode || '',
+            rawQrUri: input.rawQrUri,
+            ...(cleanLast4 !== undefined ? { linkedAccountLast4: cleanLast4 } : {}),
+            ...(cleanPkgs !== undefined ? { qrAllowedPackages: cleanPkgs } : {}),
+            ...(cleanNote !== undefined ? { branchNote: cleanNote } : {}),
+            ownerPin: input.ownerPin,
+          },
+          { preserveTransactions: true }
+        );
+        const existingPrimary = savedQrsRef.current.find(
+          (q) => q.vpa.trim().toLowerCase() === cleanVpaLower
+        );
+        return (
+          existingPrimary || {
+            id: isRealMerchantId(merchantRef.current.merchantId)
+              ? `qr_${merchantRef.current.merchantId}`
+              : `qr_${Date.now()}`,
+            ...(isRealMerchantId(merchantRef.current.merchantId)
+              ? { merchantId: merchantRef.current.merchantId }
+              : {}),
+            vpa: merchantRef.current.vpa || cleanVpa,
+            businessName: merchantRef.current.businessName || derivedName,
+            merchantCode: merchantRef.current.merchantCode || input.merchantCode || '',
+            rawQrUri: merchantRef.current.rawQrUri ?? input.rawQrUri,
+            branchNote: merchantRef.current.branchNote || cleanNote || '',
+            createdAt: new Date().toISOString(),
+          }
+        );
+      }
+
+      // Adding another branch QR: resolve & own-link in background WITHOUT switching Admin's active shop or auth!
+      let resolvedMerchant: MerchantProfile | null = null;
+      try {
+        const resolved = await resolveQrChannelSerialized(
+          settingsRef.current.backendUrl,
+          {
+            vpa: cleanVpa,
+            businessName: derivedName,
+            merchantCode: input.merchantCode || '',
+            language: merchantRef.current.language || settingsRef.current.language,
+            rawQrUri: input.rawQrUri,
+            ...(cleanLast4 ? { linkedAccountLast4: cleanLast4 } : {}),
+            ...(cleanPkgs && cleanPkgs.length > 0 ? { qrAllowedPackages: cleanPkgs } : {}),
+            ...(cleanNote !== undefined ? { branchNote: cleanNote } : {}),
+            ...(input.ownerPin ? { ownerPin: input.ownerPin } : {}),
+            deviceName: settingsRef.current.deviceName,
+            updateMetadata: Boolean(
+              cleanNote !== undefined ||
+                input.businessName ||
+                input.rawQrUri ||
+                input.ownerPin
+            ),
+          },
+          authRef.current.token || null
+        );
+        resolvedMerchant = resolved.merchant;
+        saveOwnerToken(
+          resolved.merchant.merchantId,
+          resolved.token,
+          resolved.device.deviceId
+        );
+      } catch (err: any) {
+        if (err instanceof QrPinRequiredError || Number(err?.status) === 401) {
+          throw err;
+        }
+        // Offline or transient backend error: keep locally so backfill resolves cleanly when online
+      }
+
+      const existingBefore = savedQrsRef.current.find(
+        (q) => q.vpa.trim().toLowerCase() === cleanVpaLower
       );
+      const resolvedId =
+        (resolvedMerchant && isRealMerchantId(resolvedMerchant.merchantId)
+          ? resolvedMerchant.merchantId
+          : '') || existingBefore?.merchantId;
+      const finalEntry: SavedShopQr = {
+        id: existingBefore?.id || (resolvedId ? `qr_${resolvedId}` : `qr_${Date.now()}`),
+        ...(resolvedId ? { merchantId: resolvedId } : {}),
+        vpa: resolvedMerchant?.vpa || cleanVpa,
+        businessName:
+          resolvedMerchant?.businessName ||
+          derivedName ||
+          existingBefore?.businessName ||
+          'Shop QR',
+        merchantCode:
+          resolvedMerchant?.merchantCode ||
+          input.merchantCode ||
+          existingBefore?.merchantCode ||
+          '',
+        rawQrUri: input.rawQrUri ?? resolvedMerchant?.rawQrUri ?? existingBefore?.rawQrUri,
+        linkedAccountLast4:
+          cleanLast4 ??
+          resolvedMerchant?.linkedAccountLast4 ??
+          existingBefore?.linkedAccountLast4 ??
+          '',
+        qrAllowedPackages:
+          cleanPkgs ??
+          resolvedMerchant?.qrAllowedPackages ??
+          existingBefore?.qrAllowedPackages,
+        branchNote:
+          cleanNote ?? resolvedMerchant?.branchNote ?? existingBefore?.branchNote ?? '',
+        createdAt: existingBefore?.createdAt || new Date().toISOString(),
+      };
+
+      setSavedQrs((prev) => {
+        const idx = prev.findIndex((q) => q.vpa.trim().toLowerCase() === cleanVpaLower);
+        const next =
+          idx >= 0 ? prev.map((item, i) => (i === idx ? finalEntry : item)) : [...prev, finalEntry];
+        AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+
+      void refreshFromServer();
+      return finalEntry;
     },
-    [saveMerchantProfile]
+    [refreshFromServer, resolveQrChannelSerialized, saveMerchantProfile, saveOwnerToken]
+  );
+
+  const updateSavedQrNote = useCallback(
+    async (qrId: string, branchNote: string) => {
+      if (settingsRef.current.deviceRole === 'cashier') {
+        throw new Error('Only the Shop Admin can modify branch notes.');
+      }
+      const cleanNote = branchNote.replace(/\s+/g, ' ').trim().slice(0, 60);
+      const target = savedQrsRef.current.find((q) => q.id === qrId);
+      const activeVpaLower = (merchantRef.current.vpa || '').trim().toLowerCase();
+      if (!target || target.vpa.trim().toLowerCase() === activeVpaLower) {
+        await saveMerchantProfile({ branchNote: cleanNote });
+        return;
+      }
+
+      const ensured = await ensureQrOwnerSession(target);
+      const serverMerchant = await updateMerchantOnServer(
+        settingsRef.current.backendUrl,
+        {
+          merchantId: ensured.merchantId,
+          businessName: target.businessName,
+          vpa: target.vpa,
+          merchantCode: target.merchantCode,
+          branchNote: cleanNote,
+        },
+        ensured.token
+      );
+      const actualNote = (serverMerchant.branchNote || '').trim();
+      if (cleanNote ? actualNote !== cleanNote : Boolean(actualNote)) {
+        throw new Error('Could not confirm branch note in database.');
+      }
+
+      setSavedQrs((prev) => {
+        const next = prev.map((q) =>
+          q.id === target.id ||
+          q.vpa.trim().toLowerCase() === target.vpa.trim().toLowerCase()
+            ? {
+                ...q,
+                merchantId: ensured.merchantId,
+                branchNote: cleanNote,
+              }
+            : q
+        );
+        AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+    },
+    [ensureQrOwnerSession, saveMerchantProfile]
   );
 
   const switchActiveQr = useCallback(
@@ -4921,6 +5208,23 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
   const removeSavedQr = useCallback(
     async (qrId: string) => {
       if (settingsRef.current.deviceRole === 'cashier') return;
+      const target = savedQrsRef.current.find((q) => q.id === qrId);
+      if (
+        target &&
+        target.vpa.trim().toLowerCase() === (merchantRef.current.vpa || '').trim().toLowerCase()
+      ) {
+        return;
+      }
+      if (target?.merchantId && ownerTokensRef.current[target.merchantId]) {
+        const nextTokens = { ...ownerTokensRef.current };
+        delete nextTokens[target.merchantId];
+        ownerTokensRef.current = nextTokens;
+        setOwnerTokensTick((t) => t + 1);
+        AsyncStorage.setItem(
+          STORAGE_OWNER_TOKENS_KEY,
+          JSON.stringify(nextTokens)
+        ).catch(() => { });
+      }
       setSavedQrs((prev) => {
         const next = prev.filter((q) => q.id !== qrId);
         AsyncStorage.setItem('@soundbox/saved_qrs_v1', JSON.stringify(next)).catch(() => { });
@@ -4982,6 +5286,7 @@ export function SoundboxProvider({ children }: { children: React.ReactNode }) {
     saveMerchantProfile,
     savedQrs,
     addSavedQr,
+    updateSavedQrNote,
     switchActiveQr,
     removeSavedQr,
     signInWithQr,
